@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 24 Nov 2026 18:48:48 +0000
-Subject: [PATCH 33/40] meta: cheaper split-state misses -- lean source states,
+Subject: [PATCH 32/45] meta: cheaper split-state misses -- lean source states,
  derived assume_sync=false states, walk pruned per buffer (GGML_META_SS_LEAN /
  _DERIVE / _PRUNE_XBUF=0: off)
 
@@ -33,7 +33,7 @@ no stale entry, no derived entry differing.
  1 file changed, 110 insertions(+), 6 deletions(-)
 
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index b639ce873f..c46c34b1b7 100644
+index 82b569cf5d..816c0ac829 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -1179,6 +1179,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(co

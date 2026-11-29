@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 24 Nov 2026 17:18:46 +0000
-Subject: [PATCH 32/40] server: queue a checkpoint's state copy before the next
+Subject: [PATCH 31/45] server: queue a checkpoint's state copy before the next
  batch, finish it after (LLAMA_CKPT_ASYNC=0: off)
 
 A context checkpoint is taken right before the next batch is queued, and its target state copy (112.6 MiB of
@@ -21,13 +21,13 @@ it has landed: 85 checkpoints, all equal.  Outputs identical with the switch on 
 prompts, agent turns with checkpoint-restore branches); agent turns -11..-12 ms median (~1.3 %), short prompts
 -3..-10 ms, 4.2k prompts -4..-6 ms.
 ---
- common/common.cpp               |  6 ++-
- common/common.h                 |  4 +-
- include/llama.h                 | 17 ++++++++
- src/llama-context.cpp           | 69 ++++++++++++++++++++++++++-------
- src/llama-context.h             |  6 +++
- tools/server/server-context.cpp | 68 +++++++++++++++++++++++++++++++-
- 6 files changed, 152 insertions(+), 18 deletions(-)
+ common/common.cpp               |   6 +-
+ common/common.h                 |   4 +-
+ include/llama.h                 |  17 ++++++
+ src/llama-context.cpp           | 100 +++++++++++++++++++++++---------
+ src/llama-context.h             |   6 ++
+ tools/server/server-context.cpp |  68 +++++++++++++++++++++-
+ 6 files changed, 169 insertions(+), 32 deletions(-)
 
 diff --git a/common/common.cpp b/common/common.cpp
 index 8fa386aecb..9c4e708ae9 100644
@@ -54,10 +54,10 @@ index 8fa386aecb..9c4e708ae9 100644
          GGML_ABORT("checkpoint size mismatch: expected %zu, got %zu\n", ckpt_size, n);
      }
 diff --git a/common/common.h b/common/common.h
-index 727840f63c..73c356ad71 100644
+index a0c2fc7b4b..c0858e7822 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -1516,10 +1516,12 @@ struct common_prompt_checkpoint {
+@@ -1525,10 +1525,12 @@ struct common_prompt_checkpoint {
              llama_pos pos_min,
              llama_pos pos_max);
  
@@ -100,7 +100,7 @@ index 4bd042058e..93240eb162 100644
      // Decoding
      //
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 193a5fc3bf..427de572f7 100644
+index ef1f697808..7f9e86f066 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1283,6 +1283,7 @@ llama_context::llama_context(
@@ -111,7 +111,7 @@ index 193a5fc3bf..427de572f7 100644
      for (auto & be : state_pipe_evs) {
          for (ggml_backend_event_t ev : be.second) {
              if (ev != nullptr) {
-@@ -5444,22 +5445,38 @@ public:
+@@ -5631,38 +5632,57 @@ public:
              stage_off += winfos[i].size;
          }
          const int n_copy_threads = llama_state_copy_threads(total);
@@ -120,8 +120,47 @@ index 193a5fc3bf..427de572f7 100644
 -            if (piped) {
 -                for (const auto & be : grp_ev[g]) {
 -                    ggml_backend_event_synchronize(be.second);
+-                }
+-            }
+-            llama_state_copy_pieces(pcs, grp[g], grp[g + 1], n_copy_threads);
+-        }
 +        // the host half: wait for each group's device copies, then copy it out of the stage
-+        auto finish = [pcs, grp, grp_ev, piped, n_grp, n_copy_threads, t_enq, total, n_pcs = winfos.size()](bool copy, bool deferred) {
++        // census (LLAMA_STATE_TIMING): the population this flush hands the backends, and what the host then
++        // copies.  `row-aligned` is the precondition for ANY row-block read (a window that does not cover whole
++        // rows cannot be read row by row), so a flush that reads 0 here has nothing for that path to do and a
++        // "no change" arm on it proves nothing.  `host-copy` is one contiguous run per window TODAY because the
++        // stage is already interleaved exactly like the caller's blob; a per-device packed stage makes it
++        // n_rows x n_devs pieces (the stride moves to the source side of a memcpy), which is the one cost this
++        // census must keep visible rather than argue about.  The backend's `d2h:` lines between this flush and
++        // the previous one add up to this MiB MINUS the flush's mirrored windows (those read through
++        // `get_tensor_async`, which never enters the row-block path, and must not move), so the remainder is the
++        // mirrored population and an unexplained shortfall would be a read that escaped the census.
++        size_t n_aligned = 0;   // census (LLAMA_STATE_TIMING), logged in finish()
+         if (st_timing) {
+-            // census (LLAMA_STATE_TIMING): the population this flush hands the backends, and what the host then
+-            // copies.  `row-aligned` is the precondition for ANY row-block read (a window that does not cover whole
+-            // rows cannot be read row by row), so a flush that reads 0 here has nothing for that path to do and a
+-            // "no change" arm on it proves nothing.  `host-copy` is one contiguous run per window TODAY because the
+-            // stage is already interleaved exactly like the caller's blob; a per-device packed stage makes it
+-            // n_rows x n_devs pieces (the stride moves to the source side of a memcpy), which is the one cost this
+-            // census must keep visible rather than argue about.  The backend's `d2h:` lines between this flush and
+-            // the previous one add up to this MiB MINUS the flush's mirrored windows (those read through
+-            // `get_tensor_async`, which never enters the row-block path, and must not move), so the remainder is the
+-            // mirrored population and an unexplained shortfall would be a read that escaped the census.
+-            size_t n_aligned = 0;
+             for (const auto & w : winfos) {
+                 n_aligned += llama_state_copy_window_ok(w.tensor, w.offset, w.size) ? 1 : 0;
+             }
+-            LLAMA_LOG_INFO("state stage: %zu windows, %.1f MiB, %zu group(s), host-copy %zu piece(s), row-aligned "
+-                           "%zu/%zu\n", winfos.size(), total / 1048576.0, n_grp, pcs.size(), n_aligned, winfos.size());
+-            const int64_t t_end = ggml_time_us();
+-            LLAMA_LOG_INFO("state get: %zu pieces, %.1f MiB in %zu group(s): enqueue %.2f ms, copy+wait %.2f ms "
+-                           "(%.1f GiB/s), total %.2f ms\n", winfos.size(), total / 1048576.0, n_grp,
+-                           (t_copy - t_enq) / 1e3, (t_end - t_copy) / 1e3,
+-                           total / 1073741824.0 / std::max(1e-6, (t_end - t_copy) / 1e6), (t_end - t_enq) / 1e3);
+         }
++        const size_t n_host = pcs.size();
++        auto finish = [pcs, grp, grp_ev, piped, n_grp, n_copy_threads, t_enq, total, n_pcs = winfos.size(), n_aligned, n_host](bool copy, bool deferred) {
 +            const int64_t t_copy = ggml_time_us();
 +            for (size_t g = 0; g < n_grp; ++g) {
 +                if (piped) {
@@ -131,17 +170,11 @@ index 193a5fc3bf..427de572f7 100644
 +                }
 +                if (copy) {
 +                    llama_state_copy_pieces(pcs, grp[g], grp[g + 1], n_copy_threads);
-                 }
-             }
--            llama_state_copy_pieces(pcs, grp[g], grp[g + 1], n_copy_threads);
--        }
--        if (st_timing) {
--            const int64_t t_end = ggml_time_us();
--            LLAMA_LOG_INFO("state get: %zu pieces, %.1f MiB in %zu group(s): enqueue %.2f ms, copy+wait %.2f ms "
--                           "(%.1f GiB/s), total %.2f ms\n", winfos.size(), total / 1048576.0, n_grp,
--                           (t_copy - t_enq) / 1e3, (t_end - t_copy) / 1e3,
--                           total / 1073741824.0 / std::max(1e-6, (t_end - t_copy) / 1e6), (t_end - t_enq) / 1e3);
++                }
++            }
 +            if (st_timing) {
++                LLAMA_LOG_INFO("state stage: %zu windows, %.1f MiB, %zu group(s), host-copy %zu piece(s), row-aligned "
++                               "%zu/%zu\n", n_pcs, total / 1048576.0, n_grp, n_host, n_aligned, n_pcs);
 +                const int64_t t_end = ggml_time_us();
 +                LLAMA_LOG_INFO("state get%s: %zu pieces, %.1f MiB in %zu group(s): enqueue %.2f ms, copy+wait %.2f ms "
 +                               "(%.1f GiB/s), total %.2f ms\n", deferred ? " (deferred)" : "", n_pcs, total / 1048576.0, n_grp,
@@ -158,12 +191,12 @@ index 193a5fc3bf..427de572f7 100644
 +            }
 +            lctx->state_pending = [finish](bool copy) { finish(copy, true); };
 +            return true;
-         }
++        }
 +        finish(true, false);
          return true;
      }
  
-@@ -6097,7 +6114,17 @@ private:
+@@ -6472,7 +6492,17 @@ private:
      llama_context * lctx = nullptr;
  };
  
@@ -181,7 +214,7 @@ index 193a5fc3bf..427de572f7 100644
      if (buf_state_stage == nullptr || ggml_backend_buffer_get_size(buf_state_stage.get()) < size) {
          buf_state_stage.reset();
          // the pinned type of the output device (the first simple device of a meta device), as for the outputs
-@@ -7549,6 +7576,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+@@ -8131,6 +8161,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
      return ctx->state_seq_set_data(seq_id, src, size, flags);
  }
  
@@ -205,7 +238,7 @@ index 193a5fc3bf..427de572f7 100644
      ctx->synchronize();
  
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 7bb303ae40..5ae0622eae 100644
+index 778d70cba6..7ace14156f 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -13,6 +13,7 @@
@@ -216,7 +249,7 @@ index 7bb303ae40..5ae0622eae 100644
  #include <map>
  #include <vector>
  
-@@ -194,6 +195,11 @@ struct llama_context {
+@@ -238,6 +239,11 @@ struct llama_context {
      // events for the pipelined batched state copies (llama_state_pipe_groups): one per group, created on first use
      static constexpr size_t n_state_pipe_events = 8;
      ggml_backend_event_t state_pipe_event(ggml_backend_t backend, size_t group);
@@ -229,10 +262,10 @@ index 7bb303ae40..5ae0622eae 100644
  
      bool state_load_file(
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 45a8b6ac49..efb6a807a5 100644
+index 89a2d310be..0cc622f976 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -1437,6 +1437,48 @@ private:
+@@ -1445,6 +1445,48 @@ private:
          }
      }
  
@@ -281,7 +314,7 @@ index 45a8b6ac49..efb6a807a5 100644
      // a spare of exactly n bytes: no new allocation and no zero fill when the checkpoint is written into it
      common_state_data ckpt_take(size_t n) {
          for (auto it = ckpt_spare.begin(); it != ckpt_spare.end(); ++it) {
-@@ -3418,7 +3460,23 @@ private:
+@@ -3441,7 +3483,23 @@ private:
                  cur.data_dft = ckpt_take(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
              }
          }
@@ -306,7 +339,7 @@ index 45a8b6ac49..efb6a807a5 100644
          cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
          // stash the draft's speculative state with the checkpoint
          common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
-@@ -4216,6 +4274,7 @@ private:
+@@ -4239,6 +4297,7 @@ private:
      }
  
      void update_slots() {
@@ -314,7 +347,7 @@ index 45a8b6ac49..efb6a807a5 100644
  #ifdef DEBUG_TIMINGS
          static int64_t t_prev = 0;
          int64_t t_start = ggml_time_us();
-@@ -5569,7 +5628,12 @@ private:
+@@ -5671,7 +5730,12 @@ private:
          // note: the sync is done here too, so that the wait is also covered by the yield
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 26 Nov 2026 22:52:22 -0800
-Subject: [PATCH 39/40] Inkling-2 support and optimisation (rdna3 ink-r366, 58
+Subject: [PATCH 37/45] Inkling-2 support and optimisation (rdna3 ink-r366, 58
  commits squashed)
 
 Inkling-2-Mini (arch inkling2 / inkling2_loop) on our stack: upstream support plus our engine work,
@@ -38,113 +38,114 @@ current mainline 0.0021 (ub 512) / 0.0024 (ub 1).
 2x R9700 (gfx1201), UD-Q8_K_XL, -sm tensor, -ub 2048: pp 2253 / tg 69.7 t/s at 0K, 981 / 56.1 at 128K;
 with DSpark n_max 2, tg 116 at 0K. Flash-Next production outputs unchanged (ours/README.md, Validation).
 ---
- common/fit.cpp                            |   2 +-
- common/jinja/caps.cpp                     |   7 +-
- common/speculative.cpp                    | 146 +++-
- conversion/__init__.py                    |   3 +
- conversion/inkling2.py                    | 226 ++++++-
- conversion/qwen.py                        |  58 +-
- convert_hf_to_gguf.py                     |   7 +-
- docs/speculative.md                       |  14 +
- ggml/include/ggml.h                       |   7 +
- ggml/src/ggml-backend-meta.cpp            |  58 +-
- ggml/src/ggml-cpu/ggml-cpu.cpp            |   3 +
- ggml/src/ggml-cuda/clip-rows.cu           |  78 +++
- ggml/src/ggml-cuda/clip-rows.cuh          |  15 +
- ggml/src/ggml-cuda/clip-scaled.cu         | 485 ++++++++++++++
- ggml/src/ggml-cuda/clip-scaled.cuh        |  11 +
- ggml/src/ggml-cuda/common.cuh             |  48 +-
- ggml/src/ggml-cuda/conv-chain.cu          | 761 +++++++++++++++++++++
- ggml/src/ggml-cuda/conv-chain.cuh         |  24 +
- ggml/src/ggml-cuda/depth-mix.cu           | 671 +++++++++++++++++++
- ggml/src/ggml-cuda/depth-mix.cuh          |  18 +
- ggml/src/ggml-cuda/elem-fuse.cu           | 283 ++++++++
- ggml/src/ggml-cuda/elem-fuse.cuh          |  37 +
- ggml/src/ggml-cuda/fattn-common.cuh       | 169 ++++-
- ggml/src/ggml-cuda/fattn-mma-f16.cuh      |   2 +
- ggml/src/ggml-cuda/fattn-tile.cuh         | 113 +++-
- ggml/src/ggml-cuda/fattn-vec.cuh          |   1 +
- ggml/src/ggml-cuda/fattn.cu               |  14 +
- ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu  | 371 +++++++++++
- ggml/src/ggml-cuda/ggml-cuda-try-fuse.cuh |   2 +
- ggml/src/ggml-cuda/ggml-cuda.cu           |   5 +
- ggml/src/ggml-cuda/mmb.cu                 |  90 ++-
- ggml/src/ggml-cuda/mmvf.cu                | 778 +++++++++++++++++++++-
- ggml/src/ggml-cuda/mmvf.cuh               |   6 +
- ggml/src/ggml-cuda/mmvq-moe.cu            |  21 +
- ggml/src/ggml-cuda/mmvq.cu                |   6 +-
- ggml/src/ggml-cuda/norm.cu                | 267 +++++++-
- ggml/src/ggml-cuda/norm.cuh               |   6 +
- ggml/src/ggml-cuda/rel-mask.cu            | 190 ++++++
- ggml/src/ggml-cuda/rel-mask.cuh           |   6 +
- ggml/src/ggml-cuda/situ.cu                |  35 +
- ggml/src/ggml-cuda/situ.cuh               |  11 +
- ggml/src/ggml-cuda/softmax.cu             |  30 +-
- ggml/src/ggml.c                           |  15 +
- gguf-py/gguf/constants.py                 | 108 +++
- gguf-py/gguf/gguf_writer.py               |  21 +
- gguf-py/gguf/tensor_mapping.py            |  60 ++
- include/llama.h                           |   3 +
- src/llama-arch.cpp                        |  93 ++-
- src/llama-arch.h                          |  44 ++
- src/llama-batch.cpp                       |   4 +
- src/llama-context.cpp                     |  33 +-
- src/llama-context.h                       |   8 +
- src/llama-graph.cpp                       | 231 +++----
- src/llama-graph.h                         |  34 +-
- src/llama-hparams.cpp                     |   5 +
- src/llama-hparams.h                       |   2 +
- src/llama-impl.h                          |   9 +
- src/llama-kv-cache-iswa.cpp               |  49 +-
- src/llama-kv-cache.cpp                    |  16 +-
- src/llama-kv-cache.h                      |   5 +-
- src/llama-model.cpp                       | 244 ++++++-
- src/llama-model.h                         |  35 +-
- src/llama-quant.cpp                       |   5 +-
- src/llama-vocab.cpp                       |   1 +
- src/models/clover-moe.cpp                 |   5 +-
- src/models/cohere2moe.cpp                 |  10 +-
- src/models/deepseek32.cpp                 |  10 +-
- src/models/deepseek4.cpp                  |   3 -
- src/models/deepseek41.cpp                 |   4 +-
- src/models/dflash.cpp                     | 155 ++++-
- src/models/dflash2.cpp                    |   4 +
- src/models/dots3note.cpp                  |   5 +-
- src/models/dspark.cpp                     | 197 +++++-
- src/models/flint.cpp                      |   5 +-
- src/models/gemma4.cpp                     |   5 +-
- src/models/glm-dsa.cpp                    |  10 +-
- src/models/glm4-moe.cpp                   |   5 +
- src/models/glm4.cpp                       |   4 +
- src/models/granite-hybrid.cpp             |   6 +-
- src/models/granite-swa.cpp                |   5 +-
- src/models/granite.cpp                    |   6 +-
- src/models/hy-v3.cpp                      |  10 +-
- src/models/inkling2-loop.cpp              | 190 ++++++
- src/models/inkling2.cpp                   | 645 ++++++++++++++----
- src/models/jais2.cpp                      |   4 +
- src/models/kolibri1.cpp                   |   2 +-
- src/models/lfm-base.cpp                   |   7 +-
- src/models/llama.cpp                      |   6 +-
- src/models/mellum.cpp                     |  12 +-
- src/models/metis16.cpp                    |   2 +-
- src/models/minimax-m3.cpp                 |   5 +-
- src/models/mistral-large4.cpp             |   5 +-
- src/models/mistral3.cpp                   |   6 +-
- src/models/models.h                       |  87 +++
- src/models/muse-spark.cpp                 |   2 +-
- src/models/nemotron-h-moe.cpp             |   5 +-
- src/models/nemotron-h.cpp                 |   5 +-
- src/models/qwen35moe.cpp                  |  10 +-
- src/models/qwen3moe.cpp                   |   6 +-
- src/models/qwen3next.cpp                  |  10 +-
- src/models/qwen4exp.cpp                   |   5 +-
- src/models/zaya1.cpp                      |   3 -
- tests/fusion/MTL.csv                      |   5 +-
- tests/test-chat.cpp                       |   5 +-
- tests/test-llama-archs.cpp                |  17 +-
- tools/server/server-common.cpp            |   9 +-
- 106 files changed, 6956 insertions(+), 656 deletions(-)
+ common/fit.cpp                              |   2 +-
+ common/jinja/caps.cpp                       |   7 +-
+ common/speculative.cpp                      | 146 +++-
+ conversion/__init__.py                      |   3 +
+ conversion/inkling2.py                      | 226 +++++-
+ conversion/qwen.py                          |  58 +-
+ convert_hf_to_gguf.py                       |   7 +-
+ docs/speculative.md                         |  14 +
+ ggml/include/ggml.h                         |   7 +
+ ggml/src/ggml-backend-meta.cpp              |  58 +-
+ ggml/src/ggml-cpu/ggml-cpu.cpp              |   3 +
+ ggml/src/ggml-cuda/clip-rows.cu             |  78 ++
+ ggml/src/ggml-cuda/clip-rows.cuh            |  15 +
+ ggml/src/ggml-cuda/clip-scaled.cu           | 485 ++++++++++++
+ ggml/src/ggml-cuda/clip-scaled.cuh          |  11 +
+ ggml/src/ggml-cuda/common.cuh               |  48 +-
+ ggml/src/ggml-cuda/conv-chain.cu            | 761 +++++++++++++++++++
+ ggml/src/ggml-cuda/conv-chain.cuh           |  24 +
+ ggml/src/ggml-cuda/depth-mix.cu             | 671 +++++++++++++++++
+ ggml/src/ggml-cuda/depth-mix.cuh            |  18 +
+ ggml/src/ggml-cuda/elem-fuse.cu             | 283 +++++++
+ ggml/src/ggml-cuda/elem-fuse.cuh            |  37 +
+ ggml/src/ggml-cuda/fattn-common.cuh         | 167 ++++-
+ ggml/src/ggml-cuda/fattn-mma-f16.cuh        |   2 +
+ ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh |   3 +
+ ggml/src/ggml-cuda/fattn-tile.cuh           | 115 ++-
+ ggml/src/ggml-cuda/fattn-vec.cuh            |   1 +
+ ggml/src/ggml-cuda/fattn.cu                 |  14 +
+ ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu    | 371 ++++++++++
+ ggml/src/ggml-cuda/ggml-cuda-try-fuse.cuh   |   2 +
+ ggml/src/ggml-cuda/ggml-cuda.cu             |   5 +
+ ggml/src/ggml-cuda/mmb.cu                   |  90 ++-
+ ggml/src/ggml-cuda/mmvf.cu                  | 778 +++++++++++++++++++-
+ ggml/src/ggml-cuda/mmvf.cuh                 |   6 +
+ ggml/src/ggml-cuda/mmvq-moe.cu              |  21 +
+ ggml/src/ggml-cuda/mmvq.cu                  |   6 +-
+ ggml/src/ggml-cuda/norm.cu                  | 267 ++++++-
+ ggml/src/ggml-cuda/norm.cuh                 |   6 +
+ ggml/src/ggml-cuda/rel-mask.cu              | 190 +++++
+ ggml/src/ggml-cuda/rel-mask.cuh             |   6 +
+ ggml/src/ggml-cuda/situ.cu                  |  35 +
+ ggml/src/ggml-cuda/situ.cuh                 |  11 +
+ ggml/src/ggml-cuda/softmax.cu               |  30 +-
+ ggml/src/ggml.c                             |  15 +
+ gguf-py/gguf/constants.py                   | 108 +++
+ gguf-py/gguf/gguf_writer.py                 |  21 +
+ gguf-py/gguf/tensor_mapping.py              |  60 ++
+ include/llama.h                             |   3 +
+ src/llama-arch.cpp                          |  93 ++-
+ src/llama-arch.h                            |  44 ++
+ src/llama-batch.cpp                         |   4 +
+ src/llama-context.cpp                       |  33 +-
+ src/llama-context.h                         |   8 +
+ src/llama-graph.cpp                         | 231 +++---
+ src/llama-graph.h                           |  34 +-
+ src/llama-hparams.cpp                       |   5 +
+ src/llama-hparams.h                         |   2 +
+ src/llama-impl.h                            |   9 +
+ src/llama-kv-cache-iswa.cpp                 |  49 +-
+ src/llama-kv-cache.cpp                      |  16 +-
+ src/llama-kv-cache.h                        |   5 +-
+ src/llama-model.cpp                         | 244 +++++-
+ src/llama-model.h                           |  35 +-
+ src/llama-quant.cpp                         |   5 +-
+ src/llama-vocab.cpp                         |   1 +
+ src/models/clover-moe.cpp                   |   5 +-
+ src/models/cohere2moe.cpp                   |  10 +-
+ src/models/deepseek32.cpp                   |  10 +-
+ src/models/deepseek4.cpp                    |   3 -
+ src/models/deepseek41.cpp                   |   4 +-
+ src/models/dflash.cpp                       | 155 +++-
+ src/models/dflash2.cpp                      |   4 +
+ src/models/dots3note.cpp                    |   5 +-
+ src/models/dspark.cpp                       | 197 ++++-
+ src/models/flint.cpp                        |   5 +-
+ src/models/gemma4.cpp                       |   5 +-
+ src/models/glm-dsa.cpp                      |  10 +-
+ src/models/glm4-moe.cpp                     |   5 +
+ src/models/glm4.cpp                         |   4 +
+ src/models/granite-hybrid.cpp               |   6 +-
+ src/models/granite-swa.cpp                  |   5 +-
+ src/models/granite.cpp                      |   6 +-
+ src/models/hy-v3.cpp                        |  10 +-
+ src/models/inkling2-loop.cpp                | 190 +++++
+ src/models/inkling2.cpp                     | 645 ++++++++++++----
+ src/models/jais2.cpp                        |   4 +
+ src/models/kolibri1.cpp                     |   2 +-
+ src/models/lfm-base.cpp                     |   7 +-
+ src/models/llama.cpp                        |   6 +-
+ src/models/mellum.cpp                       |  12 +-
+ src/models/metis16.cpp                      |   2 +-
+ src/models/minimax-m3.cpp                   |   5 +-
+ src/models/mistral-large4.cpp               |   5 +-
+ src/models/mistral3.cpp                     |   6 +-
+ src/models/models.h                         |  87 +++
+ src/models/muse-spark.cpp                   |   2 +-
+ src/models/nemotron-h-moe.cpp               |   5 +-
+ src/models/nemotron-h.cpp                   |   5 +-
+ src/models/qwen35moe.cpp                    |  10 +-
+ src/models/qwen3moe.cpp                     |   6 +-
+ src/models/qwen3next.cpp                    |  10 +-
+ src/models/qwen4exp.cpp                     |   5 +-
+ src/models/zaya1.cpp                        |   3 -
+ tests/fusion/MTL.csv                        |   5 +-
+ tests/test-chat.cpp                         |   5 +-
+ tests/test-llama-archs.cpp                  |  17 +-
+ tools/server/server-common.cpp              |   9 +-
+ 107 files changed, 6959 insertions(+), 656 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/clip-rows.cu
  create mode 100644 ggml/src/ggml-cuda/clip-rows.cuh
  create mode 100644 ggml/src/ggml-cuda/clip-scaled.cu
@@ -865,7 +866,7 @@ index 5a14e52737..8fcac214fd 100644
      // indexer's top-k names, instead of the whole KV cache.  The mask is the
      // base kq_mask and is gathered in-kernel at the idx positions.
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index c46c34b1b7..3767ef0daf 100644
+index 816c0ac829..89221b7400 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -1637,7 +1637,10 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
@@ -880,7 +881,7 @@ index c46c34b1b7..3767ef0daf 100644
  
          if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
              GGML_ASSERT(src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
-@@ -4355,8 +4358,29 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
+@@ -4409,8 +4412,29 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
                      }
                  };
  
@@ -912,7 +913,7 @@ index c46c34b1b7..3767ef0daf 100644
                      return idr;
                  }
                  {
-@@ -4370,28 +4394,12 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
+@@ -4424,28 +4448,12 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
                          n_used = ggml_node_get_use_count(cgraph, id);
                      }
                  }
@@ -3478,7 +3479,7 @@ index 0000000000..75d15edc67
 +
 +void ggml_cuda_op_row_norm_div(ggml_backend_cuda_context & ctx, const ggml_cuda_row_norm_div_match & match);
 diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
-index e6687996be..41f430f94e 100644
+index d83f30b602..6489ada631 100644
 --- a/ggml/src/ggml-cuda/fattn-common.cuh
 +++ b/ggml/src/ggml-cuda/fattn-common.cuh
 @@ -98,8 +98,17 @@ struct kq_derived_t {
@@ -3604,21 +3605,21 @@ index e6687996be..41f430f94e 100644
 +    return pb;
 +}
 +
- template <int DV, int ncols1, int ncols2>
+ template <int DV, int ncols1, int ncols2, bool force_split = false>
  void launch_fattn(
      ggml_backend_cuda_context & ctx, ggml_tensor * dst, fattn_kernel_t fattn_kernel, const int nwarps, const size_t nbytes_shared,
-@@ -1792,7 +1888,9 @@ void launch_fattn(
-     // wip/fa-stage-chunking (TODO #114): the driven kernel supports the per-row PARTIAL contract, so
-     // GGML_CUDA_FA_STAGE_CHUNK may launch this op one KV chunk at a time.  Only the MMA prefill kernel
-     // passes true (the tile/vec kernels keep their single whole-prefix launch).
--    const bool can_chunk = false
-+    const bool can_chunk = false,
+@@ -1797,7 +1893,9 @@ void launch_fattn(
+     // decode/verify split P to the value the unfolded ncols2=2 tile kernel chooses, so the fold's KV
+     // summation grouping stays the one the delivery's tile path already had.  Every ordinary launch keeps
+     // force_split = false, and `if constexpr` compiles the override (and its argument) out.
+-    const int forced_parallel_blocks = 0
++    const int forced_parallel_blocks = 0,
 +    // > 0: the decode/verify band's KV split P (launch_fattn_tile_gqa3 passes the one the kernel it replaces gets)
 +    const int parallel_blocks_pin = 0
  ) {
      constexpr int ncols = ncols1 * ncols2;
  
-@@ -1814,6 +1912,7 @@ void launch_fattn(
+@@ -1819,6 +1917,7 @@ void launch_fattn(
      const ggml_tensor * cell_pos = dst->src[6];
      const ggml_tensor * tok_lo   = dst->src[7];
      const ggml_tensor * tok_hi   = dst->src[8];
@@ -3626,7 +3627,7 @@ index e6687996be..41f430f94e 100644
  
      ggml_tensor * KQV = dst;
  
-@@ -2183,8 +2282,10 @@ void launch_fattn(
+@@ -2188,8 +2287,10 @@ void launch_fattn(
          GGML_CUDA_CC_IS_AMD(cc) &&
          (FATTN_KQ_STRIDE % nbatch_fa) == 0 &&
          ggml_cuda_fattn_kq_block_skip_enabled();
@@ -3638,7 +3639,7 @@ index e6687996be..41f430f94e 100644
      // The decode/verify band (ggml_cuda_fattn_band_wmma_applies) gets the packed bitmap as well
      // (GGML_CUDA_FA_BAND_SKIP): it keeps its round-robin KV split and only leaves out the iterations
      // whose logits are all -INF for every query row of its tile.  Band-only on purpose -- the
-@@ -2205,7 +2306,33 @@ void launch_fattn(
+@@ -2210,7 +2311,33 @@ void launch_fattn(
  
      const uint32_t * kq_blocks_arg = nullptr;
  
@@ -3673,7 +3674,7 @@ index e6687996be..41f430f94e 100644
          const int64_t n_kv = K->ne[1];
          GGML_ASSERT(cell_pos->ne[0] == n_kv);
          GGML_ASSERT(tok_lo->ne[0] == Q->ne[1]);
-@@ -2423,34 +2550,12 @@ void launch_fattn(
+@@ -2428,38 +2555,16 @@ void launch_fattn(
          // Test whether parallel_blocks can be set to a higher value for better efficiency.
          const int blocks_per_wave = nsm * max_blocks_per_sm;
          const auto pick_parallel_blocks = [&](const int limit) {
@@ -3705,15 +3706,18 @@ index e6687996be..41f430f94e 100644
 -            const char * e = getenv("GGML_CUDA_FA_SPLIT_CONST");
 -            return e == nullptr || atoi(e) != 0;
 -        }();
--        if (decode_verify_band && split_const) {
 +        const bool split_const = ggml_cuda_fattn_split_const();
-+        if (decode_verify_band && parallel_blocks_pin > 0) {
+         if constexpr (force_split) {
+             // The padded GQA-6 fold: the split the unfolded ncols2=2 kernel would have chosen for this
+             // shape (computed by the fold's launcher from the UNFOLDED tile geometry -- one padded block
+             // per six-head group has a third of the destination tiles, so its own P would differ).
+             parallel_blocks = std::min(forced_parallel_blocks, ntiles_KV);
++        } else if (decode_verify_band && parallel_blocks_pin > 0) {
 +            parallel_blocks = std::min(parallel_blocks_pin, ntiles_KV);
-+        } else if (decode_verify_band && split_const) {
+         } else if (decode_verify_band && split_const) {
              // one full wave is the saturation point the search would reach at any depth past it
              parallel_blocks = std::min(pick_parallel_blocks(blocks_per_wave), ntiles_KV);
-         } else {
-@@ -2653,6 +2758,8 @@ void launch_fattn(
+@@ -2663,6 +2768,8 @@ void launch_fattn(
                  cell_pos ? ((const int *) cell_pos->data + k0) : nullptr,
                  tok_lo   ? ((const int *) tok_lo  ->data) : nullptr,
                  tok_hi   ? ((const int *) tok_hi  ->data) : nullptr,
@@ -3722,7 +3726,7 @@ index e6687996be..41f430f94e 100644
                  FATTN_KV_NATIVE_NONE, FATTN_KV_NATIVE_NONE,
                  part_meta, (int) k0);
              CUDA_CHECK(cudaGetLastError());
-@@ -2695,6 +2802,8 @@ void launch_fattn(
+@@ -2705,6 +2812,8 @@ void launch_fattn(
          cell_pos ? (const int *) cell_pos->data : nullptr,
          tok_lo   ? (const int *) tok_lo  ->data : nullptr,
          tok_hi   ? (const int *) tok_hi  ->data : nullptr,
@@ -3744,8 +3748,22 @@ index 11fc7ce53e..a873149f6b 100644
          // Native (V4 q8_0 / block-15 bf16) K/V: byte-addressed rows, read natively by the loaders
          // (null / FATTN_KV_NATIVE_NONE when the launcher staged F16).
          const int kv_native_K, const int kv_native_V,
+diff --git a/ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh b/ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh
+index fc6060881d..8cbe803676 100644
+--- a/ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh
++++ b/ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh
+@@ -651,6 +651,9 @@ static __global__ void flash_attn_tile_gqa6_fold(
+                             // V3 derived kq mask (ggml_flash_attn_ext_add_kq_derived): the compact
+                             // per-cell visibility state, read instead of the packed mask when present.
+                             const int * cell_pos_ptr, const int * tok_lo_ptr, const int * tok_hi_ptr,
++                            // relative-position bias (Inkling, fattn_kernel_t): the fold's dispatch stands down
++                            // when one is present (dst->src[9]), so it is never read here
++                            const float *, const int,
+                             const int, const int,
+                             // wip/fa-stage-chunking (TODO #114): the per-row partial contract is
+                             // MMA-prefill only; the tile kernel keeps its single whole-prefix launch.
 diff --git a/ggml/src/ggml-cuda/fattn-tile.cuh b/ggml/src/ggml-cuda/fattn-tile.cuh
-index bed91f1b0c..d374650294 100644
+index 93bdefd578..309680b086 100644
 --- a/ggml/src/ggml-cuda/fattn-tile.cuh
 +++ b/ggml/src/ggml-cuda/fattn-tile.cuh
 @@ -200,6 +200,8 @@ static constexpr __host__ __device__ uint32_t ggml_cuda_fattn_tile_get_config_am
@@ -3890,7 +3908,7 @@ index bed91f1b0c..d374650294 100644
          ne00, ne01, ne02, ne03,
                nb01, nb02, nb03,
          ne10, ne11, ne12, ne13,
-@@ -1960,6 +1994,57 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
+@@ -1988,6 +2022,57 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
      GGML_ABORT("fatal error");
  }
  
@@ -3942,13 +3960,22 @@ index bed91f1b0c..d374650294 100644
 +    fattn_kernel_t fattn_kernel = fattn_tile_kernel<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, type_KV>();
 +    launch_fattn<DV, cols_per_block/ncols2, ncols2>
 +        (ctx, dst, fattn_kernel, nwarps, 0, nbatch_fa,
-+        need_f16_K, need_f16_V, false, false, kv_native_tile, warp_size, false, false, false, pin);
++        need_f16_K, need_f16_V, false, false, kv_native_tile, warp_size, false, false, false, /*forced_parallel_blocks*/ 0, pin);
 +}
 +
  template <int DKQ, int DV, bool use_logit_softcap, ggml_type type_KV>
  static void launch_fattn_tile_switch_ncols2(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      const ggml_tensor * KQV  = dst;
-@@ -2034,6 +2119,16 @@ static void launch_fattn_tile_switch_ncols2(ggml_backend_cuda_context & ctx, ggm
+@@ -2026,7 +2111,7 @@ static void launch_fattn_tile_switch_ncols2(ggml_backend_cuda_context & ctx, ggm
+     if constexpr (DKQ == 256 && DV == 256 && type_KV == GGML_TYPE_Q8_0) {
+         if (K->type == GGML_TYPE_Q8_0 && dst->src[2]->type == GGML_TYPE_Q8_0 &&
+                 GGML_CUDA_CC_IS_RDNA3_0(device_cc) && ggml_cuda_fattn_tile_gqa6_fold_enabled() && use_gqa_opt &&
+-                Q->ne[1] <= 8 && gqa_ratio == 6) {
++                Q->ne[1] <= 8 && gqa_ratio == 6 && dst->src[9] == nullptr) {   // the fold has no relative-position bias
+             ggml_cuda_fattn_tile_gqa6_fold_census(device_cc, Q->ne[1]);
+             ggml_cuda_flash_attn_ext_tile_gqa6_fold_case<use_logit_softcap>(ctx, dst);
+             return;
+@@ -2077,6 +2162,16 @@ static void launch_fattn_tile_switch_ncols2(ggml_backend_cuda_context & ctx, ggm
          GGML_ABORT("flash-attn tile (192/128): expected GQA ratio multiple of 8");
      }
  
@@ -4457,7 +4484,7 @@ index b3f874c081..9571d775b9 100644
  };
  void ggml_cuda_gdn_gather_index_build(const ggml_cgraph * cgraph, ggml_cuda_gdn_gather_index & idx);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index a27b3bd413..73f00e2c25 100644
+index 8eca5f492a..00f2a7a99f 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -36,6 +36,7 @@
@@ -4468,7 +4495,7 @@ index a27b3bd413..73f00e2c25 100644
  #include "ggml-cuda/ple-conv.cuh"
  #include "ggml-cuda/getrows.cuh"
  #include "ggml-cuda/im2col.cuh"
-@@ -9886,6 +9887,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -9927,6 +9928,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                      if (!deferrable && gdn_gather_index_mode != 0) {
                          deferrable = ggml_cuda_gdn_store_gather_deferrable(cgraph, i, gdn_gather_index);
                      }
@@ -4480,7 +4507,7 @@ index a27b3bd413..73f00e2c25 100644
                          cuda_ctx->gdn_deferred_gathers.push_back(node);
                          continue;
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index 62f6c3a191..8ff0c34249 100644
+index 1aedd876dc..3ddd4d33bd 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
 @@ -417,7 +417,52 @@ __device__ __forceinline__ void mmb_dq_row_mxfp4(const uint8_t * base, uint32_t
@@ -4611,7 +4638,7 @@ index 62f6c3a191..8ff0c34249 100644
      mmb_tile_gemm_glu<BM, BN, WTM, WTN, WTYPE, true, DBUF, DBUF2>(Wg + (size_t)e * expert_bytes + (size_t)m0 * wrow_bytes, Wu + (size_t)e * expert_bytes + (size_t)m0 * wrow_bytes, wrow_bytes, M - m0, Xh, K,
          [&](int i) { return (i < cnt) ? ids_src[r0 + i] : -1; }, D, Dh, store_f32, M, [&](int i) { return (i < cnt) ? ids_dst[r0 + i] : -1; }, m0, cnt, Ag, Au, Bs);
  }
-@@ -1728,6 +1784,9 @@ static void mmb_cfg_dump_once() {
+@@ -1746,6 +1802,9 @@ static void mmb_cfg_dump_once() {
              c.glu, c.bf16w, c.iq3xxs_glu, c.routed, c.big_q4k_only);
  }
  
@@ -4621,7 +4648,7 @@ index 62f6c3a191..8ff0c34249 100644
  static size_t mmb_cache_max() { return (size_t) mmb_policy<int>([](int d) { const char * e = getenv("GGML_CUDA_MMB_CACHE"); return e ? atoi(e) : mmb_cfg_for_device(d).cache_max; }); }
  static const ggml_tensor * mmb_root(const ggml_tensor * t) { return t->view_src ? t->view_src : t; }
  // The pool is a stack (see ggml_backend_cuda_context::pool_stack): these buffers are evicted, grown and
-@@ -2120,7 +2179,8 @@ static void mmb_dense_launch_t(const ggml_type t, dim3 grid, cudaStream_t stream
+@@ -2138,7 +2197,8 @@ static void mmb_dense_launch_t(const ggml_type t, dim3 grid, cudaStream_t stream
          case GGML_TYPE_Q4_1:    mmb_dense_kernel<BM,BN,WTM,WTN,12><<<grid, MMB_NT, 0, stream>>>(W, xhp, D, Dh, store_f32, M, K, T); break;
          case GGML_TYPE_Q5_0:    mmb_dense_kernel<BM,BN,WTM,WTN,13><<<grid, MMB_NT, 0, stream>>>(W, xhp, D, Dh, store_f32, M, K, T); break;
          case GGML_TYPE_MXFP4:   mmb_dense_kernel<BM,BN,WTM,WTN,14><<<grid, MMB_NT, 0, stream>>>(W, xhp, D, Dh, store_f32, M, K, T); break;
@@ -4631,7 +4658,7 @@ index 62f6c3a191..8ff0c34249 100644
          case GGML_TYPE_IQ2_S:   mmb_dense_kernel<BM,BN,WTM,WTN,16><<<grid, MMB_NT, 0, stream>>>(W, xhp, D, Dh, store_f32, M, K, T); break;
          case GGML_TYPE_IQ2_XS:  mmb_dense_kernel<BM,BN,WTM,WTN,17><<<grid, MMB_NT, 0, stream>>>(W, xhp, D, Dh, store_f32, M, K, T); break;
          case GGML_TYPE_IQ2_XXS: mmb_dense_kernel<BM,BN,WTM,WTN,18><<<grid, MMB_NT, 0, stream>>>(W, xhp, D, Dh, store_f32, M, K, T); break;
-@@ -2479,8 +2539,8 @@ void ggml_cuda_mul_mat_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -2497,8 +2557,8 @@ void ggml_cuda_mul_mat_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor *
          if (big) mmb_dense_kernel<128, 256, 64, 64, 14><<<grid, MMB_NT, 0, stream>>>(W, xhp, D, Dh, store_f32, M, K, T);
          else     mmb_dense_kernel<128, 128, 32, 64, 14><<<grid, MMB_NT, 0, stream>>>(W, xhp, D, Dh, store_f32, M, K, T);
      } else if (src0->type == GGML_TYPE_NVFP4) {
@@ -4642,7 +4669,7 @@ index 62f6c3a191..8ff0c34249 100644
      } else if (src0->type == GGML_TYPE_IQ2_S) {
          if (big) mmb_dense_kernel<128, 256, 64, 64, 16><<<grid, MMB_NT, 0, stream>>>(W, xhp, D, Dh, store_f32, M, K, T);
          else     mmb_dense_kernel<128, 128, 32, 64, 16><<<grid, MMB_NT, 0, stream>>>(W, xhp, D, Dh, store_f32, M, K, T);
-@@ -2586,8 +2646,8 @@ static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gs
+@@ -2604,8 +2664,8 @@ static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gs
          mmb_routed_kernel<128, 128, 32, 64, 14><<<gbig,   MMB_NT, 0, stream>>>(W, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_big,   M, K);
          mmb_routed_kernel<128,  32, 32, 16, 14><<<gsmall, MMB_NT, 0, stream>>>(W, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_small, M, K);
      } else if (w->type == GGML_TYPE_NVFP4) {
@@ -4653,7 +4680,7 @@ index 62f6c3a191..8ff0c34249 100644
      } else if (w->type == GGML_TYPE_IQ2_S) {
          mmb_routed_kernel<128, 128, 32, 64, 16><<<gbig,   MMB_NT, 0, stream>>>(W, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_big,   M, K);
          mmb_routed_kernel<128,  32, 32, 16, 16><<<gsmall, MMB_NT, 0, stream>>>(W, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_small, M, K);
-@@ -2696,8 +2756,8 @@ static void mmb_routed_glu_kernel_dispatch(const ggml_tensor * gw, dim3 gbig, di
+@@ -2714,8 +2774,8 @@ static void mmb_routed_glu_kernel_dispatch(const ggml_tensor * gw, dim3 gbig, di
          mmb_routed_glu_kernel<64, 128, 32, 32, 14><<<gbig,   MMB_NT, 0, stream>>>(Wg, Wu, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_big,   M, K);
          mmb_routed_glu_kernel<64,  32, 16, 16, 14><<<gsmall, MMB_NT, 0, stream>>>(Wg, Wu, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_small, M, K);
      } else if (gw->type == GGML_TYPE_NVFP4) {
@@ -5597,10 +5624,10 @@ index d4cba70f89..219a92f543 100644
      // (row, K-block) loop): with 2 rows per block the last pass runs partly idle -- the per-device Q5_0 MoE down of
      // Qwen3.8-Flash-Next under -sm tensor (K 320 = 10 blocks, 20 items over 16 groups) took 48 us at 4 tokens against 32 us at
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 69ee66a214..3f9f3c182c 100644
+index c5ff0b960e..1622ce7aab 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1633,7 +1633,11 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1639,7 +1639,11 @@ static void mul_mat_vec_q_switch_ncols_dst(
                  // rows, as in r28. Rows are independent: bit-identical.
                  if constexpr (c_ncols_dst == 1 && (type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ||
                                                     type == GGML_TYPE_Q6_K || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_XS)) {
@@ -6954,7 +6981,7 @@ index 1db10bdf10..6034e8b7ca 100644
  }
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index e9e7ef3db4..5fe32fb29c 100644
+index 6bd3e6725d..bba75b9804 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1101,7 +1101,7 @@ llama_context::llama_context(
@@ -7039,10 +7066,10 @@ index e9e7ef3db4..5fe32fb29c 100644
              if (il != -1 && (strcmp(name, "norm") == 0 || strcmp(name, "l_last") == 0)) {
                  const auto & dev_layer = model.dev_layer(il);
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 5ae0622eae..2b91da99e8 100644
+index 7ace14156f..955f8a1bce 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -502,6 +502,14 @@ private:
+@@ -546,6 +546,14 @@ private:
          std::vector<std::vector<llama_token>> merged_ids;
      } ltopk;
  

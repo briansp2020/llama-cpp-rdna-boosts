@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 26 Nov 2026 17:54:02 +0000
-Subject: [PATCH 37/40] cuda: queued row-block reads without one copy per row
+Subject: [PATCH 35/45] cuda: queued row-block reads without one copy per row
  -- the destination's owner copies 2-D, any other device gathers on the device
  and scatters from a stream callback (GGML_CUDA_ROWS_ASYNC_GATHER=0: off)
 
@@ -31,17 +31,17 @@ and the 512-token prompt set unchanged.  HIP probe (both gfx1201): work queued
 after a host callback, hipEventSynchronize and hipStreamSynchronize all wait
 for the callback to return.
 ---
- ggml/src/ggml-cuda/ggml-cuda.cu | 116 ++++++++++++++++++++++++++++++++
- 1 file changed, 116 insertions(+)
+ ggml/src/ggml-cuda/ggml-cuda.cu | 118 ++++++++++++++++++++++++++++++++
+ 1 file changed, 118 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index aa5c35777d..a27b3bd413 100644
+index 589ccab2d4..8eca5f492a 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -3955,6 +3955,94 @@ static char * ggml_cuda_kv_region_dev_stage(int device, size_t need, std::unique
- //   * one 1-D copy per row otherwise: the ASYNC form, which must not synchronize (the caller batches many reads
- //     behind one backend synchronize), and the small block the staging pair would only slow down.
- // `GGML_CUDA_BOUNCE_MIN=0` keeps the per-row arm selectable, as it does for the pageable bounce.
+@@ -3991,6 +3991,94 @@ static void ggml_cuda_d2h_census(const char * name, const char * arm, int device
+             (double) span / 1048576.0, (int) sync);
+ }
+ 
 +// GGML_CUDA_ROWS_ASYNC_GATHER (on unless 0; FINDINGS 1160-1161): the ASYNC row-block read below issues one 1-D copy
 +// per row, which for a -sm tensor prompt-cache save of a column-split KV cache is one copy per cell per tensor per
 +// device (~820K copies, 1.3 s, for 17K tokens; 17-20 s for a 2 GB agent save).  Two queued forms that keep the
@@ -130,10 +130,10 @@ index aa5c35777d..a27b3bd413 100644
 +    delete sc;
 +}
 +
- static void ggml_cuda_rows_to_host(int device, const char * src, void * data, size_t size, size_t n_copies,
-         size_t stride_tensor, size_t stride_data, cudaStream_t stream, bool sync) {
+ static void ggml_cuda_rows_to_host(int device, const char * name, const char * src, void * data, size_t size,
+         size_t n_copies, size_t stride_tensor, size_t stride_data, cudaStream_t stream, bool sync) {
      if (n_copies == 0 || size == 0) {
-@@ -4002,6 +4090,34 @@ static void ggml_cuda_rows_to_host(int device, const char * src, void * data, si
+@@ -4040,6 +4128,36 @@ static void ggml_cuda_rows_to_host(int device, const char * name, const char * s
              return;
          }
      }
@@ -145,6 +145,7 @@ index aa5c35777d..a27b3bd413 100644
 +                ggml_cuda_host_ptr_owner(data) == device) {
 +            const cudaError_t err = cudaMemcpy2DAsync(data, stride_data, src, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, stream);
 +            if (err == cudaSuccess) {
++                ggml_cuda_d2h_census(name, "owner-2d", device, size, n_copies, stride_tensor, stride_data, sync);
 +                return;
 +            }
 +            (void) cudaGetLastError();
@@ -162,6 +163,7 @@ index aa5c35777d..a27b3bd413 100644
 +                ggml_cuda_rows_scatter * sc = new ggml_cuda_rows_scatter{ (char *) data + e0 * stride_data, p->pin, size, n, stride_data };
 +                check(cudaLaunchHostFunc(stream, ggml_cuda_rows_scatter_fn, sc));
 +            }
++            ggml_cuda_d2h_census(name, "gathered", device, size, n_copies, stride_tensor, stride_data, sync);
 +            return;
 +        }
 +    }
