@@ -16,113 +16,361 @@ index below.  That is the whole roll-over: one move, one row.
 A reference written `WORKLOG.md` 261124.012 means entry `261124.012` — it is in this file if it is today's,
 otherwise look its day up in the index.
 
-## 261128.002 (r375) -- issue #368: the stage-vs-gather transport is decided from a MEASURED gather read, three switches that lied are fixed, and the reporter's prefill regression has a mechanism (blocks 12/15)
+## 261129.008 (r381) -- issues #388 / #389: a staged fill is priced by its OWN rate, a link that cannot keep up carves NOTHING, and the transport decision is readable
 
-**Reported** (`@DanoPTT`, issue #368, r373 on a single R9700 at PCIe 3.0 x16, Windows): r373 prefill **1818 t/s**
-against r368's 2944 (-38%), S2 decode **50.5** against 65.8 after a long prefill "even with staging off", the
-bimodal per-start state unchanged, `GGML_SCHED_PIPELINE_BUFS=0` ignored, and `GGML_SCHED_STAGE=0` thrashing a 64 GB
-box.  `GGML_SCHED_STAGE_SELECT=0` restored his 2952 exactly, so the transport selector was the prefill cause.
+**The two issues are one mechanism seen from both ends.**  #389 is @DanoPTT's 21 % short-decode loss on r369+ ("the
+carve is never used while gather is chosen" + "about 2 GiB of extra wide work"); #388 is his per-start bimodal state,
+where the r375 selector measures the slow state *correctly* and then picks staging, which loses 10-15 % on his link.
+Both reduce to the same sentence: **the transport region was being carved for a fill that cannot pay for it.**
 
-**Reproduced, in part, on our own links.**  The r374 default could not be made to lose on any of our three: GPU0
-(PCIe5 x8, 28.7 GB/s) staged **2423.5** against the gather's 1876.4; GPU1 (the M.2 riser, 14.4 GB/s) staged
-**1977-2119** against 1579-1651; `radix` (PCIe5 x16, 55.1 GB/s) staged **2575.1** (r374) / **2590.0** (r375).  So the
-default was not changed blind, and the fast-link arm is measurably untouched.
+**The measurement that was missing.**  Staging's whole advantage is the copy engine's overlap, so it only pays if
+the fill hides behind the prefill's compute.  The policy priced that with `ggml_cuda_device_h2d_gbps` -- the **512 MiB**
+calibration, i.e. the link's ceiling.  A staged fill does not move 512 MiB: it issues **one DMA per host run of
+experts** (~2 MiB on this model class) and the copy engine serializes them, so what a fill achieves is
+`piece / (latency + piece/bandwidth)`.  Measured (`utilities/h2d-latency/`, and a new 5 x 2 MiB pinned probe in the
+backend):
 
-**What was wrong with the selector.**  It compared `(host - covered)` per token over the calibrated link against a
-fixed **38 µs**.  Three findings:
+| box | 512 MiB ceiling | 2 MiB copy | fill @ 2 MiB | staged vs gather, field shape |
+|---|---:|---:|---:|---|
+| GPU0, PCIe 5.0 x16 | 28.8 GB/s | 108 us | 19.4 GB/s | staging **+19 %** |
+| GPU1, M.2 x4 | 14.4 GB/s | 181 us | 11.6 GB/s | staging **+34 %** |
+| @DanoPTT's, PCIe 3.0 x16, Windows | 12.5-13.3 GB/s | 249-274 us | ~7.9 GB/s | staging **-10 % (slow state) .. -38 %** |
 
-1. `covered` is CAPACITY, not the hit rate of the routed working set.  Same model, flags and `-ub 8192`, and the
-   field shape reads an arena hit rate of **0.95-0.97 at 51 % coverage** on his box against **0.59-0.66 at 51 %** on
-   ours, so the gather reads an order of magnitude less there and the model over-stated the transport it was
-   trading against.  His own census showed it: the slow state and the good state have the same stand-down set and
-   the same residency map, and only the gather count moves (2070 against 2208 calls).
-2. Dividing by the link made a SLOWER link more eager to stage: the same bytes over less bandwidth cross the same
-   fixed µs threshold sooner, while the staged fill's own cost is those same bytes over that same link.  The
-   trade had not improved; only the model's units had changed.
-3. The physical break-even is a RATIO of volumes.  Staging's only advantage is the copy engine's overlap, and the
-   overlap can save at most the read the gather would have done, so the fill may move at most `1/(1-alpha)` times
-   it (alpha = the overlap efficiency, measured 50 % here).
+Two boxes 8 % apart on the ceiling fill **1.5x** apart, and the fit says why: GPU1 is bandwidth-bound (5 us of
+latency + 75.6 us/MiB) while his is latency-bound (92 us + 82.9 us/MiB).
 
-**The fix.**  The gather kernel already chooses per expert between the arena (D2D), the pinned pool and the master,
-so it now adds one `expert_bytes` per host-sourced expert into a device counter; the host mirrors it into pinned
-memory behind an event and reads it **a graph later**, so there is no synchronize and, being a byte count, no
-warm-up bias (a wall-clock sample of a cold first ubatch is 2x off and would have picked the wrong transport).
-The selector stages only if the fill moves at most `GGML_SCHED_STAGE_FILL_RATIO` (default **2.0**) times the
-measured read.  Measured ratios: **0.80x / 1.13x / 1.14x** on the three links above, all STAGE, so every delivery
-decision is unchanged; his box is far above 2, which is why its gather wins.
+**#389's "extra 2 GiB" is the transport PYRAMID, not a wider compute buffer.**  Our slow-link card reproduces his
+3456 MiB exactly, and the decomposition is the answer to his own question ("is this the r369 promotion ... or
+something else?"): the prefill compute view is **byte-identical** in both layouts (3 328 MiB), and the whole delta is
+the region (1 408) + its cushion (256) + the 1 792 MiB narrow floor the view is placed ABOVE only once a region
+exists.  `work=` at the wide drop 7 104 against 3 648 MiB; prefill evictions 3 642 (22 tables) against 316 (2);
+re-armed 24 against 3.
 
-**Three switches that lied, found while chasing it.**
+**What shipped (three small changes, no new block).**
 
-* `GGML_SCHED_PIPELINE_BUFS=0` (documented GATHER) was parsed `if (v < 1) v = -1;` and silently became the
-  residency rule's 3.  Now `0` is a real answer: `SLAB_INIT ... transport_req=0.00 GiB`, "transport region off".
-* r362's zero-carve rule was asked ONCE at the model-load preflight; `slab_set_stage_cap`, `slab_set_stage_unit`
-  and the residency decision (which runs under the cache mutex) each re-derived `unit x depth` and re-carved.  A
-  gather arm therefore carried r374's **1408 MiB** carve, the same three evictions (116 + 158 + 3368 MiB) and the
-  same 20-table stand-down.  The answer is latched where it can be asked and every late request reads the latch.
-  At a generation length worth quoting (300 tokens on L1/L2, the natural 62-token stop on S2, one fresh server per
-  arm) the fixed grabber reads L1 **1907.6 -> 1950.8 t/s (+2.3 %)** and L2 **36.69 -> 38.14 t/s (+4 %)**, S2
-  **48.16 against 48.18**.  An earlier 30-token arm read an 8 % S2 gap between the same two arms: that was
-  short-decode noise, it is recorded here as refuted, and it is why no decode claim in this entry is made from
-  fewer than 300 generated tokens.
-* `GGML_SCHED_STAGE=0` then took the scheduler's SERIAL whole-table upload instead of the gather (region carved,
-  selector chose staging, pipeline off) -- the shape of his 64 GB thrash.  It now gathers: **1899.1 t/s**, no
-  page-cache growth.
+1. **The fill-keepup verdict** (block 09's probe + block 10's carve rule, `slab_transport_fill_keepup`): at the
+   model-load preflight the backend measures the fill's own rate (5 pinned 2 MiB copies, median, its own
+   `H2D FILL rate calibration` line) and **below `GGML_SCHED_STAGE_FILL_GBPS` (default 10 GB/s) the region is not
+   carved at all** -- the r362 zero-carve layout stands and the gather is the transport, latched for the run.  This
+   is a GATE, not a re-tuning: a box above the floor keeps every decision AND every layout it had, so the delivery's
+   own arms are behaviourally identical by construction (verified, not assumed: default / forced-decline /
+   kill-switch all read one text hash).
+2. **The selector is audible and steady** (block 12): the `transport: fill ... = <r>x vs <t>x -> STAGE|gather` line is
+   **INFO at `-lv 4`** instead of needing `GGML_SCHED_STAGE_SELECT_DEBUG` (his doc note), a run with no carve prints
+   its own reason, `pipe_wide_cur` is set before the no-region test so a zero-carve run still measures, and the
+   gather's per-token sample is kept as the **minimum** at the widest width -- his first visit read 1.49 MB/tok
+   against 0.14-0.18 on the other fifteen, i.e. one cold sample sat 1 % from the 2.0x threshold and a whole prefill
+   staged on it, while a genuinely heavy start still reads its own value.
+3. **The forced-decline arm is reachable without a slow link** (`GGML_SCHED_STAGE_FILL_GBPS=999`), which is what
+   makes the new gate possible on this box.
 
-**And a per-copy cost, measured** (`utilities/h2d-latency/`, new): below ~1 MiB the link is latency-bound, not
-bandwidth-bound.  On GPU1 a 64 KiB copy achieves **5.6 GB/s** and 1 MiB **10.0 GB/s** against a calibrated 14.5,
-and the round-trip floor is **20-35 µs**.  The staged fill issues one DMA per host run (~1.9 MB on this shape:
-`123258 host DMAs` for `235687 MiB` over an 11-ubatch prefill, i.e. ~11 200 per 8192-token ubatch), so its cost is
-`DMA count x per-copy cost`, not `bytes / bandwidth`.  That is the quantity his box can be compared on, and it is
-what the tool exists to report.
+**Gates, all on the r381 tree.**  `scripts/gate-stage-keepup.sh` **PASS** on GPU0 (fill 18.7/17.2 GB/s) and GPU1
+(11.6/11.3): the probe printed, the declined arm read `BELOW it` and `transport_req=0.00 GiB`, its `work=` fell
+5 056 -> 1 280 MiB with evictions 3 698 -> 188, the kill switch carved again and skipped the probe, and all three
+arms generated `bfe4242c6a53`.  `scripts/validate-set.sh` **OK** (strict tarball apply, tree `27d16d79f`, both
+optional trees, credit 0 debt, rung file-sets 0 unexplained / 3 new envs, system headers);
+`scripts/check-shlib-symbols.sh` **OK** (16 libraries); `scripts/check-gen-docs.sh` **OK**;
+`scripts/gate-prefill-logits.sh` **0.000000 / 100.000 %** with a clean GPU journal.  Text identity on the field
+shape across five arms (r380 base, r380 `STAGE_SELECT=0`, r381 default, r381 declined, GPU0 r381): S1/L1/S2/L2 =
+`b9fe6a3762 / 98c4f67d6e / b9fe6a3762 / 923ebdaa5c` in every arm.
 
-**Not fixed, and named for the follow-up issues**: the bimodal per-start state (un-reproduced on Linux; sub-issue),
-the 23 % S2 loss *with staging off* (we see the eviction, 3642 MiB, but not that magnitude), and his H2D
-calibration reading 9.0-9.2 GB/s where r368 read 11.7-12.6 (a per-start probe difference, `TODO` for the tool).
+**What this does NOT fix, stated plainly.**  (a) The *cause* of the per-start arena hit-rate flip itself (0.9701
+against 0.9495 on his box, with an identical residency map and stand-down set) is upstream of the transport and does
+not reproduce on any of our three links; what is fixed is that the flip can no longer also cost 10-15 % of prefill by
+flipping the transport, and that it can no longer cost the arena 3 456 MiB of pyramid.  (b) A box whose fill PASSES
+the floor but whose volume rule says gather (his good state, if his link passed) still pays the carve for that
+prefill: the load-time verdict is the honest place to decide, because a runtime release would have to move the
+prefill view mid-graph.  (c) `GGML_SCHED_PIPELINE_BUFS=1` remains a legitimate arm for a staging box (it shrinks the
+carve by 896 MiB and bought him +2.6 t/s), but it is no longer the answer to his shape -- the fill verdict is.
 
-**Verified.**  Same-seed greedy text **byte-identical** on all four field requests (r374 vs r375, sha256 of every
-response body); `gate-host-pool.sh` **59/59** (tsplit arms and the GPU fault scan included); `gate-prefill-logits.sh`
-**mean KLD 0.000000**, top-p 100.000 %; `validate-set.sh` green (checksums, fresh-tarball strict apply, optional
-0100/0101 re-cut onto the new default tree, Windows portability, credit register, and the rung file-set
-reconciliation reading `0 unexplained`, 3 new env vars); the four-block re-cut (12 and 15 amended, 09/10 untouched)
-reproduces the tree that was measured, byte for byte.
+**Docs.**  `ENVIRONMENT.md` §31 (the three measurements, the pyramid, the two new knobs), `DIAGNOSTIC.md` §31 (the
+kill switch, the forced-decline lever and the census lines), `INVARIANTS.md` r381 (five items), `patches/README.md`
+blocks 09 / 10 / 12, `MANIFESTS.md` per-block row 10 (r381) and the `AGENTS.md` gate table, `scripts/README.md`,
+`benchmarks/2026-11-29-stage-fill-keepup.md`, `utilities/h2d-latency/` (the tool that found it).  The campaign record
+is `wip/issue-388-389/` (harness + the five visit arms).
 
-**Record.** `INVARIANTS.md` r375; `ENVIRONMENT.md` §31 (`GGML_SCHED_STAGE_FILL_RATIO`, the rule, the fallback) and
-`DIAGNOSTIC.md` §31 (the three fixed switches) and §28 (`MOE_EXPERT_CACHE_TABLES` is report-only);
-`patches/README.md` blocks 12/15; `utilities/h2d-latency/`.
+## 261129.007 (r380, release cut) -- tagged, main and the fork pushed, the assets published, and the images queued on the worker
 
-## 261128.001 (r374, release cut) -- tagged, main and the fork pushed, the release assets published, the images verified 23/23, and the prefill-logit point reads 0.000000
+**The tag.**  `v18-919794500-r380` on `main` at `d96962f9` (the fold plus the regenerated set, the optional re-cuts,
+`release.json` and the docs), base `919794500`, tree **`90f84d562`**, fork tip **`8bb415c39`**.  CI green: `Validate
+delivery set` on `main` and on the tag, `Release patch set v18-919794500-r380` publishing the four assets
+(`patches.tar.gz`, `rdna-boosts-all.patch`, `release.json`, `SHA256SUMS`).
 
-**The cut.**  `v18-919794500-r374` (annotated tag, pushed) = fork re-cut tip
-`f5f7a8e25dd4bc22099684c3aa0f10b5500c8862`, tree `760fa359026d1ce33cf22be3377311b95877bfa9` (recorded in
-`release.json`), 19 default patches (18 official + temporary `0300`) and 2 optional artifacts.  `main` is
-`eba74f69`; `gh run list` reads **Validate delivery set: success (47 s)** and **Release patch set: success** (the
-tag's assets).  The default tree was re-derived three independent times with the deterministic re-cut
-(`/tmp` throwaway, `~/llama-scratch`, and the fork refresh) and all three produced the same tip, so `.tip` is
-reproducible.  `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads `f5f7a8e25...`.
+**The fork.**  `scripts/fork-refresh.sh --push`: re-cut from scratch at `919794500`, applied tree == `release.json`
+(`90f84d562`), 19 commits, **tip `8bb415c39`** (identical on the second run, so the deterministic re-cut still
+reproduces), force-with-lease to the personal fork only (`f81cca2c6...8bb415c39`).  `gh api
+repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads `8bb415c39e9b0d89c9eebcc322d3b59fdc086bc2`.
 
-**Fork refresh (`scripts/fork-refresh.sh --build --gates --push`).**  Branch deleted and re-applied at `919794500`
-(strict `git am`), tree matched `release.json`, built the `all` target, `check-shlib-symbols.sh` 16/16, the
-coherence gate passed, and the prefill-logit gate reads **mean KLD 0.000000** (limit 0.005) -- the r374 changes are
-inert on the default path, as the zero-length-piece and device-lookup fixes should be.  Force-with-lease pushed to
-the personal fork only.
+**The set was regenerated, not patched in place.**  `make-patches.sh` re-exported all 19 default blocks (block 12 and
+every block after it carry the amendment) plus both optional artifacts against the new tree (`0100` -> `620d0ef8b`
+alone, `0101` -> `b7865a784` alone, cumulative `37ee5e9ef`), which moved their sha256s because the exported commit ids
+did — neither artifact touches `tools/server/`, so both applied with nothing to reconcile.  `release.json` was
+regenerated by `make-release.sh` (never hand-edited) and `validate-set.sh` re-derived every tree.
 
-**Containers, verified and not assumed.**  The worker watcher on `radiance` picked the tag up on its next poll
-(00:00:02), built and pushed by 00:08:07, and `scripts/build-containers.sh --verify-only` then reads
-**23/23 tags PRESENT, every moving tag carries this release** (`latest`, `rocm-*`, `server-rocm-*` at
-`sha256:004b4edfa987` on 10.2; `full` at `0e2a467184aa`, `light` at `13b26cdac7fd`; the 7.14.1 line the same shape).
-No image build ran on the primary box.
+**Gates** (all on the r380 tree): `validate-set.sh` OK (strict tarball apply, 19 blocks, optional trees, Windows
+portability, credit, rung file-set reconciliation 0 unexplained, system headers); `test_kv_keep_only_active.py` 3/3 and
+the python server suite **103/103**; `gate-park-idle-slots.sh` **PASS** (`park == lazyoff` 4/4 with 6 park / 2 unpark
+moves traced, parkoff differing on B/C/D); `check-offline-tests.sh` **PASS** (4 environment-exempt);
+`gate-prefill-logits.sh` **0.000000 / 100.000 %**; the default configuration's eight greedy server responses identical
+to stock r379; the `all` build of the whole set at the tip.
 
-**Also in this cut, and found while doing it**: the WORKLOG roll-over had been missed for 2026-11-26 and
-2026-11-27 (37 entries still live in `WORKLOG.md`), so both days are archived now
-(`archive/worklog/WORKLOG-20261126.md`, `WORKLOG-20261127.md`) and indexed below -- the r374 entry itself is
-`261127.027` in the 27th's file.
+**The images** are queued on the worker (`scripts/container-watch.sh` on `radiance`), which builds and pushes both ROCm
+lines for this tag; their resolution is verified with `scripts/build-containers.sh --verify-only` once it reports
+(issue #364's rule: a push's exit status is not proof).
 
-**Record.** `release.json`; `WORKLOG.md` 261127.027 (the fix and its gates); `INVARIANTS.md` r374.
+**The PR reply** is posted on #380 (`#issuecomment-7250359410`): the four-arm table, what shipped and the two changes to
+the contributor's patch, the two things his repro exposed that it does not cover (the pinned `id_slot` gap — live in the
+DEFAULT configuration — and the pre-existing red `test_systemone_shared_prompt`), the gate list, how to get r380, and a
+request to re-run his 130K-agent MTP shape and a pinned-slot variant.
+
+## 261129.006 (r380) -- PR #380 folded into block 12 (the idle slots are saved and cleared BEFORE the prompt-cache restore), plus two block-16 amendments the reproduction found
+
+**What arrived.**  Contributor PR #380 (`briansp2020`): with `--cache-idle-slots` on a unified KV cache and the lazy
+idle slots OFF, `process_single_task` restored the launching slot's prompt while the other idle slots still held their
+cells, and saved/cleared them only after the launch.  Two effects: a restore that needed those cells failed
+(`state_read_meta: failed to find N available cells in kv cache` -> `failed to load prompt from cache`) and the whole
+prompt was re-prefilled -- the room-making retry `prompt_load_with_room` is gated on the lazy arm, so the one arm that
+needs it is the one arm that cannot have it -- and a restore that DID fit was placed above the idle slots' cells and
+kept that offset for the sequence's life, which the QSA indexer's regular top-k path (cell `j` at position `j`)
+declines on every ubatch of.  The PR carried a 41-line patch, a repro client and two logs, cut against r366.
+
+**Re-verified before the fold, on r379** (`archive/work/idle-clear-first/logs/r379-r380/`, one R9700, Qwen3.5-4B-Q8_0,
+`-c 65536 -np 2 -kvu -b 2048 -ub 2048 -cram 8192 -lv 4`, agents of 40 457 and 30 277 tokens that cannot both be
+resident, then A's 42 397-token next turn): the patch **applied and built unchanged**, and every claim reproduced.
+A's turn re-prefilled **42 397 tokens in 7.45 s** with the failed-restore pair in the log, against **1 944 in 0.48 s**
+with the fold; the both-fit arm (32 288 + 32 312) restores (1 944) but LANDS above the idle slot's cells; the default
+configuration's eight greedy API responses hash identically before and after (`cda382d1ef33b394`, `c7266567b3313dae`,
+`960783ba5808826b`, `93daea73d25babbf`).
+
+**What shipped.**  Folded into **block `0012`** (no new block, no renumbering) as the contributor wrote it, with two
+changes: the draft's `LLAMA_SERVER_IDLE_CLEAR_FIRST` kill switch is **dropped** (the fix is unconditional on a path the
+default configuration never reaches, so there is no arm to restore) and the pre-restore save also emits the existing
+`__TEST_TAG_CACHE_IDLE_SLOT__` hook, so gate 12's non-vacuity check still sees an eager save.  Credit:
+`Co-authored-by: briansp2020 <bsp2020@gmail.com>` in the block commit, the `CONTRIBUTORS.md` row and the
+`patches/README.md` note.
+
+**Two amendments in block `0016` that the work turned up.**
+
+1. **A pinned `id_slot` onto an EMPTY slot never asked the prompt cache.**  `server_slot_sched::select()` set
+   `update_cache` only on the LCP-similarity and empty/LRU branches, so a pinned request kept `false` -- and an empty
+   slot has no cells of its own to reuse.  This is reachable in the DEFAULT configuration, because the lazy KV-full
+   path saves the least recently used idle slot and clears it (`try_clear_idle_slots`): measured on stock r379 with the
+   lazy slots ON and `id_slot` pinned, A's turn re-prefilled **42 397 tokens in 7.47 s** where the restore reads
+   **1 944 in 0.48 s**.  Now `update_cache = ret->prompt->tokens.empty()`; a pinned slot that HOLDS a prompt keeps
+   `false` on purpose (its cells are reused by the common-prefix path and the save would be a multi-gigabyte host copy
+   per request), and an empty save is a no-op.  It is upstream's shape (identical code in `master`), so it is fixed
+   here rather than reported.
+2. **The `WAIT_OTHER` child check sat BELOW the prompt-budget gate.**  `share_prompt_budget()` deliberately gives a
+   waiting child no share, so its budget IS 0 and the gate swallowed the wait -- upstream's own
+   `tools/server/tests/unit/test_systemone.py::test_systemone_shared_prompt` counted **0** where it expects 2 per
+   request, and had been red since the gate landed (stock r379 reads the same 0; it is invisible to
+   `check-offline-tests.sh`, which runs C++ ctest only).  No tokens moved.  The check now runs first.
+
+**Gates.**  `tools/server/tests/unit/test_kv_keep_only_active.py` **3/3** (lazy, `LLAMA_SERVER_LAZY_IDLE_SLOTS=0`,
+`--no-cache-idle-slots`); `test_systemone.py` + `test_rerank.py` + the above **103/103** (the systemone arm goes 0 -> 4
+waits); `scripts/gate-park-idle-slots.sh` (its `lazyoff` arm is the reference park is compared against, so a placement
+change has to be read through it); the four arms of the two-agent table above; the default configuration's eight greedy
+hashes unchanged; `scripts/validate-set.sh` and `scripts/check-credit.sh` on the re-cut.  The two python arms were run
+with a trimmed session fixture (upstream's `load_all()` downloads every preset model); that fixture is a scratch
+harness, not part of the delivery, and the three files are the block-12 gate.
+
+**Record.**  `archive/work/idle-clear-first/` (the closed campaign, moved out of `wip/`), `benchmarks/2026-11-29-idle-clear-first.md`,
+`GREEDY-PURITY.md` §113, `INVARIANTS.md` r380, `patches/README.md` blocks 12/16, `MANIFESTS.md` block-12 row (r380).
+
+## 261129.005 (r379, release cut) -- tagged, main and the fork pushed, the assets published, and the images queued on the worker
+
+**The tag.**  `v18-919794500-r379` on `main` at `70006101` (the promotion commit `7d47964f` plus the `.tip` record),
+base `919794500`, tree **`c113e2cc6`**, fork tip **`f81cca2c6`**.  CI green: `Validate delivery set` on `main` and on the
+tag, and `Release patch set` published the four assets (`patches.tar.gz`, `rdna-boosts-all.patch`, `release.json`,
+`SHA256SUMS`) -- <https://github.com/stew675/llama-cpp-rdna-boosts/releases/tag/v18-919794500-r379>.
+
+**`.tip` is the re-cut's, not the working chain's.**  `scripts/fork-refresh.sh` re-cut the fork branch from `patches/`
+at `919794500`, confirmed the applied tree equals `.tree`, and printed `f81cca2c6`; `release.json` records that after
+the push.  The working chain in `~/llama.cpp` (`promote-r379`, tip `c5fb6b01b`) is a different commit with the same
+tree and is not recorded (AGENTS.md, the `.tip` rule and its four traps).  The fork's `rdna-boosts` verifies at
+`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` = `f81cca2c67d44816db45738c82298f4bc34960d0`
+= `.tip`.
+
+**The fork branch was pushed**: `d4dd34a93...f81cca2c6` on `git@github.com:stew675/llama.cpp.git`, personal fork only,
+`--force-with-lease`.  Nothing was pushed to upstream.
+
+**Container images: QUEUED, not yet published.**  `scripts/build-containers.sh --verify-only` on the new tag reads
+**15/23 present, 8 missing** -- every `*-v18-919794500-r379` tag is `manifest unknown` and the moving tags still carry
+the r378 digest (`sha256:4d33ad84…`), which is exactly the expected state before the off-host worker watcher
+(`scripts/container-watch.sh` on `radiance`) picks the tag up and runs that tag's `build-containers.sh --push --prune`.
+Nothing was built on the primary box.  **Re-run `--verify-only` after the worker reports** -- a push's exit status is
+not proof (issue #364), and until it reads 23/23 this release's images are outstanding.
+
+**Two nits recorded, neither fixed here** (both pre-existing, both would change a block this promotion did not touch):
+`git am` warns `new blank line at EOF` while applying **block 10** (cosmetic; the file ships that way since at least
+r378), and block 10's patch is otherwise clean.  The r379 per-block file-set reconciliation reports 1 **moved** entry,
+which is the `d2h:` census landing in block 14 instead of 12.
+
+**The PR #375 reply was posted** (<https://github.com/stew675/llama-cpp-rdna-boosts/pull/375#issuecomment-7249605988>)
+after the ladder, with every number re-checked against `logs/arms-2026-11-28.txt` and re-taken on the shipped build.
+Four numbers in the draft were wrong and are corrected in `archive/work/state-stage-per-device/PR375-REPLY-DRAFT.md`:
+the r378 enqueue `312.3` -> **313.3 ms**, PR `0001`'s restore turn `688.2` -> **687.3 ms** (688.2 was the `0001`+`0002`
+arm), the 566 MiB `0002` row `147.6 / 90.6 / 102.4` -> **156.2 / 98.7 / 99.4 ms** (the arms file's values; the old
+triple appears in no log), and "shipped" `1.7-2.1` -> **1.2-2.0 ms** of enqueue.  The campaign README's and
+`PR375-ASSESSMENT.md`'s copies of the stale `0002` triple are corrected too.
+
+## 261129.004 -- the r379 promotion ladder on the PROMOTED build: every gate green, the kill switch reproduces r378, and the four text oracles unchanged
+
+**The owning gate** (`gate-state-pipe.sh`, default `-sm tensor`, 2 GPU): **PASS**, 5/5 cycles byte-identical,
+**0.36x** the synchronous arm (15.2 vs 41.8 ms) — and its census ties to the backend's arms exactly as the campaign
+recorded: `tight 40 + one-row 360 + strided 0` with `per-row copies expected 0` over 112 flushes, **1 760
+`arm=tight`** with the switch on and **440 `arm=staged`** on the synchronous arms.  `KV_WINDOW=4096`: **PASS**,
+**0.43x** (18.5 vs 42.9 ms).  **Kill switch** (`LLAMA_STATE_STAGE_PER_DEVICE=0`): **PASS**, **1.56x** and
+**1 760 `arm=per-row`** / 440 staged — the r378 shape, which is what makes the win a measurement rather than a claim.
+
+| gate | result |
+|---|---|
+| `tests/test-backend-meta-plan` | **26/26** |
+| `gate-meta-seg-drain.sh` | PASS (90 drains, one text `e2dde701fc04` over 4 loads) |
+| `gate-ckpt-reuse.sh SM=tensor NGPU=2` | PASS, non-vacuous (288 pieces in 2 regions, save and restore) |
+| `gate-spec-reuse-window.sh` | PASS (6/6 turns, both draft classes) |
+| `gate-spec-ckpt-device.sh` | PASS (device == host bytes, `-nkvo` keeps the host path) |
+| `gate-prefill-logits.sh` | PASS -- mean KLD **0.000000**, same-top-p **100.000 %** |
+| `ctest -R test-llama-context\|test-backend-meta-plan\|test-backend-tensor` | `test-llama-context` aborts on `GGML_SCHED_DEBUG_REALLOC=1`'s "unexpected graph reallocation" -- **and the r378 reference build (`bin-r378base`) aborts identically, same node counts (385/175/185)**, so the failing set is unchanged.  The other five pass |
+| Flash-Next x8 pair | text **`05b1745d26b4` / `e87d5320af4b`**, `tight 48 + one-row 589 + strided 0`, 144 `arm=tight`, 0 per-row, saves **73.2 / 87.5 / 22.0 ms** against r378's 428.7 / 505.1 / 375.8, "A again" **661.4 ms** against 1 092.9 |
+| Flash-Next 3 devices | **`1a0016a842ef`**, 925 pieces in 3 regions, same classes, "A again" **633.9 ms** |
+| `-sm relaxed-tensor` (new arm) | per-device stage engaged, same class profile, restore-consistent |
+
+**One thing that is NOT a regression, recorded so it is not re-derived.**  The 3-device arm's **B** text moved between
+two runs of byte-identical code (`e87d5320af4b` -> `e6a415f37347`; "A again" still == "A" every time), and with
+`ROCBLAS_USE_HIPBLASLT=0` the whole set changes again (`a1a3231353ac` / `e87d5320af4b`).  That is `GREEDY-PURITY.md`
+§44's per-start hipBLASLt solution lottery, not the change: **a 3-device B hash is not a reference**, and a fresh-process
+comparison needs the library pinned.  The x8 pair — the shape every campaign number is recorded on — reproduces both
+hashes exactly on every run.
+
+**Delivery checks**: `validate-set.sh` GREEN (checksums, strict apply from a fresh tarball, 19 patches, both optional
+artifacts alone and cumulative `89dcfe5bf`, the conflict-marker sweep, the Windows scan over 530 added files, and the
+credit register with **0 debt rows**); `check-shlib-symbols.sh` 16/16; `check-windows-paths.sh` 4 928 paths;
+`check-rung-file-sets.py` **0 unexplained** (1 moved, 2 new) both per-rung (09/12/14) and on the whole set;
+`check-gen-docs.sh` ok; `check-credit.sh` 45 handles / 41 rows / 0 debt.
+
+## 261129.003 -- `state-stage-per-device` PROMOTED into blocks 09 / 12 / 14 (no new block, no renumbering), and the promoted chain's tree is byte-identical to the reviewed artifact
+
+**The decision** (the maintainer's): amend two existing blocks and the one that owns the instrumented function — **no
+new block, no renumbering**.  `0009` takes the split plan, the iface member, `ggml_backend_meta_split_plan` as the one
+walker, the plan oracle and the explicit-NULL iface field in every backend; `0012` takes the per-device pinned set, the
+two splices, the switch and the state census; `0014` takes the `d2h:` census.
+
+**One block-structure finding, reported before the cut and resolved by the layering itself.**  The census hunk was
+proposed for `0012` and does **not** belong there: `ggml_cuda_rows_to_host` — the function it instruments — is
+introduced by block `0014`, so at `0012` the hunk has nothing to attach to (the 3-way apply conflicted on exactly
+that).  It applies **cleanly** at `0014`.  So the census went to `0014`, which is the alternative the review named,
+for a mechanical reason rather than a preference.
+
+**The cut.**  `~/llama.cpp`: block 09 amended in place (author/date preserved), blocks 10-11 replayed; block 12 amended,
+13 replayed; block 14 amended, 15-17 and 0300 replayed.  Two conflicts were resolved, both by taking the campaign's
+structure (it was cut ON TOP of the later blocks, so it already carries them):
+`ggml-backend-meta.cpp` at block 13 (block 13's axis-1 row-range splice IS the plan's first branch, generalised —
+its two explanatory comments were carried into the re-cut so the block's documentation survives the rewrite) and at
+block 0300 (the `PARTIAL` write and the `PER_DEVICE` abort, which the campaign rewrote in place; 0300 keeps its split
+mode, its amax scalar and its split-state decision, 12 files, 130 -> 123 added lines).
+
+**The proof that the block split is content-neutral**: `git am` of the wip artifact on `3a4a96b61` produces tree
+**`c113e2cc6c65122a56709fff792d8db5dc4e6c1b`**, and the promoted 19-block chain's tip produces **the same tree**.
+The artifact *is* the delivery, byte for byte — so every number measured on the campaign tree is a number about the
+shipped tree.
+
+**`26fa4a2d` (the block-09 `uses_dft()` amendment) is carried, not cherry-picked.**  It was already inside block 09 in
+the `~/llama.cpp` chain (`9dc922d87`), so the re-cut block 09 carries its `common/common.h` hunk and it reaches `main`
+with this promotion; no separate `main` commit was needed.
+
+**`release.json`**: `release` `v18-919794500-r379`, base `919794500`, tip **`c5fb6b01b`**, tree **`c113e2cc6`**,
+optional `0100` -> `a5d851e87` / `0101` -> `98de0b22b`, cumulative optional tree `89dcfe5bf`.  Both optional artifacts
+were **re-cut against the new default tree** (the rule: an optional artifact is rebased onto every release) — they still
+applied strictly, but their pre-image had moved.
+
+**Record.** `patches/` (19 default patches + `rdna-boosts-all.patch`), `release.json`, `patches/README.md` (the r379
+notes at blocks 09/12/14), `CONTRIBUTORS.md` (the `reported` row, trailer in block 12).
+
+## 261129.002 -- `state-stage-per-device` review round, the gate ladder on the re-cut tree: the plan oracle at 26/26, `gate-state-pipe` 0.37x / 0.43x with the kill switch reproducing r378, and every text oracle unchanged
+
+**What.**  The campaign's own ladder (handover §6.2) re-run on the re-cut artifact, so the shipped tree is the one the
+numbers describe.  Build: the campaign tree rebuilt at `~/llama-scratch` (0 errors, no new warnings).
+
+| gate / arm | result |
+|---|---|
+| `tests/test-backend-meta-plan` | **26/26** (the two new mid-row write-only cases; was 24) |
+| `gate-state-pipe.sh` | **PASS**, 5/5 cycles byte-identical, **0.37x** (15.2 vs 41.4 ms) |
+| `gate-state-pipe.sh KV_WINDOW=4096` | **PASS**, **0.43x** (18.5 vs 43.0 ms) |
+| `gate-state-pipe.sh` + `LLAMA_STATE_STAGE_PER_DEVICE=0` | **PASS**, **1.56x** -- the r378 shape reproduced exactly (`1 760 arm=per-row` / `440 arm=staged`, the single region allocated) |
+| `gate-meta-seg-drain.sh` | **PASS** (90 drains in one `-lm none` load, one text across 4 loads, no fault) |
+| `gate-ckpt-reuse.sh` (`SM=tensor NGPU=2`) | **PASS** -- and non-vacuous: 288 pieces in 2 regions, save *and* restore, `row-aligned 48/48`, `strided 0` |
+| `gate-spec-reuse-window.sh` | **PASS** (6/6 turns, both mrope classes, faults clean) |
+| `gate-prefill-logits.sh` | **PASS** -- mean KLD **0.000000**, same-top-p **100.000 %** |
+| Flash-Next x8 pair (`-sm tensor`) | text **`05b1745d26b4` / `e87d5320af4b`** (= every step), `tight 48 + one-row 589 + strided 0`, **144 `arm=tight`**, 0 per-row, saves **75.8 / 84.7 / 23.3 ms**, "A again" **667.2 ms** |
+| 3 devices (0,1,2) | **`1a0016a842ef` / `e87d5320af4b`**, 925 pieces in 3 regions, same class profile, 144 `arm=tight`, "A again" **623.7 ms** |
+| 1 GPU + host experts pinned | **`a2731686e343` / `e87d5320af4b`**, **0** per-device lines (inert), single region, 0 faults |
+| `-sm relaxed-tensor`, x8 pair | **`a2731686e343` / `e87d5320af4b`**, per-device stage ENGAGED, same class profile, restore-consistent |
+
+**Census tie, re-read on the new build.**  `gate-state-pipe`'s switch-on arms read `tight 0 + one-row 360 + strided 0`
+with `per-row copies expected 0` over 112 flushes and **1 760 `arm=tight`**; the synchronous arms read **440
+`arm=staged`**; the kill-switch arm reads **1 760 `arm=per-row`** and 440 staged.  The frontend's classes and the
+backend's arms are the same numbers on every arm, which is the campaign's non-vacuity claim.
+
+**One thing that is NOT a regression, recorded so it is not re-derived.**  The seg-drain text moved (`8e7cb6422ad1` ->
+`e2dde701fc04`) because step 8 had overridden `PROMPT` (5 384 prompt tokens vs the gate default's 4 290); the gate's
+own oracles (identical with the drain on and off, one text across 4 loads, no fault) pass.  Compare *arms*, never a
+gate's hash across different prompts.
+
+**Record.**  `logs/` under `~/.cache/rdna-boosts/gates/r379-review/`; `WORKLOG.md` 261129.003 (the fixes those gates
+cover).
+
+## 261129.001 -- `state-stage-per-device` review round: SIXTEEN findings closed by changing the code, and one of them was a real defect -- a mid-row window wrote the WRONG ROWS
+
+**What.**  The code review the handover asked for (its §4 map, plus §4.6's two questions) was run on the squashed
+artifact.  Sixteen findings were reported to the maintainer and **all sixteen closed in the code** (his instruction:
+prefer fixing the code over documenting an inconsistency).  The artifact was re-cut in place: **24 files, +1565 −196,
+sha256 `f411d816…3274f`, tree `c113e2cc6…`** (was 10 files / 2012 lines / `cc4656e5…` / `bed2d4af9…`).
+
+**The real defect the review's new oracle case found.**  `ggml_backend_meta_buffer_set_tensor`'s whole-row sub-window
+passed the plan's `dst_off` straight to `data + p.dst_off`.  A plan's destination offsets are relative to **the window
+it was asked about** (`pos`), not to the caller's `offset`, so a window that begins mid-row read and wrote the wrong
+rows.  It is invisible on every row-aligned window -- which is every window a state copy produces, so **no gate, no arm
+and none of the nine campaign steps could see it** -- and the write oracle's first mid-row fused case failed on it
+immediately (`got 0xb0, want 0x5c` at device 0 byte 4096, the first byte of the next row).  Fixed with one
+`win = data + (pos - offset)`; the case that holds it is `axis0-segments-midrow-{2,3}d`, which is also the **only**
+coverage the fused tail zero-fill has ever had.
+
+**The rest, in the order they mattered.**  `state_stage_dev_begin` resolves every slice's reader BEFORE allocating, so
+a declining shape (`-nkvo`, any mixed-buffer flush) no longer pins a set it will not use (it was paying ~2x the pinned
+state on `-nkvo`); `LLAMA_STATE_DEV_CHECK` removed (step-4 scaffolding, checked only the reading device, never the
+MIRRORED fan-out); the oracle's overlap check was dead (`over` computed, never compared) so "tiles exactly once" was
+only coverage -- it now requires `over == 0` -- and its `WRITE-FAIL` label (a 5th argument to a 4-slot format) never
+printed; `ggml_backend_meta_split_reader()` declines instead of returning a null slice; the `PER_DEVICE` abort keeps
+the caller's name; `per-row copies expected N` counts copies, not pieces; the census indexes the region vector in
+bounds; the decline warning is per CONTEXT (it was a function-local `static`, i.e. per process); the restore's mirrored
+fan-out no longer aliases its in/out backend argument; `-Wsign-compare` fixed; the `data - offset` pointer-before-object
+arithmetic is gone; and the appended iface member is now **explicit in all 19 `ggml_backend_buffer_i` initializers in
+the tree** (15 files) instead of relying on C++ zero-init, which removes a `-Wmissing-field-initializers` warning class
+on every backend this delivery does not build.
+
+**Three findings were record errors, not code** (and are corrected in the handover, not worked around): §4.1's "the
+getter returns false for a non-meta buffer" (it returns a one-piece DEFAULT, which is the safe contract and what makes
+the iface append legal -- a backend that must decline is rejected by its caller); §7.6 must also name
+`ggml_backend_meta_buffer_memset_tensor`'s own segmented walk as a remaining geometry consumer; and the `-nkvo`
+"untouched" claim needed the allocation-ordering fix above to be true for its footprint.
+
+**`-sm relaxed-tensor` (a NEW arm the review asked for).**  It is tensor-like, so it builds a Meta device and the
+per-device stage now engages there -- and the campaign had never measured it.  On the x8 pair it reads the **same class
+profile as `-sm tensor`** (`tight 48 + one-row 589 + strided 0`, `144 arm=tight`, 0 per-row, 637 pieces in 2 regions)
+with a restore-consistent text, no assert.  Its text differs from `-sm tensor`'s (`a2731686e343` vs `05b1745d26b4`)
+because that mode relaxes the MoE amax rescale to a per-device scalar and disengages qwen4exp sequence parallelism --
+a property of the split mode, not of this change.
+
+**Record.**  `INVARIANTS.md` r379 261129.002 (the plan's destination offsets are window-relative -- the bug's lesson);
+the campaign `HANDOVER-REVIEW-AND-PROMOTION.md` §11 (the round, in full) and §2 (the re-cut ids);
+`archive/work/state-stage-per-device/state-stage-per-device.patch`.
 
 ## Archive index — days before today
 
 | day | entries | ids | file |
 |---:|---:|---|---|
+| 2026-11-28 | 23 | `261128.001-261128.023` | [`WORKLOG-20261128.md`](archive/worklog/WORKLOG-20261128.md) |
 | 2026-11-27 | 27 | `261127.001-261127.027` | [`WORKLOG-20261127.md`](archive/worklog/WORKLOG-20261127.md) |
 | 2026-11-26 | 10 | `261126.001-261126.010` | [`WORKLOG-20261126.md`](archive/worklog/WORKLOG-20261126.md) |
 | 2026-11-25 | 16 | `261125.001-261125.016` | [`WORKLOG-20261125.md`](archive/worklog/WORKLOG-20261125.md) |
@@ -200,3 +448,15 @@ No image build ran on the primary box.
 | 2026-09-13 | 7 | `260913.001-260913.007` | [`WORKLOG-20260913.md`](archive/worklog/WORKLOG-20260913.md) |
 | 2026-09-12 | 17 | `260912.001-260912.017` | [`WORKLOG-20260912.md`](archive/worklog/WORKLOG-20260912.md) |
 | 2026-09-11 | 11 | `260911.001-260911.011` | [`WORKLOG-20260911.md`](archive/worklog/WORKLOG-20260911.md) |
+
+**Follow-up the same day (261128.002, docs/CI).**  The release note's block range was hardcoded `0000-0015` in
+`.github/workflows/release.yml` and had been wrong since r356 (blocks `0016`/`0017` shipped while every release note
+said otherwise); it is DERIVED from `n_blocks` now, and this tag's published body was corrected by hand to
+`0000-0017`.  Found while reading the r375 release page.
+
+**And one wording nit in r375's own code comment, for the next cut** (not worth a revision on its own):
+`ggml-backend.cpp`'s measured-rule note says "a ratio near 1 on RDMA-class links and on the x8 box, against ~9 on
+the reporter's PCIe 3.0 x16 box".  "RDMA-class" is the wrong term for a PCIe link and the ~9 is INFERRED from his
+gather being 38 % faster, not measured; the honest form is "a ratio near 1 on our PCIe5 links ... against a value
+well above 2 (his gather wins by 38 %, so the fill must move several times what it reads)".  `INVARIANTS.md` and
+`ENVIRONMENT.md` already say it that way.

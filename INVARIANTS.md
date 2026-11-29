@@ -3603,7 +3603,12 @@ loses everywhere measurable, so the delivery's default went back to the dense fo
   context's stream without it.  Text-neutral: `gate-state-pipe` 1.48-1.62x of the synchronous arm, `gate-meta-seg-drain`
   `e2dde701fc04` on both arms, the eight coherence arms unchanged.  Gate: `scripts/gate-state-pipe.sh` +
   `scripts/gate-meta-seg-drain.sh`; the pair's own copy of these streams is `ggml_cuda_host_stream()`, which is pair
-  machinery and lives in the beta artifact.
+  machinery and lives in the beta artifact.  **(r379) The reason is now structural for the destinations the batched
+  state copy allocates: `state_stage()` is one PACKED pinned region per simple device of the split, so every state
+  read's destination is owned by the device that fills it, the row pitches are its own, and the 2-D form is not
+  merely avoided but *incomprehensible* to the caller — a strided D2H cannot occur because no copy is ever given a
+  destination another device owns.  The output and layer-input destinations are the exception and stay as they are,
+  one device's allocation (measured: converting them is a loss; `archive/work/state-stage-per-device/README.md` §5 step 6).**
 
 **r365 — a unified cache's admission is a PRE-LAUNCH decision, and it belongs to the scheduler's oracle, not to a new defer site.**
 The delivery's default server is `-np -1` ⇒ 4 slots and `kv_unified = true` (`server.cpp`), and with a unified cache every
@@ -4127,3 +4132,561 @@ apart.
 **Record.** `ENVIRONMENT.md` §31 / `DIAGNOSTIC.md` §31 (the measured rule, `GGML_SCHED_STAGE_FILL_RATIO`, the
 fallback's new meaning) and `DIAGNOSTIC.md` §28 (`MOE_EXPERT_CACHE_TABLES` is report-only);
 `utilities/h2d-latency/`; `patches/README.md` blocks 09/10/12/15; `WORKLOG.md` 261128.002.
+
+* **r376 -- the padded GQA-6 tile fold is a KERNEL COPY, and that is what makes it safe and what makes it a
+  maintenance obligation.**  (block 05, contributor PR #362, `@kapojko`; default ON, `GGML_HIP_FA_TILE_GQA6_FOLD=0`
+  the kill switch; gate 50.)  For head 256/256, GQA ratio 6, a symmetric native q8_0 K/V pair and `n_q <= 8` on
+  `RDNA3_0`, the fold pins `ncols1 1, ncols2 8` so a query row makes ONE K/V traversal instead of the three
+  `ncols2 = 2` needs, and it wins on that geometry: tg64 on gfx1100 (27B IQ3_S, q8_0 K/V) **+0.5 / +0.9 / +2.6 /
+  +4.3 / +5.7 % at d2048/8192/32768/65536/98304**, i.e. it grows with depth.  Three facts to keep:
+  1. **The isolation is a copy, not a template parameter, for a measured reason.**  The first form of this patch
+     compiled the fold into every `flash_attn_tile` instantiation as a runtime branch; that moved the ordinary
+     kernels' register allocation, which moved the occupancy the launcher derives the decode/verify KV split
+     (`parallel_blocks`, the summation order) from -- on gfx1201 VGPR 140 -> 94 on `<256,256,8,2,...>`, mean KLD
+     0.000391 / same-top-p 98.97 % and the tile path 1.4-5.7 % slower **with the fold unreachable**.  So a fold
+     added to the shared kernel is a numerics+throughput change for consumers who cannot even engage it.  As a
+     copy, `grep -c` on the new TU is the whole story: no pre-existing instantiation changes (verified: the
+     kill-switch arm's decode-width log-prob file is byte-identical to the previous release's, gfx1100 AND
+     gfx1201).
+  2. **It is NOT bit-identical by construction** -- the reduction grouping differs from the unfolded kernel
+     (unfolded `np = 4` over `nbatch_fa = 128`, fold `np = 1` over 64), so a near-tie CAN move.  What was measured:
+     identical at the u16 log-prob resolution of `--kv q8_0 --ub 1` on both arches and in every text cell
+     (gfx1100 482 chars, gfx1201 472/528 chars single-device and 3-GPU tensor).  Do not quote it as bit-identical;
+     quote the point.
+  3. **The copy must be re-synced whenever `flash_attn_tile`/`flash_attn_tile_iter` change.**  It is a copy of the
+     delivery's own kernel (kv_rows, the derived mask, the mask-skip bitmap, the native loaders, Q-from-global), so
+     a fix that lands only in `fattn-tile.cuh` is a fix this kernel does not get.  The header says so; a re-base
+     must diff the two bodies (they were identical at r376 apart from the fold bits).
+  Also **RDNA4 must refuse it**: the band owns the decode depths there (from ~10k cells) and the tile window below
+  is not attention-bound, so the arch gate is `RDNA3_0` only and gfx1201's obligation is non-regression -- verified
+  inert (census 0 with the env set, identical text and `tg64`, identical decode-width log-probs).
+
+* **r376 -- the RDNA3_0 MMB routed (MUL_MAT_ID) prefill row is a LOSS on IQ4_XS, and a routed-vs-MMQ decision is
+  weight-class specific.**  (block 06, GitHub issue #385, `@noctrex`; `c.routed = 0` on `RDNA3_0`, the same call
+  RDNA4 already carried; `GGML_CUDA_MMB_ROUTED=1` restores it.)  Measured here (gfx1100, 7900 XTX, Ornith-1.5-35B-A3B
+  **IQ4_XS**, pp2048 r3): routed ON -> OFF **4854/4070/3553 -> 5060/4256/3671 t/s at d0/d8192/d16384 (+4.2 / +4.6 /
+  +3.3 %)**, which is the reporter's +3.2/+3.9/+3.3 % reproduced.  **The same A/B on IQ4_NL is NEUTRAL**
+  (5117/4267/3692 -> 5104/4246/3683), so the loss belongs to the IQ4_XS routed shape, not to "MoE on RDNA3_0" --
+  a routed row must name the weight class it was measured on, and do not re-derive the IQ4_NL arm expecting a win.
+  **It is a kernel-FAMILY switch and the text moves on the class it wins on**: the IQ4_XS MoE point reads mean
+  KLD 0.007396 / same-top-p 96.667 % (over the absolute 0.005 / 98 %) against a same-kernel `-ub 256` control of
+  0.010867 / 93.333 %, i.e. no worse than a plain reordering (`GREEDY-PURITY.md` 46; the `--family-switch
+  --allow-control-pass` verdict), and the greedy text moves at the near-tie (443 chars `7a5911eefc77` -> 428
+  `8d25aa669cfd`).  On the IQ4_NL arm it is 0.001836 / 99.216 % (inside the limits) and the text is unchanged.
+  `GGML_CUDA_MMB_ROUTED=1` is the A/B arm and reads 0.000001 / 100.000 % against the r375 base, so a release
+  whose only change here is this row CAN be attributed exactly.  Decode never reaches MMB (`mmb_min_t`).
+  `GGML_CUDA_MMB_CFG=1`'s dump prints the arch TABLE and not the env overrides, so the proof the routed path ran
+  is `GGML_CUDA_MMB_LOG=1`'s `MMB_GLU fused` line (2 lines with the routed arm, 0 without).
+
+* **r377 -- a unified KV cache's occupied cells are the SUM of the slots' `prompt.n_tokens()`, and the free cells are
+  `llama_n_ctx() - that sum`; two CO-BATCHED requests are not a reproducible TEXT oracle.**  (block 16, contributor
+  PR #372.)  The server's own accounting is exact enough to decide "will this step fit" before the batch is built, and
+  that is what the KV full stop uses: `-c 16384` with two 5246-token prompts leaves 5892 cells, and the cache really
+  fills at 16384 held cells (`full` arm: the cut fires at 2963 + 2929 generated, and the stock build answers 500).
+  Two facts to reuse, neither documented elsewhere:
+  1. **A two-request pair's text depends on ARRIVAL TIMING, not on the server's configuration.**  Measured over a
+     stagger sweep (0.05 / 0.2 / 0.6 / 1.5 s) on Qwen3.5-4B-Q8_0 at `-c 16384 -np 4 -kvu` with `id_slot` pinned: each
+     FIXED timing reproduces its pair of hashes exactly across fresh servers, and the pair MOVES when the timing moves
+     (0.05 s and 0.2 s agree; 0.6 s and 1.5 s each give a different pair).  A first-token barrier (start request 1
+     only after request 0's first delta) does not fix it either.  So `GREEDY-PURITY.md` §38/§63's ban on a
+     concurrent-server text oracle extends to the gate: `gate-kv-admit.sh`'s full-stop arms assert the behaviour, the
+     census and the cut's token count IN RUN, and its byte-exact-prefix evidence is a hand measurement at one `-c`
+     (the truncated reply was a 9395/9395-char prefix of the same pair decoded 64 tokens short, and the reply that
+     survived was byte-identical to it).
+  2. **The cells fought over at the boundary are within ~64 tokens of the cut**, so a reference arm meant to reproduce
+     a truncated reply's prefix must stop at least that far below the cut: at `cut - 8` the reference arm itself takes
+     the stock decode retry and its text moves.
+  Limits of the full stop itself (recorded, not bugs): it is skipped while an `n_cmpl` parent/child processes (shared
+  prefix cells would be double-counted), it cannot help a request whose PROMPT alone exceeds the context, and with
+  `LLAMA_SERVER_KV_ADMIT=0` the reply that loses is the one that started last (17 tokens in one measured arm) because a
+  still-prefilling prompt keeps its cells.
+
+* **r378 -- the dense Q6_K VDR-4 kernel DOES win the verify band, so the 2026-09-12 "the 32-element variants lose on
+  the spec verify widths" verdict is about THAT kernel set and not about VDR=4 for Q6_K.**  (blocks 07 + 10,
+  contributor PR #386, `@DanoPTT`; the Q6_K counterpart of r368's dense Q5_K.)  Three facts to reuse:
+  1. **The band measurement, not the width-1 one, decides a VDR arm.**  gfx1201/Linux/ROCm 10.2 at the 27B shape
+     `m 4096 k 14336`, µs/call, A/B/A/B: VDR 2 vs VDR 4 reads 41.99/33.86 at n=1 (-19.4 %), 38.9/33.9 at n=2
+     (-13.1 %), 47.0/33.8 at n=3 (-28.0 %), 61.4/42.2 at n=5 (-31.3 %), 84.4/53.9 at n=8 (-36.2 %).  The `ql` layout
+     is what makes the 32-element call legal — four `ql` ints are 16 consecutive bytes, so low nibbles are one
+     16-value sub-block and high nibbles the next, sharing `bq8_offset`/`scale_offset`/`vh_shift`/the q8_1 int group
+     — and the `-32` offset reuses the VDR-2 kernel's one-byte `__builtin_amdgcn_perm` table.  `|dot| <= 16*32*127
+     = 65024` times `|scale| <= 128 < 2^24` keeps the merged integer chain EXACT, so the only numeric change is the
+     association order.
+  2. **A kernel win that saves time at one column is invisible when the model is at the DRAM roof, and a VDR arm
+     must be judged on the batched/verify column.**  A 23.55 GiB Q6_K 27B decodes at 23.1 t/s = ~584 GB/s, i.e. at
+     the card's bandwidth, so `tg128` is FLAT (23.10 -> 23.09) no matter what the dot product costs; MTP `draft-mtp`
+     reads +1.6 %, and `llama-batched-bench -npp 512 -ntg 128` reads +0.2 / +0.3 / **+6.9 %** at B = 1/4/8, where
+     eight columns share one weight read.  State the column with any VDR number.
+  3. **The opt-in's default path is provably inert, and that is checkable cheaply**: `#if`-guarded out, the same
+     generated text on 4B Q8_0 (1 GPU and 3-GPU `-sm tensor`, `7e6229b260f6`), 27B UD-Q6_K_XL (`da2e2d192e21`),
+     35B-A3B Q4_K_M (`461ca8cd0e88`) and the 27B `draft-mtp` arm (`f2f9f9a596b7`), `gate-prefill-logits.sh`
+     0.000000 / 100.000 %, and `llama-batched-bench` at parity.  The flag ships OFF (a Q6_K consumer's greedy text
+     would otherwise move for a 1-2 % end-to-end gain), and the escape `GGML_HIP_Q6K_DENSE_VDR1` reverts to VDR 1
+     rather than to r377's 2 — a default-on re-ask would need a `VDR2` escape of its own.
+  Correctness of the arm, for the next reader: `test-backend-ops -o MUL_MAT -p type_a=q6_K` 71/71 with the SAME max
+  error as the VDR-2 arm (0.0005), and wikitext PPL identical to 4 dp chunk for chunk (6.9346).  Record:
+  `archive/work/rdna4-q6k-dense-vdr4/`.
+
+* **r378 (follow-up) -- the RDNA4 half of the dense Q5_K VDR-4 flag, and the shape that invents a 25 % "regression"
+  if you sample it once.**  (r368's flag, measured because `ENVIRONMENT.md` §14 still claimed the box had no gfx12.)
+  1. **The flag wins on RDNA4 too**, `m 4096 k 14336` µs/call: **41.7 -> 27.9 at n=1 (-33.2 %), 48.6 -> 32.9 at
+     n=2 (-32.4 %), 57.9 -> 36.9 at n=3 (-36.3 %), 76.4 -> 48.5 at n=5 (-36.6 %), 94.9 -> 66.1 at n=8 (-30.5 %)**,
+     k=5120 decode shapes -24..-29 %, k=2560 -19..-23 %, every n >= 128 inert (+-0.3 %); `tg128` +0.6 % and
+     `llama-batched-bench` +0.7 / +2.5 / **+6.4 %** at B = 1/4/8 on 27B UD-Q5_K_XL (19.43 GiB, also at the DRAM
+     roof).  Op oracle 92/92 in both arms with the SAME max error (0.0005), and the greedy text of the prompt probed
+     was identical -- the "greedy text moves on some prompts" claim is the RDNA3_0 measurement and must be A/B'd
+     per prompt, not assumed from the flag.
+  2. **`m 640 n 512 k 2560` is BIMODAL IN BOTH ARMS: ~45 µs and ~56 µs, 8 samples each (VDR 2: 55.95/45.07/54.78/
+     44.82/44.81/44.85/54.56/54.40; VDR 4: 58.10/45.20/44.91/57.23/55.80/56.61/54.16/57.20).**  A single interleaved
+     A/F/F/A pair there read +24.5 % / +26.2 % and was nearly reported as a regression; the basin can hold for a
+     whole pair, so A F F A does not protect it.  **The rule: a shape whose per-process spread exceeds the effect
+     cannot be judged from one pair -- repeat the pair and take the per-arm minimum (or report the spread).**  The
+     same class explains the Q6_K table's single-sample `n=512` rows (`2560x512x6144` +3.4 %, `5120x512x17408`
+     +0.3 %): the conclusion ("n >= 128 inert") holds, those deltas do not.
+
+* **r379-wip (2026-11-28, `WORKLOG.md` 261128.012) -- a state save's shape is set by its DESTINATION, and r378
+  pays for that shape in copy submissions.**  Measured while assessing PR #375 on `v18-919794500-r378`, gfx1201 /
+  ROCm 10.2, x8 pair (`HIP_VISIBLE_DEVICES=0,2`), Flash-Next GSQ-RCO IQ3_XXS, `-sm tensor -c 65536 --cache-ram
+  8192`, 4 slots, `LLAMA_STATE_TIMING=1`:
+  1. **The enqueue, not the link, is the wall time.**  In ONE save the mirrored recurrent/GDN state (73 pieces,
+     112.6 MiB, destination **tight**) enqueues in **0.4 ms** and copies at 4.7 GiB/s, while the column-split KV
+     (109 pieces, 226.5 MiB, destination **strided** into device 0's stage) enqueues in **313 ms** and copies at
+     3.1 GiB/s.  The 313 ms is queued per-row `hipMemcpyAsync` submissions, of order 10^5 for this size (4 290 rows
+     against ~109 pieces, ~0.7 us each) from
+     `ggml_cuda_rows_to_host`'s per-row loop; the stride comes from `llama_context::state_stage()` and
+     `output_host_buft()` allocating **simple device 0's** pinned type (`llama-context.cpp:5801`, `:4282`), so every
+     device of a split reads into one device's allocation at that allocation's pitch.  Whole save: **428.7 / 505.1 /
+     375.8 ms** for a 226.5 MiB state on r378 -- the same class is present with the GATE's own model (35B-A3B
+     UD-Q4_K_M, 2 GPU `-sm tensor`, `-ncmoe 10`, `-c 16384`: a 165.3 MiB read enqueues at 305-318 ms).
+  2. **The tight form is one `cudaMemcpyAsync` per piece** (`ggml-cuda.cu:3926`) and needs no grant, which is the
+     whole reason `archive/work/state-stage-per-device/` exists.  A per-device destination makes EVERY state read tight, and
+     retires the 2-D D2H (and with it the r364 refusal class) *by construction* rather than by policy.
+  3. **Above `LLAMA_STATE_ASYNC_MAX_MIB` the plain per-tensor path is already fast: 84.6 / 88.3 / 77.4 ms for a
+     566 MiB state (~7.5 GiB/s)** -- it stages per chunk.  So a "large states are slow" reading of a 2 GB save is
+     about the per-row async read, not about the size: any change that routes above-cap states onto the batched path
+     (PR #375's `0002`, the r173-declined bands) pays an extra pinned-stage copy on a path that was already faster
+     (measured here: **147.6 / 90.6 / 102.4 ms**, i.e. a regression).
+  4. **`gate-state-pipe.sh`'s 3x bound does not see this class**: r378 passes it at **1.53x** the synchronous arm
+     (64.7 vs 42.2 ms).  The ratio is the number to keep -- PR #375's first patch reads **0.45x** (18.8 ms) and
+     **0.54x** with `KV_WINDOW=4096`, both PASS, text byte-identical on all four arms in both runs.
+  5. **r369's destination guarantee is what removed the old ring's occasional refusals, and it is the part that
+     transfers here**: its slots are VRAM staging for a compute consumer, so the *pipeline* does not transfer to a
+     D2H whose consumer is the host (a ring there still needs a drain point at ring reuse and for the tail).
+
+## r379-wip (2026-11-28, `WORKLOG.md` 261128.013) — the state-copy census: the ASYNC per-row loop is the whole of the wall time, `staged` is what the synchronous path already does, and the `tight` arm is reached by nothing (`archive/work/state-stage-per-device/` STEP 0)
+
+Measured with the campaign's own census (`archive/work/state-stage-per-device/steps/0000-census.patch`, lines `state stage:`
+and `d2h:`, gated by `LLAMA_STATE_TIMING=1`; arms in `archive/work/state-stage-per-device/logs/step0-2026-11-28/`), gfx1201 /
+ROCm 10.2, on `v18-919794500-r378` (`d4dd34a93`).  This entry corrects three readings of the r379-wip entries above,
+which were taken from aggregates and from the `LLAMA_STATE_TIMING` enqueue/copy split alone.
+
+1. **The enqueue is exactly the async per-row loop, and its population is now counted.**  One Flash-Next GSQ-RCO
+   IQ3_XXS save at 4 321 cells (`-sm tensor -c 65536 --cache-ram 8192`, x8 pair): the column-split flush is 109
+   windows / 226.5 MiB, and **48 of its reads are row-block reads — 24 axis-0 windows x 2 devices**, each
+   `512 B x 4 321 rows` at `pitches 512/1024` (a 512-B device row landing at a 1024-B destination pitch, which is
+   what makes it non-tight).  That is **207 408 queued 1-D copies**, they span **308.9 ms of the flush's 312.3 ms
+   enqueue** (save total 427.1-434.4 ms), and the cost is ≈1.5 µs per copy of aggregate wall (~3.0 µs per copy per
+   device stream).  The 109 pieces / "~0.7 µs each" reading above is superseded: pieces are *windows*, not copies.
+2. **A MIRRORED state window never enters the row-block path, and `ggml_cuda_rows_to_host`'s `tight` arm is reached
+   by NOTHING on these shapes.**  The Meta backend's MIRRORED branch reads a whole tensor through
+   `get_tensor_async` (one queued 1-D copy per piece, `ggml_backend_cuda_get_tensor_async`), so the mirrored
+   recurrent state's 0.4 ms enqueue for 112.6 MiB is *that* function, not `ggml-cuda.cu:3926`.  `get_tensor_2d_async`
+   also falls back to `get_tensor_async` when `n_copies <= 1` (`ggml-backend.cpp`), which is a second route into the
+   same non-logging class.  Consequence for any copy-shape change here: a `tight > 0` criterion is only meaningful
+   once the destination is packed, and the read forms must be attributed per arm (`tight` / `staged` / `per-row`),
+   never by timing.
+3. **Above `LLAMA_STATE_ASYNC_MAX_MIB` the synchronous path takes the `staged` arm** (device gather + chunked 1-D +
+   host scatter, `sync=1`): a 567.4 MiB state reads in **85 ms** as `48 x 512 B x 17 220 rows`.  So the slow form is
+   specifically the **ASYNC** one — a batched read may not synchronize (r364's own reasoning) — and not row-blocks
+   per se.  A per-device destination is what lets both forms become one tight copy.
+4. **On the owning gate's shape the arms are literally "gather on the device" vs "one copy per row".**
+   `scripts/gate-state-pipe.sh` on r378: the `sync` arm (`LLAMA_STATE_ASYNC=0`) issues **440 reads, all
+   `arm=staged, sync=1`**; every batched arm (`pipe`, `pipe1`, `copy0`, `read1`) issues **440, all `arm=per-row,
+   sync=0`**.  Ratio re-measured at step 0: **1.52x** (66.48 vs 43.63 ms) and **1.57x** with `LLAMA_STATE_TIMING=1`
+   exported, `KV_WINDOW=4096` **0.55x** (23.94 ms) — i.e. on the *windowed* shape r378 is already faster than its
+   own synchronous arm, so PR #375's `0001` owes nothing there.  The gate's own 165.3 MiB flush is **40 reads =
+   20 windows x 2 devices** x 5 246 rows (209 840 copies).
+5. **The wall time scales with the per-stream queue depth, not with the copy count.**  The same 207 408 copies on a
+   3-device `-sm tensor` split (0,1,2) enqueue in **198.13 ms** against 312.29 ms on two — but the read count is 48
+   in both and the *window* count falls from 24 to 16 (`24 x 2` -> `16 x 3`), while the destination pitch stays
+   `512/1024`, i.e. a 3-way split does not widen the row.  Which windows drop out of the 2-D class, and why the
+   pitch stays 2-way, are for the plan query (STEP 1) — they are not inferable from sizes.
+6. **A flush's census arithmetic is stated as a remainder.**  The `d2h` spans add up to the flush's MiB *minus* the
+   windows that never enter the row-block path: on the Flash-Next save, 101.3 MiB of 226.5 MiB is the 2-D class and
+   **125.2 MiB across 85 windows** is one queued 1-D copy each (the inertness population, which must not move).  A
+   whole-tensor census line inside `get_tensor_async` is NOT usable as evidence: that function serves non-state
+   reads too (measured 577-653 lines per flush interval), so it was added and removed again.
+
+**Record.** `archive/work/state-stage-per-device/logs/step0-2026-11-28/SUMMARY.md` (every arm, with the per-flush
+breakdown); `steps/0000-census.patch`; `README.md` §1/§3.3/§5/§8/§9 corrected in place; `DIAGNOSTIC.md`'s
+`LLAMA_STATE_TIMING` row is **owed at promotion**, not updated now (the lines are campaign code, not delivery).
+
+## r379-wip (2026-11-28, `WORKLOG.md` 261128.014) — a split plan is per COPY, not per device, and a multi-segment window cannot be made tight by moving its destination (`archive/work/state-stage-per-device/` STEP 1)
+
+The split plan (`ggml_backend_buffer_get_tensor_split_plan`, appended to `ggml_backend_buffer_i` with a NULL member
+meaning "one whole-window copy") is measured by `tests/test-backend-meta-plan.cpp` on CPU-only meta devices: 24/24
+cases over 2 and 3 devices x column/row/deep splits, segments+repeats, `Q8_0`, sub-windows and MIRRORED, each
+requiring the pieces to tile the window exactly once, every source run to stay inside the slice of the device it
+names, and the applied plan to reproduce the buffer's own read byte for byte.  Facts for any later destination work:
+
+1. **A piece is one row-block COPY, not one device.**  A multi-segment/multi-repeat window needs several runs per
+   device (`n_segments x nr[s]` of them), so a `{dst_off, dst_size, src_off}`-per-device plan silently truncates a
+   fused-QKV-style split.  The API therefore returns `(device, dst_off, dst_pitch, src_off, src_pitch, size, n_rows)`.
+2. **Packing the destination makes EVERY piece tight for a single-segment axis-0 (and axis-2) window** -- the KV
+   shape, i.e. exactly the 48 reads the census found (`512 B x 4 321 rows`, `pitches 512/1024`), and also for a
+   quantised (`Q8_0`) column split.
+3. **A multi-segment window cannot be made tight at all**, by any destination: `init_tensor_impl` scales `nb`
+   proportionally, so the device's own row pitch spans its segments and `stride_tensor != size` no matter what the
+   destination pitch is (measured: 0 of 6-9 pieces tight *with* a packed destination).  Those reads must keep the
+   per-row form, so "every state read becomes tight" is false as a general claim and a `per-row > 0` census line on
+   such a window is not a failure.
+4. **A row-split (axis-1) window is already one contiguous copy per device** (`stride_tensor == stride_data ==
+   size`), and MIRRORED is one whole-tensor copy on device 0 -- both are the inertness population the census
+   measured as 125.2 MiB of the 226.5 MiB flush, and neither needs anything from a per-device destination.
+5. The plan is **additive**: no caller's copy changes, which the gate shows as an identical census (`sync` 440
+   `arm=staged`, `pipe` 440 `arm=per-row`) and identical restored text (`b4ce96073d2d` x 5, equal to step 0's arm)
+   across the 1.57x -> 1.61x run-to-run ratio spread.
+
+**Record.** `archive/work/state-stage-per-device/logs/step1-2026-11-28/` (`SUMMARY.md`, `plan-test.txt`, the gate's per-arm
+logs); `steps/0001-split-plan.patch`; `README.md` §5 items 0-1 and §8 updated (the steps are a DELTA series applied
+in order, not one cumulative patch).
+
+## r379-wip (2026-11-28, `WORKLOG.md` 261128.015) — the state flush's windows divide into three copy classes, and step 0's 48 per-row reads are exactly the 24 single-run windows (`archive/work/state-stage-per-device/` STEP 2)
+
+Sizing the per-device stage from the split plan makes the flush's window population explicit for the first time
+(`state stage: per-device N region(s), P piece(s) [pieces/window ...]`, Flash-Next nch 15 500, x8 pair):
+
+1. **The KV flush (109 windows / 226.5 MiB) splits into `1x13, 2x24, 6x36, 10x36` windows by piece count.**  The
+   **`2x24`** are the single-run-per-device windows -- *exactly* the `48 reads = 24 windows x 2 devices` /
+   207 408 queued copies / 308.9 ms enqueue class the step-0 census found.  The `1x13` windows are already one
+   whole-window copy each, and the `6x36`/`10x36` are multi-segment (3 and 5 runs per device) whose pieces are one
+   row each, so they already issue one copy per piece.
+2. **`Σ needs == the flush size` holds on the real shapes** (56.5+56.1 = 112.6 MiB for the recurrent flush,
+   119.8+106.7 = 226.5 MiB for the KV flush), which is the plan's tiling property (step 1) seen end to end.  That is
+   what lets `LLAMA_STATE_ASYNC_MAX_MIB` stay a **TOTAL** cap over the region set: the per-region 16 MiB granule is
+   the only overhead (240 MiB pinned for a 226.5 MiB state), not `n_dev x state`.
+3. **A per-device region set is not free to hold beside the single region**: with the switch on and the copies still
+   targeting the single region (step 2's deliberate split), both sets are pinned at once -- ~2x.  Any step that adds
+   the set must be the same step that stops allocating the single region, or the intermediate state doubles the
+   pinned footprint.
+4. **Grow-only survives per region**: a later smaller flush keeps each region's larger allocation (56.5/128.0 and
+   56.1/112.0 MiB after a 226.5 MiB flush), so the set's sizing is a high-water mark per device, not per flush.
+5. **A non-split output device never enters the path**: on 1 GPU (`-sm tensor` with one device) the count is 1 and
+   both accessors decline, which the gate shows as **zero** `per-device` lines while it passes normally.  `-sm layer`
+   is the same by construction (`dev_output()` is not a meta device).
+
+**Record.** `archive/work/state-stage-per-device/logs/step2-2026-11-28/SUMMARY.md` (the census lines, the ten gate arms, the
+1-GPU inertness arm); `steps/0002-per-device-stage.patch`.
+
+## r379-wip (2026-11-28, `WORKLOG.md` 261128.016) — a per-device destination turns the whole per-row class into ONE tight copy per piece, and the host interleave it moves there is free (`archive/work/state-stage-per-device/` STEP 3)
+
+Measured on the campaign's own code (`steps/0003-tight-read-splice.patch`, `LLAMA_STATE_STAGE_PER_DEVICE=1`), r378
+tree, gfx1201 / ROCm 10.2, x8 pair, Flash-Next GSQ-RCO IQ3_XXS, `-sm tensor -c 65536 --cache-ram 8192`:
+
+1. **The class moves in one step, and the census is the proof.**  The KV flush's 48 `arm=per-row` reads at
+   `pitches 512/1024` (207 408 queued copies) become **144 `arm=tight` reads at `pitches 512/512`** with **zero**
+   `per-row` and **zero** `staged`: enqueue **312.29 -> 1.77 ms**, `copy+wait` **71.40 -> 23.27 ms (9.5 GiB/s)**,
+   `prompt cache save took` **428.30 -> 76.03 ms**, and the restored request's wall **1 094 -> 716 ms**.  Same-seed
+   text is byte-identical to the synchronous arm (`05b1745d26b4` / `e87d5320af4b`), and `gate-state-pipe.sh` passes
+   with **5/5 restored cycles byte-identical** on all five arms, both with and without `KV_WINDOW`.
+2. **The host splice does NOT eat the win, which was the campaign's one predicted risk.**  The interleave becomes
+   **207 997** contiguous host copies for a 226.5 MiB flush (one per piece per row, because the caller's blob
+   interleaves the devices) and the timed host side *falls* from 71.4 to 23.3 ms, because the old figure was dominated
+   by waiting on the per-row DMA pipeline, not by the memcpy.  A prediction that the piece count would cost "~30 ms"
+   was in the right order but pointed the wrong way round relative to the old pipeline.
+3. **`gate-state-pipe.sh` at 0.45x is the `0001` fallback's number, reached from the SAVE side alone** (pipe 18.68 vs
+   sync 41.56 ms; `KV_WINDOW=4096` 0.47x).  PR #375's `0001` measured 18.8 ms / 0.45x by patching the copy; the
+   destination rule reaches it with the restore side still unconverted (step 4).
+4. **The conversion LOSES on 3 devices.**  A 3-GPU `-sm tensor` split's synchronous save reads **59.8 / 62.4 / 55.6
+   ms** (its `staged` device-gather arm, no host splice) against the converted batched save's **83.4 ms** (enqueue
+   2.32, `copy+wait` 27.88 at 7.9 GiB/s, 144 `arm=tight`, text identical to the sync arm).  So "the per-device
+   destination is faster" is a **2-device** statement, and a multi-device rule would have to prefer the staged arm at
+   3+; the shipped gate config is 2 GPU, which is where the 2.2x pair win lives.
+5. **Multi-segment windows are served too, without becoming tight**: they take one 1-D copy per piece through the
+   `n_copies <= 1` fallback (`n_rows == 1`), so a `per-device ... (61 tight)` of 637 pieces is correct, not a
+   shortfall -- the 576 non-tight pieces issue no `d2h:` line at all.
+
+**Record.** `archive/work/state-stage-per-device/logs/step3-2026-11-28/` (`SUMMARY.md` + the per-arm gate logs);
+`steps/0003-tight-read-splice.patch`; `README.md` §5 item 3.
+
+## r379-wip (2026-11-28, `WORKLOG.md` 261128.017) — a split plan is read-shaped, so a MIRRORED run needs an explicit WRITE fan-out, and the gate's shape cannot see it (`archive/work/state-stage-per-device/` STEP 4)
+
+1. **A `MIRRORED` (replicated) slice is read from ONE device and must be WRITTEN to ALL of them.**  The plan that
+   describes a state read names `device = 0` for a mirrored window, and a restore that honours it writes one copy
+   while every other device keeps the **previous** state, which the next compute reads: measured as a **torn restore**
+   on Flash-Next (`A again` read `2b51628e2fb1` where the reference is `05b1745d26b4`) while the *save* was exact.
+   `ggml_backend_split_piece` therefore carries a **`mirrored`** flag, and the write side fans out.  The symmetric
+   claim "the setter's list is the getter's with the roles swapped" is false for exactly this class.
+2. **`gate-state-pipe.sh` cannot see this class.**  Its 35B-A3B shape's state is all multi-segment windows (pieces per
+   window `4x30`/`8x30`), i.e. it has **no mirrored and no single-run windows**, so a restore bug that only touches
+   mirrored slices passes it 5/5.  The probe's same-seed sha arm on a hybrid model (Flash-Next) is what caught it: a
+   state-path change needs both, and the gate's PASS is not sufficient on its own.
+3. **Localising it was the read-back self-check, not reasoning**: after `sync_all`, re-read each written piece
+   (`get_tensor_2d`) and compare it with its region.  `0 of 637 pieces differ` said the write was right but
+   *incomplete* — which pointed at the fan-out rather than at the splice.  (`LLAMA_STATE_DEV_CHECK`, off by default,
+   temporary.)
+4. **Removing the fallback's allocation is what removes the footprint**: once BOTH directions take the per-device
+   path, `state_stage()` is never called on a switch-on run (measured: **zero** `state stage: dest …` lines), so the
+   set alone is pinned -- 240 MiB for the 226.5 MiB flush instead of 480 MiB while only the save side was converted.
+5. **The restore mirror is where the pair's remaining win was**: `gate-state-pipe` 0.45x (save only) -> **0.38x**
+   (both), `KV_WINDOW=4096` 0.47x -> 0.43x, Flash-Next "A again" 715.7 -> **673.5 ms**, 3-device "A again" 680.6 ->
+   **629.1 ms**, every arm's text byte-identical to its synchronous control.
+
+**Record.** `archive/work/state-stage-per-device/logs/step4-2026-11-28/` (`SUMMARY.md`, the gate arms, the bisect arms);
+`steps/0004-restore-mirror.patch`; `README.md` §5 item 4; `tests/test-backend-meta-plan.cpp` (the `mirrored` assert).
+
+## r379-wip (2026-11-28, `WORKLOG.md` 261128.018) — a copy-class census is the non-vacuity instrument, and the classes match the backend's arms exactly (`archive/work/state-stage-per-device/` STEP 5)
+
+1. **The reach is provable by counting, not by timing.**  The frontend's per-class counts and the backend's
+   `d2h: arm=` counts are the *same numbers*: Flash-Next's KV flush is `tight 48 + one-row 589 + strided 0` and the run
+   issues **144 = 48 x 3** `arm=tight` reads at `pitches 512/512`; the 35B gate shape is `tight 40 + one-row 360` and
+   its run issues **440 = 40 x 11**; a 3-device run is `tight 48` -> 144.  `arm=per-row` is **0** in all of them.  A
+   440-vs-4xx mismatch would be the signal that a read escaped the path, so this arithmetic IS the step-5 criterion.
+2. **The class that cannot be fixed is empty on every validated shape**: `strided` (multi-row with the device's own
+   rows strided) is **0** for Flash-Next (2 and 3 devices) and for the 35B gate shape, so the un-tightenable class the
+   split can produce (INVARIANTS item above, step 1) never appears in the delivery's shapes.  A future shape that does
+   reach it is *reported* (`per-row copies expected N`), never hidden.
+3. **A guard must be checked before it is trusted.**  A "dst_pitch broken" guard was added, fired on its very first
+   run, and was wrong: the region's pitch is `size` by construction (the copy call passes it) while `sl.dst_pitch` is
+   the CALLER's window pitch, which is expected to differ.  A guard that fires on a correct build is worse than none --
+   it trains the reader to ignore the line.
+4. **A `1x13` window class and a `2x24` class on BOTH 2- and 3-GPU splits** say the KV tensors of these models are
+   split over **two** devices regardless of the device count, while the multi-segment classes scale with it
+   (`6x36` -> `9x36`, `10x36` -> `15x36` = 3 runs per device either way).  That is what kept the old destination pitch
+   2-way on a 3-way split (step 0's open question) and it means the campaign's `tight` count is 48 on both geometries.
+   The per-flush wall time still improves with 3 devices' extra streams (198 ms of enqueue at step 0), but the copy
+   *class* population is set by the split, not by the device count.
+
+**Record.** `archive/work/state-stage-per-device/logs/step5-2026-11-28/` (`SUMMARY.md` + the gate arm logs);
+`steps/0005-reach-proof.patch`; `README.md` §5 item 5.
+
+## r379-wip (2026-11-28, `WORKLOG.md` 261128.019) — this campaign fixes no abort: r364 already removed every 2-D D2H, so what is left to retire is a SHAPE and a COST (`archive/work/state-stage-per-device/`, correction before STEP 6)
+
+Checked in the tree rather than argued, because the campaign's own documents overstated it (README §0/§3.7/§5 step 6
+corrected in place on 2026-11-28):
+
+1. **There is no 2-D Device->Host copy left in the CUDA backend.**  All three remaining `cudaMemcpy2DAsync` calls are
+   `HostToDevice` (`ggml-cuda.cu`, the KV region's gathered upload and the two split-input splices); every D2H row-block
+   read goes through `ggml_cuda_rows_to_host`, which issues one tight 1-D copy, a DEVICE-to-device gather + chunked 1-D,
+   or one 1-D copy per row.  So r364's refusal cannot fire today and **no abort is live** -- r364 fixed it, by policy.
+2. **The state campaign therefore removes a COST and a SHAPE, not a defect**: the cost is r364's per-row price
+   (207 408 queued copies -> 144 tight, 312 -> 1.8 ms), and the shape is "a destination another device owns", which is
+   what made a 2-D D2H tempting enough for PR #375 to add an owner-2D arm.  For the destinations this campaign
+   allocates, that temptation is gone by construction; `rows_to_host`'s guard stays anyway (a pageable or foreign
+   destination can still arrive).
+3. **The output/layer-input destinations are a UNIFORMITY target with almost no cost attached**, which changes step 6's
+   justification: at `n_outputs == 1` the logits read is ONE 1-D copy per device per step (the `n_copies <= 1`
+   fallback), and **no `d2h:` line in any full server run comes from the output path** (the 144/440 lines in the step-4/5
+   logs are all state saves).  The multi-row population is layer-input extraction (opt-in) and batch embeddings.  So a
+   per-device set for the logits would ADD a host splice per token where today there is one copy -- step 6 must either
+   target the multi-row population only or measure the per-token cost before shipping.
+4. **A campaign document can overstate its own value, and the tree is the only check**: the "the r364 abort lives in the
+   output read" framing survived three steps of records because it was plausible, not because it was verified.  The
+   check takes one `grep` of the copy calls.
+
+**Record.** `archive/work/state-stage-per-device/HANDOVER-step6-7.md` (§4 states the measured scope), README §0/§3.7/§5 step 6
+corrected in place; the handover carries the state, the machinery, the traps and the open decisions for steps 6-7.
+
+## r379-wip (2026-11-28, `WORKLOG.md` 261128.020) — the output read IS multi-row on every speculator step, and a per-device destination for it is a measured LOSS; a census line must name its tensor (`archive/work/state-stage-per-device/` STEP 6)
+
+Measured on the step-5 tree with the census on (`LLAMA_STATE_TIMING=1`; in `llama-bench` it needs `-v`, because the
+`d2h:` line is a ggml `INFO`):
+
+1. **The multi-row population is reachable, and it is on the per-token path of every speculative arm.**  A verify
+   batch reads the logits as **4 rows** (`d2h: dev 0/1 'result_output' arm=per-row 496640 B x 4 rows, pitches
+   496640/993280` — 8 reads, 4 rounds x 2 devices), which is the shape issue #313's abort recorded (`5 copies`), and
+   it is the same read a batch-embeddings arm produces (`512 rows`, `llama-bench -p 512 -n 0 -embd 1 -v`).  At
+   `n_outputs == 1` there is **no census line at all**: `n_copies == 1` takes `ggml_backend_tensor_get_2d_async`'s
+   plain-`get_tensor_async` fallback, i.e. one contiguous 1-D copy per device.
+2. **But the row is large, so packing it is a loss.**  The per-row form costs ~1.5 µs of submission per row (step 0);
+   these rows are 496 640 B, so a 4-row read saves **12 µs** by becoming 2 copies and pays a host splice of the same
+   bytes — **52 µs** at the measured 80.3 GB/s host memcpy.  The destination's own weight, from the existing
+   `LLAMA_OUTPUT_PINNED` A/B (3 interleaved reps on the DFlash2 arm): pinned **240.4** vs pageable **227.0 t/s**, so
+   the *pinned foreign-owned* allocation is 5.5 % **faster** than the alternative, and the text is identical
+   (`sha=c79283fa2303`) on both.  Rule: a per-device destination pays only when the rows are small (the state path's
+   512 B); for a 496 KB row the interleave is free and the splice is not.
+3. **The layer-input extraction is not in the per-row class on this shape** (the handover expected it to be): its
+   tensor reads as one contiguous copy, so it never enters `rows_to_host`.  The 17-row/1 KiB reads in the same arm are
+   the **draft context's KV cache** (`cache_k_l*` / `cache_v_l*` views) — a fact that only the tensor's name gave.
+4. **A census line must name its tensor.**  Two different reads here are the *same* size and row shape (a verify-batch
+   logits read and a batch-embeddings read are both `496640 B x N rows`), so a row count cannot identify the read and
+   the name is the field that makes the census readable.  `d2h:` now leads with it.
+5. **`--spec-type draft-dflash2` loaded no draft (FIXED 2026-11-28, block 09 amendment)**: `uses_dft()` did not list
+   `COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2` (nor `…_LILICORR`), so `-md` was ignored with a WRN ("no enabled
+   speculative type drafts with a model") and such an arm silently measured `--spec-type none` -- which is what
+   `wip/prefill-decode-arms-v2` recorded on 2026-11-24 as "`none` == `draft-dflash2`".  Upstream #32016 added both
+   types after the predicate was written and the r328 re-base extended `need_n_rs_seq()` but not `uses_dft()`; the
+   predicate now names them, and at the amended tip `--spec-type draft-dflash2 -md <head>` drafts
+   (`draft acceptance = 0.95833`, text `c79283fa2303`, equal to the auto-detect arm) while `--spec-type none -md`
+   still ignores the drafter.  The working `-md <dflash2 gguf>`-alone invocation (arch auto-detect -> `draft-dflash`)
+   is unchanged.  `draft-lilicorr` has no arm here (no head on the box, `TODO`).
+6. **A pre-existing abort, reproduced on `bin-r378base` and localised**: `llama-bench -p 512 -n 0 -embd 1` on
+   **Flash-Next** trips `ggml-backend.cpp:817 GGML_ASSERT(offset + size <= ggml_nbytes(tensor))` from `decode`.  A
+   one-off probe (reverted) names the read: `result_embd_pooled`, `ne = [2560, 512, 1, 1]` (5 242 880 B), read as 512
+   rows x **10 240** floats = 20 971 520 B — the reader uses `n_embd_out()` while the tensor is `n_embd` wide, and
+   qwen4exp sets `n_embd_out_impl = dsv4_hc_mult * n_embd` (4x).  Both halves are **upstream** (the reader, and that
+   qwen4exp line: 2026-10-27 and 2026-08-27), so it is an upstream bug with a delivery-flavoured trigger; at
+   `n_outputs == 1` it does not assert, it silently returns 4 tensor rows as one.  Not a step-6 fix, and the 35B shape
+   is the embeddings arm.
+
+**Record.** `archive/work/state-stage-per-device/logs/step6-2026-11-28/` (`BASELINE.md`, `SUMMARY.md`, the arms under
+`reach-*` / `out-df2-*`); `steps/0006-census-names.patch`; README §3.7 amended and §5 item 6 marked DONE with the
+decision.
+
+## r379-wip (2026-11-28, `WORKLOG.md` 261128.021) — the per-device state stage is DEFAULT ON, and neither `rows_to_host` arm may be deleted on the strength of a switch-on census (`archive/work/state-stage-per-device/` STEP 7.1)
+
+1. **The flip is verified on five shapes, not by the gate alone.**  Default (no variable): Flash-Next x8 pair — shas
+   `05b1745d26b4`/`e87d5320af4b`, `tight 48 + one-row 589 + strided 0`, **144 `arm=tight`**, 0 `per-row`; 3 devices —
+   `1a0016a842ef`/`e87d5320af4b`, 144 tight; **1 GPU — zero `state stage: per-device` lines** (the path declines on a
+   non-meta output device by construction and the single region is used); `gate-state-pipe.sh` **0.37x** and
+   `KV_WINDOW=4096` **0.43x**, 5/5 cycles byte-identical to the synchronous arm.  The 1-GPU inertness arm was also
+   taken on **Flash-Next itself**, with host experts pinned (`-ncmoe 48 -lme mirror --lazy-mode off` fits the 70 GiB
+   IQ3_XXS tree in one 32 GiB card with 40 925 MiB of host experts non-swappable): the single region serves the flush
+   (`dest ROCm_Host on ROCm0, 240.0 MiB`), there is **no per-device line and no `d2h:` line at all** (one device
+   means every window is already one contiguous copy — 226.5 MiB in **11.73 ms**, 19.9 GiB/s), and the restored text
+   equals its own `LLAMA_STATE_ASYNC=0` arm (`a2731686e343` / `e87d5320af4b`).  A per-device stage would be pure
+   overhead there, which is why `state_stage_dev_count() > 1` is part of the switch's condition.
+2. **The kill switch reproduces r378 exactly**, which is what makes it a switch and not a rewrite:
+   `LLAMA_STATE_STAGE_PER_DEVICE=0` gives **144 `arm=per-row`**, `state get: 109 pieces … enqueue 312.75 ms`, and
+   "A again" **1 083 ms** with the same restored text.
+3. **`ggml_cuda_rows_to_host`'s `per-row` and `staged` arms both still have callers** and must not be deleted on the
+   strength of a switch-on census: the kill-switch arm reaches `per-row` 144 times (and the gate's switch-off run
+   1 760 times across its four batched arms), and `staged` is what the gate's **synchronous** arms use (440 reads).
+   A future deletion needs a census from the arm that would lose the caller, not from the default run.
+4. **The delivery is untouched.**  The campaign is `wip/` code with a kill switch; promotion (a block decision) and
+   the switch's removal are the maintainer's, and the doc debts (`DIAGNOSTIC.md`'s `LLAMA_STATE_TIMING` row, an
+   `ENVIRONMENT.md` row for the opt-out, the block-12 note, `CONTRIBUTORS.md` if PR #375 ships) are owed *then*, in
+   the same change that folds the code into `patches/`.
+
+**Record.** `archive/work/state-stage-per-device/logs/step7-2026-11-28/` (`SUMMARY.md`, `out-default-on`, `out-killswitch`,
+`out-default-3dev`, `out-onedev`, `gate-default`, `gate-default-window`); `steps/0007-default-on.patch`; the series
+`0000`..`0007` applied in order to a pristine `git archive` of the release tip reproduces the campaign tree exactly.
+
+## r379-wip (2026-11-28, `WORKLOG.md` 261128.023) — one walker: the split geometry was described three times, and the oracle that shows it also found a write path that could not write a window (`archive/work/state-stage-per-device/` STEP 7.2)
+
+1. **A geometry described N times diverges N-1 ways, and the divergence is silent.**  `ggml-backend-meta.cpp` walked the
+   split geometry in the write (`buffer_set_tensor`), in the read (`get_tensor_impl`) and, since step 1, in
+   `split_plan`.  Step 4's MIRRORED tear was one instance (a consumer re-derived the direction from a read-shaped list);
+   the plan's own comment had said the getter "keeps its own code until the state path consumes the plan", i.e. the
+   duplication was scheduled to be removed and was not.  Both now consume the plan through one helper
+   (`ggml_backend_meta_plan_pieces`): the geometry is interpreted once, the direction is stated once (`mirrored`), and a
+   ragged write is one one-row plan per ragged row instead of a fourth walk.  ~341 lines became ~120.
+2. **The oracle must drive the IMPLEMENTATIONS, not the arithmetic.**  `tests/test-backend-meta-plan.cpp` applied the
+   plan by hand; it now also WRITES each case's window through the buffer and scatters the same blob through the plan,
+   requiring every device slice to match byte for byte (and fanning a `mirrored` piece out to all devices).  That is
+   what makes the plan the reference rather than a parallel description.
+3. **It immediately found a write that could not happen**: a windowed write to a row-split (axis-1) 2-D tensor was
+   impossible — the setter's chunk unit on that axis is `nb[2]`, the WHOLE tensor, so any smaller window failed its
+   alignment asserts.  The getter carries a dedicated branch for that shape (the MTP draft head's row subset) and the
+   setter never did; nothing in the delivery writes such a window today, so it was latent.  Two asymmetries in one
+   direction pair is the normal state of duplicated code, not an unlucky exception.
+4. **What is NOT geometry, and must not be folded into the plan**: `SPLIT_AXIS_PARTIAL` (every device holds the same
+   numbers and the caller's are their SUM, so a write divides by the contributor count — the plan distributes bytes,
+   it does not scale them) and a fused tensor's tail zero-fill (a write *policy* that zeroes bytes the caller did not
+   ask for, inside the first 512 bytes of each device chunk).  Both stay in the write path, named.
+5. **A `ggml_nbytes(tensor) / row_stride` bound, not `ne[1]`**, is what a flat row index needs: a model load writes
+   dims 1..3 as one contiguous row range of an axis-0 split tensor, so bounding partial rows by `ne[1]` aborts the load
+   (measured: the first step-8 run died in `load_all_data`).
+
+**Record.** `archive/work/state-stage-per-device/logs/step8-2026-11-28/SUMMARY.md` and the gate/arm dirs there;
+`steps/0008-one-walker.patch`; `tests/test-backend-meta-plan.cpp` (24/24, both directions); README §5 item 7.
+
+---
+
+### r379 261129.001 — a split plan's destination offsets are relative to the window it was ASKED about, never to the caller's offset
+
+`ggml_backend_buffer_get_tensor_split_plan(buffer, tensor, offset, size, …)` returns pieces whose `dst_off` is an
+offset into **the window `[offset, offset+size)` that the call named**.  A consumer that issues several plans for one
+caller window — which is exactly what a ragged write does (`ggml_backend_meta_buffer_set_tensor` splits its window into
+a head row, whole rows and a tail row) — must therefore re-base every piece by `plan_offset - caller_offset`.  Reading
+`data + p.dst_off` is correct only when the two offsets are equal.
+
+* **Why it is dangerous**: the state path only ever produces row-aligned windows (`pos == offset` every time, which the
+  census's `row-aligned a/n` confirms), so the wrong base is invisible on every shape a release gate or a campaign arm
+  can reach.  It was found by the one oracle case that writes a mid-row window of a fused tensor, on its first run
+  (`got 0xb0, want 0x5c` at device 0 byte 4096 — the first byte of the *next* row, i.e. the caller's first byte written
+  one row too low), and by nothing else in the project's history.
+* **The rule**: a plan is a description of ONE window.  Anything that composes plans (a head row + whole rows + a tail
+  row, a per-row clip, a splice) carries the base itself and says so where it computes the source address.
+* **The same class, already measured once**: step 4's MIRRORED tear was a consumer re-deriving a *direction* from a
+  read-shaped list.  This is the offset analogue — a consumer re-deriving an *origin* from a list that had one.  Both
+  were caught by the oracle and neither by a gate, which is why the oracle drives the implementations and not the
+  arithmetic.
+* **Coverage that did not exist before this**: the fused tail zero-fill (a write *policy* that zeroes the rest of the
+  first 512 bytes of every device chunk when a window ends mid-row) had no test at all — every existing case was
+  row-aligned and never reached it.  `axis0-segments-midrow-{2,3}d` (write-only: a mid-row *read* of a fused tensor has
+  never been supported, and the plan asserts it exactly as the getter it replaced did) now holds both.
+
+**Record.** `archive/work/state-stage-per-device/HANDOVER-REVIEW-AND-PROMOTION.md` §11; `WORKLOG.md` 261129.001;
+`tests/test-backend-meta-plan.cpp` (26/26).
+
+### r380 261129.006 — an idle slot's cells are a resource the LAUNCH path must free, not the post-launch pass; and a pinned EMPTY slot must ask the prompt cache
+
+With a unified KV cache and `--cache-idle-slots`, a slot that stops processing keeps its cells until the next task
+starts.  Until r379 that hand-back happened AFTER `launch_slot_with_task()`, so the launching slot's restore
+(`update_prompt_cache`) ran against a cache the idle slots were still holding:
+
+* a restore that needs their cells FAILS (`state_read_meta: failed to find N available cells in kv cache` ->
+  `failed to load prompt from cache`) and the whole prompt is re-prefilled — the room-making retry
+  (`prompt_load_with_room`) is gated on `LLAMA_SERVER_LAZY_IDLE_SLOTS`, and the eager pass is by definition the
+  non-lazy arm, so the one arm that needs the retry is the one arm that cannot have it;
+* a restore that FITS is placed above their cells, so the sequence carries that cell offset for its whole life, and
+  any consumer whose layout check wants cell `j` at position `j` refuses every ubatch of it (the QSA indexer's
+  regular-layout top-k path).
+
+**The rule**: whatever a launch has to take away from the idle slots it takes BEFORE the restore, and it holds out of
+the cache the entry the restore will consume (the `held` idiom `update_prompt_cache` already used on the lazy path),
+because saving the others can evict it.  Child slots of an `n > 1` task are exempt: their prefix cells are shared with
+the parent through `seq_cp`.
+
+**The companion fact, measured on the same repro**: a request that PINS `id_slot` onto an empty slot never reached the
+prompt cache at all — `server_slot_sched::select()` set `update_cache` only on the LCP-similarity and empty/LRU
+branches, and an empty slot has no cells of its own to reuse, so a pinned client re-prefilled from zero.  It is
+reachable in the DEFAULT configuration because the lazy KV-full path
+(`try_clear_idle_slots`) saves the least recently used idle slot and clears it.  A pinned slot that HOLDS a prompt
+must keep `update_cache = false`: its cells are reused by the common-prefix path, and the save would be a
+multi-gigabyte host copy per request.
+
+**Also at r380, a test-visibility fact**: `share_prompt_budget()` gives a `WAIT_OTHER` child no share, so a
+prompt-budget gate placed above the child check hides the wait it exists to report (upstream's
+`test_systemone.py::test_systemone_shared_prompt` counted 0 where it expects 2 per request, red since the gate
+landed).  A guard that filters slots must sit BELOW a branch that only classifies them.
+
+**Record.** `WORKLOG.md` 261129.006; `archive/work/idle-clear-first/` (the campaign, with the r379/r380 arms in
+`logs/r379-r380/`); `benchmarks/2026-11-29-idle-clear-first.md`; `GREEDY-PURITY.md` §113.
+
+### r381 — the staged fill is priced by its own rate at one DMA's granularity, never by the link's ceiling
+
+The H2D bandwidth calibration (`512 MiB x3`, `H2D bandwidth calibration: <x> GB/s`) is the link's **ceiling** and
+it is the wrong number for every transport decision the delivery takes with it.  A staged fill does not move
+512 MiB: it issues **one DMA per host run of experts** and the copy engine serializes them, so what a fill achieves
+is `piece / (latency + piece/bandwidth)`.  Measured (`utilities/h2d-latency/`, and the delivery's own 5 x 2 MiB
+pinned probe at load):
+
+| box | 512 MiB ceiling | 2 MiB pinned copy | fill rate at 2 MiB | staged vs gather |
+|---|---:|---:|---:|---|
+| R9700, PCIe 5.0 x16 | 28.8 GB/s | 108 us | 19.4 GB/s | staging +19 % |
+| R9700, M.2 x4 (14.5 GB/s) | 14.4 GB/s | 181 us | 11.6 GB/s | staging +34 % |
+| the reporter's, PCIe 3.0 x16, Windows | 12.5-13.3 GB/s | 249-274 us | ~7.9 GB/s | staging -10 % (slow state) .. -38 % |
+
+1. **Two boxes 8 % apart on the ceiling fill 1.5x apart, and that is what decides the transport.**  A fill that
+   cannot hide behind the prefill's compute makes staging the critical path, and it does not merely fail to pay:
+   the transport region is what pushes the prefill view above the always-resident decode band, so it is paid twice
+   (the prefill's eviction, then the refill after the drop).
+2. **The pyramid is 3456 MiB and it is the WHOLE r369 -> r368 prefill regression** (issue #389, whose reporter
+   decomposed it as "1408 carve + ~2 GiB extra wide work").  There is no extra wide work: the prefill compute view
+   is byte-identical in both layouts (3328 MiB on the field shape), and the delta is the region (1408) + its
+   cushion (256) + the narrow floor (1792) that the view is placed ABOVE once a region exists.  Measured on
+   our slow-link card: `work=` 7104 MiB and 3 698 MiB evicted with the carve against 3648 MiB and 188 MiB without.
+3. **So the carve follows a measurement taken at load, not a model**: below `GGML_SCHED_STAGE_FILL_GBPS` (10 GB/s)
+   the region is not carved at all and the gather is the transport, latched for the run.  Above it nothing changes,
+   which is what makes this safe -- the delivery's own arms keep every decision by construction (verified: the
+   default, the forced-decline and the kill-switch arms read one text hash, and the gate asserts both layouts).
+4. **A sample must not decide a whole prefill.**  The gather's per-token read is kept as the MINIMUM at the widest
+   width (the reporter's first visit read 1.49 MB/tok against 0.14-0.18 on the other fifteen, i.e. one cold sample
+   sat 1 % from the 2.0x threshold), and a genuinely heavy start still reads its own value.
+5. **A decision nobody can read is not auditable.**  The transport line is INFO at `-lv 4` (it needed
+   `GGML_SCHED_STAGE_SELECT_DEBUG` before), and a run with no carved region says so in its own words.
+
+**Record.** `WORKLOG.md` 261129.008-009; `benchmarks/2026-11-29-stage-fill-keepup.md`;
+`scripts/gate-stage-keepup.sh`; `utilities/h2d-latency/`; GitHub issues #388, #389.
