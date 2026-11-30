@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 28 Nov 2026 19:50:21 +0000
-Subject: [PATCH 40/45] moe cache: a prefetch staging buffer is released right
+Subject: [PATCH 40/56] moe cache: a prefetch staging buffer is released right
  after its last reader (GGML_MOE_PF_EARLY)
 
 The prefill prefetch double-buffers the RAM-tier experts one layer ahead.  The fill of layer L+1 is issued

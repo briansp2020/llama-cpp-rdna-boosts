@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 09:11:09 -0800
-Subject: [PATCH 43/45] ggml-cuda: Q / K norm+rope pair looks past a plain
+Subject: [PATCH 43/56] ggml-cuda: Q / K norm+rope pair looks past a plain
  RMS_NORM
 
 gemma4 normalizes V with a plain RMS_NORM (no weight MUL) between the Q chain and the K chain. ggml_cuda_qk_pair_k_at took that norm as the K chain and the QK rotation stopped at it, so the pair never formed on the 25 sliding-window layers (the 5 global layers, which have no V projection, paired only after the matcher fix). A plain RMS_NORM is now skipped by the matcher and moved with the projections by the rotation. Same nodes, one stream: bit-identical. gfx1100 gemma-4-26B-A4B MXFP4_MOE decode: 813 -> 758 kernels per token (30 pairs, and the rotation also lets 25 V / K projections row-concat with Q). tg128 flat (120.1) because that Q + V row concat is ~7.5 us slower than its two launches here; with GGML_CUDA_MMVQ_ROW_CONCAT=0 the pair gives 122.0 (+1.8 %). GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN=0: off.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 08:58:12 -0800
-Subject: [PATCH 42/45] ggml-cuda: MoE down fold reads a per-expert scale
+Subject: [PATCH 42/56] ggml-cuda: MoE down fold reads a per-expert scale
  through the expert ids
 
 A per-expert down scale (build_lora_mm_id w_s, e.g. gemma4 ffn_down_exps_s) reaches the weighted reduction as RESHAPE -> REPEAT over the tokens -> GET_ROWS(ids), so the MoE down + reduction fold never armed (it wants the MUL right after the MUL_MAT_ID) and each MoE layer ran REPEAT, GET_ROWS and the standalone reduction. At one token that chain is scale_e = w_s[ids[e]]: the fold now reads it directly and the two nodes launch nothing. Same values, same reduction expression: bit-identical. gfx1100 gemma-4-26B-A4B MXFP4_MOE decode: 903 -> 813 kernels per token, tg128 117.8 -> 120.3 t/s (+2.1 %). GGML_CUDA_MWR_SCALE_IDS=0: off.

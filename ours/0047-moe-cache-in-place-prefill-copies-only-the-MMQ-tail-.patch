@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brian <bsp2020@gmail.com>
+Date: Sun, 29 Nov 2026 18:26:48 +0000
+Subject: [PATCH 47/56] moe cache: in-place prefill copies only the MMQ tail
+ pad of an unused staged successor (GGML_MOE_PF_TRIM_SUCC)
+
+The in-place prefill stages every used expert that is not read from the arena plus its successor, whole, so an MMQ
+tile load past the expert reads real data.  A tile load reads at most MATRIX_ROW_PADDING (512) bytes past an expert,
+which is all the scheduler host copy carries too, so a successor that no token routes to now gets only that head
+when the consumer reads in place.  A consumer that reads the whole table still gets every staged expert whole.
+smallpf (8 x ~386-token prompts, prod config) +5.0 %; greedy, pdecs and midpf hashes unchanged.
+GGML_MOE_PF_TRIM_SUCC=0 restores the whole copy.
+---
+ ggml/src/ggml-cuda/moe-expert-tier-state.inc |  2 +
+ ggml/src/ggml-cuda/moe-expert-tier.inc       | 41 +++++++++++++++++++-
+ 2 files changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/moe-expert-tier-state.inc b/ggml/src/ggml-cuda/moe-expert-tier-state.inc
+index 8bbc35128b..0474d0d179 100644
+--- a/ggml/src/ggml-cuda/moe-expert-tier-state.inc
++++ b/ggml/src/ggml-cuda/moe-expert-tier-state.inc
+@@ -15,6 +15,8 @@ struct moe_tier_fields {
+     void *      pf_dst      = nullptr;
+     int         pf_k_stage  = 0;
+     int         pf_k_in     = 0;
++    int         pf_k_trim   = 0;   // the last pf_k_trim staged entries: unused successors, in place only their head
++    int64_t     pf_head     = 0;
+     int         pf_k_pad    = 0;   // tail-pad neighbours of in-place experts, copied only for a full-table read
+     int64_t     pf_rows     = 0;
+     bool        pf_do2d     = false;
+diff --git a/ggml/src/ggml-cuda/moe-expert-tier.inc b/ggml/src/ggml-cuda/moe-expert-tier.inc
+index be7173c4c9..5c3e2f2f21 100644
+--- a/ggml/src/ggml-cuda/moe-expert-tier.inc
++++ b/ggml/src/ggml-cuda/moe-expert-tier.inc
+@@ -2358,6 +2358,20 @@ static __global__ void moe_cache_route_kernel(char * __restrict__ dst, const cha
+     const char * s = srcs[j];
+     moe_cache_expert_copy(d, s, expert_bytes, rows, row_bytes, host_pitch, cold[j] && do2d);
+ }
++// The leading `head` bytes of entry `blockIdx.x`'s expert to its original offset: an unused successor that only an MMQ
++// tile load reaches (MATRIX_ROW_PADDING, the scheduler's host copy carries the same bytes).  The head lies in the
++// expert's first row, contiguous in every source.
++static __global__ void moe_cache_route_head_kernel(char * __restrict__ dst, const char * const * __restrict__ srcs,
++                                                   const int32_t * __restrict__ eids, int64_t expert_bytes, int64_t head) {
++    const int j = blockIdx.x;
++    moe_cache_policy_copy(dst + (size_t) eids[j] * (size_t) expert_bytes, srcs[j], (size_t) head, threadIdx.x, blockDim.x);
++}
++// GGML_MOE_PF_TRIM_SUCC (default on, =0 off): in-place prefill copies only the MMQ tail pad of a staged successor that
++// no token routes to, not the whole expert.
++static bool pf_trim_succ_on() {
++    static const bool v = getenv("GGML_MOE_PF_TRIM_SUCC") == nullptr || atoi(getenv("GGML_MOE_PF_TRIM_SUCC")) > 0;
++    return v;
++}
+ // Where a device-side copy reads expert `e`: its arena slot, its RAM-tier slot (both contiguous, cold 0), or the
+ // registered alias of the sparse master with the host geometry (cold 1, registered here).  False: a RAM-tier table
+ // without a slot for `e`, or an alias that cannot be registered.
+@@ -2938,8 +2952,17 @@ static bool prefill_inplace_prepare_locked(table_t & t, const ggml_tensor * weig
+         eids[k++] = e;
+         return true;
+     };
++    // an unused staged successor goes last in the staged group: the in-place resolve copies only its head
++    const int64_t head = std::min<int64_t>((int64_t) t.expert_bytes, MATRIX_ROW_PADDING);
++    const bool    trim = pf_trim_succ_on() && (!do2d || (int64_t) (t.expert_bytes / (size_t) rows) >= head);
+     for (int32_t e = 0; e < t.n_experts; e++) {
+-        if (stage[(size_t) e] && !add(e)) {
++        if (stage[(size_t) e] && (used[(size_t) e] || !trim) && !add(e)) {
++            return false;
++        }
++    }
++    const int k_full = k;
++    for (int32_t e = 0; e < t.n_experts; e++) {
++        if (stage[(size_t) e] && !used[(size_t) e] && trim && !add(e)) {
+             return false;
+         }
+     }
+@@ -2984,6 +3007,8 @@ static bool prefill_inplace_prepare_locked(table_t & t, const ggml_tensor * weig
+     t.pf_k_stage = k_stage;
+     t.pf_k_in    = k_in;
+     t.pf_k_pad   = k_pad;
++    t.pf_k_trim  = k_stage - k_full;
++    t.pf_head    = head;
+     t.pf_rows    = rows;
+     t.pf_do2d    = do2d;
+     g_alias_to_id[weight_cpy] = (int) (&t - g_tables.data());
+@@ -3440,7 +3465,19 @@ bool moe_cache_prefill_resolve(const ggml_tensor * weight_cpy, int device, void
+         *stage = t.pf_stage;
+         return true;
+     }
+-    const int k = inplace ? t.pf_k_stage : t.pf_k_stage + t.pf_k_in + t.pf_k_pad;
++    const int k = inplace ? t.pf_k_stage - t.pf_k_trim : t.pf_k_stage + t.pf_k_in + t.pf_k_pad;
++    if (inplace && t.pf_k_trim > 0) {
++        const size_t n  = (size_t) t.n_experts;
++        const char * rd = (const char *) t.route_dev;
++        moe_cache_route_head_kernel<<<(unsigned) t.pf_k_trim, 64, 0, (cudaStream_t) stream>>>(
++            (char *) t.pf_dst, (const char * const *) rd + k, (const int32_t *) (rd + n * sizeof(void *)) + k,
++            (int64_t) t.expert_bytes, t.pf_head);
++        const cudaError_t err = cudaGetLastError();
++        if (err != cudaSuccess) {
++            GGML_ABORT("%s: layer=%d role=%s: prefill head fill launch failed: %s", __func__, t.layer, t.role.c_str(),
++                       cudaGetErrorString(err));
++        }
++    }
+     if (k > 0) {
+         const size_t n  = (size_t) t.n_experts;
+         const char * rd = (const char *) t.route_dev;
+-- 
+2.53.0
+

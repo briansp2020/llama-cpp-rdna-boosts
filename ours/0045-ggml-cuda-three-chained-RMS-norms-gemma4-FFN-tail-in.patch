@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 10:05:04 -0800
-Subject: [PATCH 45/45] ggml-cuda: three chained RMS norms (gemma4 FFN tail) in
+Subject: [PATCH 45/56] ggml-cuda: three chained RMS norms (gemma4 FFN tail) in
  one launch
 
 gemma4 ends each layer with RMS_NORM+MUL (mlp), RMS_NORM+MUL+ADD (moe, + mlp), RMS_NORM+MUL+ADD (+ residual) and the layer-scale MUL: four launches, the norms each a 1024-thread block per row. rms_norm3_f32 runs the three norms in one block: the scalar wide form of rms_norm_f32 three times (same block size, per-thread column order, block_reduce and expressions), with y1 / y2 / y3 behind an empty asm so the compiler contracts exactly as the separate launches do, plus the scalar MUL. Its own aliasing rule: dst may reuse a / b (all their reads finish before the last reduction) or be r exactly. gfx1100 gemma-4-26B-A4B MXFP4_MOE: 758 -> 668 kernels per token, the four launches 10.6 -> 4.9 us, tg128 122.8 -> 127.4 t/s (+3.7 %), pp512 +1 %; greedy hashes identical; KLD against off = the off-vs-off floor at -ub 1 and -ub 512. GGML_CUDA_FUSE_NORM3=0: off.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 28 Nov 2026 18:51:53 +0000
-Subject: [PATCH 39/45] mmq: routed compact kernel skips work that is never
+Subject: [PATCH 39/56] mmq: routed compact kernel skips work that is never
  written (GGML_CUDA_MMQ_DEADSKIP)
 
 The routed MoE MMQ tile computes J columns and I rows and writes back only the live part. With

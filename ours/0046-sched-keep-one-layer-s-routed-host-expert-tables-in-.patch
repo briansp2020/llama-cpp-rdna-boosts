@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Sun, 29 Nov 2026 14:38:03 +0000
+Subject: [PATCH 46/56] sched: keep one layer's routed host-expert tables in
+ one split at prefill widths (GGML_SCHED_MOE_LAYER_SPLIT_PF)
+
+At decode widths the split pass already keeps a layer's routed gate / up / down together (`cache_op`); at prefill
+widths every host expert table started a split of its own (~3 per MoE layer), which costs a graph dispatch per
+table and keeps the gate and up in different graph_computes, so the MMQ gate/up pair fusion could never fire in
+prefill.  With the prefill prefetch on (GGML_MOE_PF_PREFETCH) and a routed op of GGML_MOE_PF_MIN_TOK tokens or
+more (default 512, the same env and default the backend's prefetch take uses), the layer's tables now share one
+split.  The decision uses only the env and the op's width, so a reserve graph and a compute graph of the same
+width split alike.
+
+A split that absorbs a second table this way is flagged `moe_pf_merged` and is never staged: the pipeline and the
+Meta staged transport take one host table per split (the Meta ring would hand a pending slot to the third table
+at depth < 3).  Its tables go to the prefetch remap, the in-place take-over or the per-table device gather.
+
+Prod config (Flash-Next UD-IQ4_XS, 2x R9700, -sm tensor, ncmoe 48 mmap, -ub 4096): prefill graph 147 -> 51
+splits; greedy, prompt-set and midpf text unchanged; prefill 8K / 32K +1.3-4.5 %, 128K flat; compute buffer never
+changes size (8K-259.6K, needle correct).  IQ3_S, off vs on, same text on 1 GPU (101K prefill +9.5 %),
+-sm layer (+3 %) and pipelined -sm layer (+2 %).  GGML_SCHED_MOE_LAYER_SPLIT_PF=0 restores one split per table.
+---
+ ggml/src/ggml-backend.cpp | 52 +++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 50 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index ba329e9a78..abadda6123 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -1558,6 +1558,11 @@ struct ggml_backend_sched_split {
+     // Meta backend under `-sm tensor`, which has `stage_input` and no backend slots) this is the ONLY way its
+     // staged path is reached; the pipeline does not run there.
+     bool stage_ok;
++    // GGML_SCHED_MOE_LAYER_SPLIT_PF: this split holds more than one routed host-expert table of one layer at a
++    // prefill width (see the split pass).  Such a split is never staged by the pipeline / the Meta staged
++    // transport, whose ring assumes one host table per split; its tables go to the prefetch remap, the in-place
++    // take-over or the per-table device gather.
++    bool moe_pf_merged;
+ };
+ 
+ // The staging transport's buffer count is at most GGML_SCHED_PIPE_MAX_BUFS (the scheduler's per-buffer arrays are
+@@ -2041,6 +2046,29 @@ static bool sched_pf_prefetch_on() {
+     return on;
+ }
+ 
++// Prefill-width routed ops served by the prefill prefetch (GGML_MOE_PF_PREFETCH) keep one layer's gate / up / down
++// in one split, as the decode band does: ~3 splits per MoE layer become 1 and the gate/up pair fusion can fire.
++// GGML_SCHED_MOE_LAYER_SPLIT_PF=0: off (one split per host expert table, as before).
++static bool sched_moe_layer_split_pf(void) {
++    static const bool on = [] {
++        const char * e = GGML_ENV_STR("GGML_SCHED_MOE_LAYER_SPLIT_PF");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    return on;
++}
++
++// The prefill prefetch serves a routed op only at GGML_MOE_PF_MIN_TOK tokens or more (default 512, the same
++// env and default as the backend's `tier_pf_take`).  The merge is decided from the env and the op's width only,
++// never from runtime cache state, so a reserve graph and a compute graph of one width always split alike.
++static bool sched_moe_pf_merge_width(const struct ggml_tensor * node) {
++    static const int64_t pf_min_tok = [] {
++        const char * e = GGML_ENV_STR("GGML_MOE_PF_MIN_TOK");
++        return e != nullptr ? (int64_t) atoll(e) : (int64_t) 512;
++    }();
++    return sched_moe_layer_split_pf() && sched_pf_prefetch_on() && node->op == GGML_OP_MUL_MAT_ID &&
++           node->src[2] != nullptr && node->src[2]->ne[1] >= pf_min_tok;
++}
++
+ static int64_t sched_moe_cache_band(ggml_backend_t backend) {
+     return backend->iface.moe_cache_band != NULL ? backend->iface.moe_cache_band(backend) : 8;
+ }
+@@ -2410,6 +2438,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+         }
+         split->i_start = 0;
+         split->n_inputs = 0;
++        split->moe_pf_merged = false;
+         int cur_backend_id = split->backend_id;
+         // wip/moe-expert-cache: the layer of the routed expert weights the current split already owns.
+         // Used to keep the gate/up/down (and the GLU between them) of ONE layer in one split - see the
+@@ -2436,6 +2465,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+             // `MOE_EXPERT_CACHE_MIB=0` (streamed) arm of 35B-A3B Q8_0 reads different text from the
+             // arena arm, while r327 -- which has this condition -- reads one text on both.
+             int  next_moe_layer = -1;
++            bool pf_joins       = false;   // a second table of this layer would join at a prefill width
+             if (node_backend_id == cur_backend_id && split->n_inputs > 0) {
+                 for (int j = 0; j < GGML_MAX_SRC; j++) {
+                     struct ggml_tensor * src = node->src[j];
+@@ -2457,7 +2487,13 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+                             // layer change still lets the input copies be reused across layers).
+                             // `ggml_backend_offload_op` is true for a decode `MUL_MAT_ID` exactly when the
+                             // cache is enabled (the CUDA offload relaxation), so it is the cache-active test.
+-                            const bool cache_op = node->op == GGML_OP_MUL_MAT_ID && node->ne[2] <= sched_moe_cache_band(sched->backends[cur_backend_id]) &&
++                            // GGML_SCHED_MOE_LAYER_SPLIT_PF: the same per-layer grouping at prefill widths the
++                            // prefetch serves (`sched_moe_pf_merge_width`).
++                            const bool pf_merge = node->op == GGML_OP_MUL_MAT_ID &&
++                                node->ne[2] > sched_moe_cache_band(sched->backends[cur_backend_id]) &&
++                                sched_moe_pf_merge_width(node);
++                            const bool cache_op = node->op == GGML_OP_MUL_MAT_ID &&
++                                (node->ne[2] <= sched_moe_cache_band(sched->backends[cur_backend_id]) || pf_merge) &&
+                                 ggml_backend_offload_op(sched->backends[cur_backend_id], node);
+                             if (cache_op) {
+                                 const int L = moe_name_layer(src);
+@@ -2483,6 +2519,8 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+                                 if (!(cur_moe_layer >= 0 && L == cur_moe_layer) || staged_here) {
+                                     need_new_split  = true;   // first routed op of a new layer, or a re-stage
+                                     next_moe_layer  = L;
++                                } else if (pf_merge) {
++                                    pf_joins = true;   // flagged below once no rule starts a split here
+                                 }
+                             } else {
+                                 need_new_split = true;
+@@ -2521,6 +2559,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+                 }
+             }
+ 
++            if (pf_joins && !need_new_split && node_backend_id == cur_backend_id) {
++                split->moe_pf_merged = true;
++            }
++
+             if (node_backend_id != cur_backend_id || need_new_split) {
+                 split->i_end = i;
+                 i_split++;
+@@ -2538,6 +2580,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+                 split->backend_id = node_backend_id;
+                 split->i_start = i;
+                 split->n_inputs = 0;
++                split->moe_pf_merged = false;
+                 cur_backend_id = node_backend_id;
+                 cur_moe_layer = next_moe_layer;   // -1 unless this split starts at a routed op
+             }
+@@ -3103,6 +3146,11 @@ static int sched_pipe_choose_bufs(ggml_backend_sched_t sched, const char ** sour
+ // Does this split carry a host-resident weight that would be STAGED (a gatherable input is left to the gather)?
+ static int sched_pipe_split_set(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split,
+                               size_t * bytes) {
++    if (split->moe_pf_merged) {
++        // several host tables in one split: the staged transports take one table per split (see the flag)
++        if (bytes != NULL) { *bytes = 0; }
++        return 0;
++    }
+     int n = 0;
+     size_t total = 0;
+     ggml_backend_t split_backend = sched->backends[split->backend_id];
+@@ -3867,7 +3915,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+         // wip/flash-next-prefill: in PIPELINE mode the split input IS an offset inside the current buffer -- wait
+         // for that buffer's fill, point the input at it, and consume it in place.  No lookup, no drain, and the
+         // capture-safety width check below.
+-        if (sched->pipe_on) {
++        if (sched->pipe_on && !split->moe_pf_merged) {   // a merged prefill split is never piped (sched_pipe_split_set)
+             const size_t pipe_off = sched_pipe_entry_off(sched, input_cpy);
+             if (pipe_off != (size_t) -1 && sched_stage_batch_tokens(split) > SCHED_STAGE_CAPTURE_SAFE_TOKENS) {
+                 const int b = sched->pipe_cur;
+-- 
+2.53.0
+
