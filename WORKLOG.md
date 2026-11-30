@@ -16,6 +16,247 @@ index below.  That is the whole roll-over: one move, one row.
 A reference written `WORKLOG.md` 261124.012 means entry `261124.012` — it is in this file if it is today's,
 otherwise look its day up in the index.
 
+## 261129.012 (r382) -- PR #379 folded into block 06: the NVFP4 MMB dequant takes its E2M1 table from registers and prefetches its block in `load_regs`, bit-identical, +12 to +18 % prefill on the platforms that reach it
+
+**What it is.** Contributor PR #379 (`@briansp2020`, `wip/mmb-nvfp4-r366/` on his branch) makes two small
+changes inside `ggml/src/ggml-cuda/mmb.cu`, both in block 06's NVFP4 path.  The dequant (`mmb_dq_row_nvfp4`) ran
+inside `store_lds_a`, between the barriers around the LDS write: one `kvalues_fp4` table load per E2M1 value, and
+`mmb_pack2`'s round-to-nearest adds on a product that is already exact.  (1) The E2M1 values now come from a table
+held in four **registers** (`mmb_fp4_lut4`, three `v_perm_b32` byte permutes per 4 nibbles) and the pack drops the
+rounding (`mmb_pack2_exact`).  (2) WTYPE 15 fetches its 36-byte block in `load_regs` like WTYPE 0 (two `uint4` and
+one `uint32`), so the load overlaps the previous K step's WMMA instead of serializing between the barriers, with
+the UE4M3 scale converted without branches.  `GGML_CUDA_MMB_FP4_PERM=0` restores the old code, which is kept
+under template value **WTYPE 19** -- the same weight format, not a new one, and its VGPR counts equal the pre-r382
+kernel's exactly.
+
+**The bit-identity is proved, not hashed.**  An UE4M3 scale has at most 4 significant bits and a (doubled) E2M1
+value at most 2, so `d * e2m1` has at most 6 and bf16 holds 8: the fp32 product's mantissa ends in >= 17 zero
+bits, which makes `mmb_pack2`'s `+0x7fff + RNE` a no-op and `mmb_pack2_exact`'s truncation its exact equal.  The
+PR's own exactness checks were re-run here as a standalone HIP harness
+(`archive/work/pr-379-nvfp4-dequant/microtest.cpp`), **on gfx1201,
+gfx1100 and gfx1151**, 0 bad in every arm: the register table against `kvalues_fp4` over all 16^4 nibble
+combinations; `mmb_pack2_exact` against `mmb_pack2` over all 256 scale codes x 256 value pairs; the branchless
+UE4M3 against `ggml_cuda_ue4m3_to_fp32`'s **software** branch (the one HIP/RDNA compiles -- the CDNA3 hardware
+path is not this one) bit for bit over all 256 codes, including zero, the subnormals, `0x7F` -> 0, `0xFF` -> 240,
+the ignored sign bit and the 0.5 factor; a whole 36-byte block register-form-vs-pointer-form over 1 M
+random-and-edge blocks; and the 4-byte-aligned `uint4` load the 36-byte stride forces (checked separately, since
+it is UB in C++ even though AMDGPU tolerates it -- the same idiom WTYPE 0 has always used).  End to end on
+gfx1201 the prefill-logit gate over the two arms reads **mean KLD -0.000000 / same-top-p 100.000 %**.
+
+**What it pays, on the three arch rows this box can reach** (27B NVFP4 (Q8_0 ftype: NVFP4 FFN, Q8_0 attention),
+1 GPU, `-fa 1 -ub 512 -ctk/-ctv q8_0`, `llama-bench -r 3`):
+
+| platform | NVFP4 takes MMB by default? | pp512 old -> new | pp2048 old -> new |
+|---|---|---:|---:|
+| gfx1201 (R9700), **forced** (`MMB_TYPES=nvfp4 MMB_DENSE_TYPES=nvfp4`) | no | 1150.63 -> **1348.30 (+17.2 %)** | 1144.85 -> **1336.76 (+16.8 %)** |
+| gfx1100 (`fingon`, 7900 XTX) | **yes** | 1117.40 -> **1266.15 (+13.3 %)** | 1052.29 -> **1180.27 (+12.2 %)** |
+| gfx1151 (`halo`, Strix Halo) | **yes** | 473.97 -> **559.58 (+18.1 %)** | 477.08 -> **544.49 (+14.1 %)** |
+
+**RDNA4's default path is untouched**, exactly as the PR says: its weight-type mask excludes `nvfp4`, so the 27B's
+FFN GEMMs keep MMQ (pp512 1139.84 -> 1135.57, pp2048 1127.30 -> 1122.99, i.e. noise, `MMB_DENSE` prints no
+`nvfp4` line without the forcing) -- which is why this release's canonical gates stay green, and why the win lands
+on gfx1100/gfx1151 by default.  The kill-switch arm reproduces the old code's rate (1145.56 / 1135.04, inside the
+stock arm's own spread).  **Decode never reaches MMB** (`mmb_min_t` = 512): `tg128` reads 11.30 +- 0.00 in both
+arms on gfx1151.  **Registers** (gfx1201, `--save-temps` metadata): the only NVFP4 kernel whose allocation moves is
+the RDNA4 256x128 dense tile, 241 -> 247 VGPRs; every other NVFP4 instantiation and both WTYPE 19 ones are
+unchanged, and every private-segment size is identical -- no new spills.
+
+**Text and KLD.**  Same-seed greedy text, extracted with `scripts/extract-generated.py`, 3 repeats per side and no
+spread anywhere: gfx1201 default arm `215 e24e39a90b07` in all six runs (stock and patched), gfx1201 MMB-forced
+arm `220 e303dd43f16b` in all nine (stock, patched and the `PERM=0` fallback), gfx1100 `220 e303dd43f16b` in all
+six, gfx1151 identical (raw logs differ only in the `build:` banner and the timing footer).  Canonical prefill-logit
+point (`Qwen3.8-27B-Q8_0`, device 0, base recorded from the r381 build): **0.000000 / 100.000 %**.
+
+**Docs/credit.**  `DIAGNOSTIC.md` 10.3 (the kill switch, its default, and why it is never a supported
+configuration), the block-06 note in `patches/README.md` (the exactness argument, the three-arch table, and the two
+traps: the 4-byte-aligned `uint4` load and that `mmb_pack2_exact` is only equal *because* an NVFP4 product is exact
+in bf16), `ENVIRONMENT.md` 10's name list, `CONTRIBUTORS.md` (co-author, `as "brian"` -- the trailer the block
+already carried from PR #340), and the block-06 commit message.  `INVARIANTS.md` r382.
+
+**The cut.**  Folded into **block 06** (its own block -- no new block, no renumbering), so blocks 07-0300 were
+replayed: the applied tree differs from r381 in `mmb.cu` only, and `git diff` against the PR applied at the r381
+tip is empty.  `patches/` regenerated (19 default + 2 optional, `rdna-boosts-all.patch`), the optional artifacts
+re-cut against the new tree (`0100` -> `6cc971a24`, `0101` -> `e3d568acf`, cumulative `48c99ffec`), `release.json`
+`v18-919794500-r382`, tip **`916dc4a70`**, tree **`c1d8dbbb4`**.
+
+**Gates.**  `validate-set.sh` green (strict 19/19 on a fresh tarball, both optional artifacts and the cumulative
+tree, file-set reconciliation "0 unexplained, 1 new" -- the new env var -- credit check 46 handles/42 rows/0 debt).
+Whole-set `all` build at the tip.  Coherence on three arches (above).  Prefill-logit: the canonical point and the
+two-arm NVFP4 MMB point.  MTP four-axis protocol (dense 27B, two devices, `-n 3000`) -- see the table below.
+`gate-optional-build.sh` PASS (gate 47).  `check-gen-docs.sh`, `check-shlib-symbols.sh` (16 libraries, every symbol
+resolved) and `check-gpu-faults.sh` clean.
+
+**One decision left open, recorded rather than taken:** with the patch the NVFP4 MMB arm beats the RDNA4 default's
+MMQ on this model (pp512 1348 vs 1140, +18 %) and the family-switch KLD point is *inside* the absolute limits
+(`0.000523 / 98.980 %`, and no worse than the same-kernel `-ub 256` control at `0.000545 / 98.873 %`), so adding
+`nvfp4` to RDNA4's weight-type mask is now a measured candidate.  It moves RDNA4's default *output* for every
+NVFP4 model, so it is the maintainer's call and **NOT part of this release**; the numbers above are all a decision
+needs (a mask entry is a per-type policy, `AGENTS.md` -- "the MMB per-arch row").  Code, harness and the
+full measurement set: `archive/work/pr-379-nvfp4-dequant/`.
+**MTP four-axis protocol** (dense 27B Q8_0, `HIP_VISIBLE_DEVICES=0,1` layer split because `-c 102400` does not fit
+one card, `-n 3000 --seed 42 --temp 0`, Protocol A with `--reasoning on` for R and `off` for P/C/K): the draft
+acceptance and the **clean-stream text** (`scripts/extract-generated.py`, run with no `-lv` at all) are identical
+across the two builds on every axis, and the P-axis purity check (plain vs `draft-mtp`) reads the same text:
+
+| axis | r381 acceptance | r382 acceptance | text (both builds) | gen t/s |
+|---|---|---|---|---|
+| P prose | 0.82211 (1465/1782) | 0.82211 (1465/1782) | `6428 f3109f0fcb4f` | 49.9 / 49.9 |
+| C code | 0.87616 (2172/2479) | 0.87616 (2172/2479) | `13121 166f7d8b97bc` | 52.5 / 53.4 |
+| K recall | 0.99200 (372/375) | 0.99200 (372/375) | `2174 a87c4318b649` | 58.9 / 58.9 |
+| R reasoning | 0.54142 (1856/3428) | 0.54142 (1856/3428) | `12604 b3d9251cc368` | 38.6 / 38.6 |
+
+The acceptance figures are the `-lv 4` arm's line (llama-cli's own speculative stats); the text is a second run per
+arm without `-lv`, because `-lv 4`'s INFO interleaves into the stream the extractor slices.
+
+## 261129.011 (r381, verification) -- fingon (gfx1100, PCIe 4.0 x16) verified: the fill probe reads 25.0 GB/s, so r381 is INERT there, layout and text identical to the pre-r381 rule
+
+**The gap this closes.**  r381 was verified on gfx1201 (GPU0 and GPU1 of the primary box) and on nothing else.  The
+change alters behaviour only on a link whose fill rate is below 10 GB/s, so the arch-independence had to be checked
+rather than assumed: a gfx1100 host is a different kernel set, a different ROCm line in its own build and a different
+slot.
+
+**What was run, on `fingon` (RX 7900 XTX, gfx1100, PCIe 4.0 x16, ROCm 10.2.0, Qwen3.6-35B-A3B Q4_K_M
+`-ncmoe 30 --host-experts pool`, `-c 8192 -ub 2048`, `prompts/prose-rdna-boosts.txt`).**  The r381 tree was
+materialised in a scratch worktree from `919794500` + `rdna-boosts-all.patch` and **its tree compared against
+`release.json.tree`** (`27d16d79f`, exact), then built with `~/bin/build-llama-rocm-102`
+(`BUILD_DIR=build-r381-102`, 0 errors) -- a non-destructive worktree, so fingon's own branch and build were not
+touched.
+
+| | arm A: r381 default | arm B: `GGML_SCHED_STAGE_FILL_KEEPUP=0` (the pre-r381 rule) |
+|---|---:|---:|
+| fill probe (delivery's own, 5 x 2 MiB pinned) | **25.0 GB/s** (median 84 us) | (skipped by design) |
+| verdict | `at or above it`, floor 10.0 | -- |
+| `SLAB_INIT transport_req` | 0.62 GiB | 0.62 GiB |
+| `SLAB_STATS wide-drop work=` | 3 072.0 MiB | 3 072.0 MiB |
+| re-armed at the drop | 3 tables | 3 tables |
+| 48-token greedy text | `df3ab1a2efb8` | `df3ab1a2efb8` |
+
+**2.5x the floor, and byte-identical against the pre-r381 rule in layout, eviction, re-arm and text** -- which is the
+property the change was designed for: above the floor nothing moves, so a box that stages keeps staging exactly as it
+did.  `utilities/h2d-latency/` on the same card reads 25.08 GB/s at 2 MiB pinned (25.6 us 4 B round trip), i.e. the
+delivery's probe and the tool agree to 1.5 %.
+
+**Two things learned about the box, recorded because they will bite again.**  (a) `~/bin/build-llama-rocm-714` is the
+only build script there by that name and it pins `/opt/rocm-7.14-gfx1100` in a fixed `-B build-rocm`; overriding its
+ROCm path to 10.2 to test the canonical line **fails** in `amd_hip_bf16.h` (`__ocml_exp10_f32` undeclared) because
+that script lacks the include-order guard the primary box's scripts carry, so `/usr/include/hip` (Fedora's ROCm 7.1)
+wins over the 10.2 tree's headers.  The right script is `~/bin/build-llama-rocm-102`, which builds cleanly.  (b) HIP
+enumerates **one** device on fingon (`HIP_VISIBLE_DEVICES=1` reports no device), so only gfx1100 device 0 could be
+measured.
+
+**The build-script defects that verification exposed are repaired (fingon's `~/bin`).**
+`build-llama-rocm-714` there was an old 139-line variant with two defects: it hardcoded `-B build-rocm` with an
+unconditional `rm -rf build-rocm` (so a test build wiped the box's canonical one), and it had **no include-order
+guard**, so pointing it at another ROCm tree compiled Fedora's `/usr/include/hip` (ROCm 7.1) headers against that
+tree's libraries and died in `amd_hip_bf16.h` with `__ocml_exp10_f32` undeclared.  It is now the primary box's
+canonical script, adapted for the box: `ROCM_714="${ROCM_714:-/opt/rocm-7.14-gfx1100}"` (the tree is overridable
+now, which is what the guard makes safe), `BUILD_DIR` overridable with `build-rocm` kept as the default because
+other programs on the host name it, `gfx1100` targets, the re-toolchain refusal, and both guard checks (the flag
+reaches the HIP compile line, and the compiler really resolves `<hip/hip_bf16.h>` from the tree).  The pre-repair
+file is kept as `~/bin/build-llama-rocm-714.bak-pre-r381`.  Verified three ways: the guard **fires** when
+`EXTRA_CMAKE_FLAGS` clobbers `CMAKE_HIP_FLAGS` (`flags.make does not carry -isystem...`, loudly, before any
+compile); the case that used to fail now **builds** (`ROCM_714=/opt/rocm-10.2.0-gfx1100`, 0 errors); and the native
+7.14 default still builds and runs (`--version` reports Clang 23.0.0, i.e. the 7.14 toolchain).  Both builds pass
+`check-shlib-symbols.sh` (16 libraries, every symbol resolved).  fingon's `build-llama-rocm-102` is left alone: it
+already carries the guard and works, though it is an older variant than the primary's (no UI options, a pinned
+`JOBS=16`, no `GGML_HIP_NO_VMM=OFF`), which is worth aligning at some point rather than today.
+
+**Still not verified on gfx1151 (the Strix Halo APU), and that is stated rather than implied.**  What was checked for
+the other arches is the part that could break them: the new translation unit compiles for **gfx1100 and gfx1151** with
+the delivery's own compile flags (`-fsyntax-only`, both `--offload-arch`), and no symbol is added to any shared
+library (`check-shlib-symbols.sh` clean).  On an APU the verdict is not even asked: the probe only runs inside the
+`moe_cache_host_pool_requested()` branch, and the GTT arena path disarms the slab before the carve is decided.
+
+## 261129.010 (r381, docs) -- a web search for the reporter's per-start bimodality finds no published match, but it does find that his per-copy latency is HOST POWER MANAGEMENT, not the link
+
+**Why the search.**  r381 removed every cost the transport added on top of the flip and the reporter confirmed it (#389
+S2 back to r368's 65.4 against 65.7, `transport_req=0.00 GiB`, `work=3840`), leaving the flip itself: 2 of 8 fresh
+starts land in a slow state that costs ~38 % of L1 prefill and ~30 % of L2 decode, **identically on r368 and r381**.
+The maintainer's hypothesis was a chipset-relayed link.  Four parallel searches were run.
+
+**No published report of this symptom exists** (Windows 11, ROCm, R9700, per-start, bimodal H2D latency).  Three
+things found are close enough to act on:
+
+* **A per-start bimodal decode on an R9700 (gfx1201) in a ROCm report** -- two stable values, identical output,
+  decided at process start, only a restart re-rolls it, slow state clocking *higher* -- whose cause turned out to be
+  a **host-side compile-cache load path**, not the link, the clocks or the power manager.  The transferable lesson is
+  the trap, not the cause: a per-start bimodality with byte-identical output can be a host artifact.
+* **An R9700 llama.cpp report that PCIe ASPM is worth +10.8 % decode on a dense model and ~0 on a MoE**
+  (`pcie_aspm.policy=performance`), because L1 exit latency is paid per transaction and a dense model issues many
+  small reads per token, and that the setting resets on every reboot.
+* **Measured chipset-hop latency**: +0.57 us for one AMD PROM21 hop and +0.92 us for two (vs 0.65 us for CPU lanes).
+
+**The magnitude is what decides it, and it excludes the maintainer's hypothesis in its pure form.**  The reporter's
+per-copy cost is 84 us for a 4 B round trip against 37-39 us here, and 249-274 us for 2 MiB against 108-181 us here,
+at the *same* 512 MiB rate (13.3 against 14.4 GB/s).  So the gap is pure latency: width is excluded by the bandwidth
+(a real x4 slot reads 14.4 GB/s on this box), and the chipset hop is excluded by 0.6-0.9 us being two orders of
+magnitude short.  What is left in that magnitude class is link-power-state exit (ASPM L1 2-100 us, L1.1/L1.2 into the
+hundreds), IOMMU translation, and deep C-state exit -- **and all three are disabled on this box at boot**, from
+`/etc/default/grub`: `iommu=off processor.max_cstate=2 pcie_aspm=off`.  So our floor is a floor under that hygiene, and
+a Windows box on the default Balanced plan (`Link State Power Management` = Maximum power saving = L1) is not comparing
+like with like.  On Windows the GPU answers to Windows' power management whatever sits beneath it, and a virtualised
+host (Hyper-V, WSL2, VBS) adds a paravirtualised submission path selected at device init, i.e. a per-start state.
+
+**Shipped.**  `INVARIANTS.md` r381 entry: host link state is part of the measurement, with the magnitude table and the
+grub line as the authority.  The reply is posted on #388 (`#issuecomment-7254138852`) with the four probes ordered by
+cost: read and then disable Windows link-state power management (and the BIOS setting, then reboot so the link
+re-trains), check `msinfo32` for VBS/Hyper-V/Memory Integrity, one arm with hardware-accelerated GPU scheduling off,
+and report median plus p99 with the cold row separate because L1.2's signature is the tail after an idle gap.  The
+prediction is stated so the arm can falsify it: if it is link state, the baseline rises **and** the 2 in 8 flip may
+disappear; if the flip survives at a higher baseline it is a per-start host or driver state and probes 2 and 3 are the
+ones to look at.  Source quality is flagged in the reply: some pointers came through a mirror whose issue numbering
+does not match upstream, so the reports are described rather than cited by number.
+
+## 261129.009 (r381, release cut) -- tagged, main and the fork pushed, the assets published, and the images queued on the worker
+
+**The tag.**  `v18-919794500-r381` on `main` at `7109b9da`, base `919794500`, tree **`27d16d79f`**, fork tip
+**`5f16ee8fe`**.  CI green on `main` and on the tag: `Validate delivery set` and `Release patch set` (the four assets).
+
+**The fold, and the one place it needed a port.**  The three files' hunks went to the block whose tree holds their
+preimage: `ggml-cuda-moe-cache-hooks.{cu,cuh}` (the probe) to **block 10**, and `ggml-cuda.cu` (the zero-carve
+verdict) + `ggml-backend.cpp` (the selector) to **block 12** -- `git blame` put the probe after a block-10 function,
+but `slab_stage_region_*` and the sampling block are block 12's text, so the first attribution (block 10 for
+`ggml-cuda.cu`) conflicted and was corrected to the block that actually wrote those lines.  Folded with
+`fixup!` + `rebase -i --autosquash` (no interactive editor), 19 commits preserved, and the tip diff against the
+previous tip is exactly the four files.
+
+**`optional/0100` needed a PORT, not a re-cut** (the same class as r369): the artifact splits
+`ggml_backend_sched_compute_splits` into a per-split function, and this release's selector edits sit in that function's
+`pipe_end`, so a straight cherry-pick conflicted in one hunk.  Resolved by taking the artifact's structure and
+re-applying the min-sample hysteresis to its `tr_graph_tok` form of the sampling block; `0101` re-applied as-is.
+Both re-cut against the new tree (`0100` -> `3f37d2654` alone, `0101` -> `a99e1d6f5`, cumulative `11db6b664`), and
+`release.json` was regenerated with `make-release.sh` (never hand-edited) -- **the optional trees must be passed as
+FULL 40-char hashes**; a 9-char prefix passes `make-release.sh` and then fails `validate-set.sh`'s comparison.
+
+**The set was regenerated, not patched in place.**  `make-patches.sh` re-exported all 19 default blocks plus both
+optional artifacts; every block after 10 moved its sha256 because the exported commit ids did (r369/r380 carry the
+same note).  `scripts/validate-set.sh` re-derived every tree (default `27d16d79f`, both optional trees, the
+cumulative one), credit **0 debt**, rung file-sets **0 unexplained / 3 new** (the three new env vars), system headers
+clean.  `scripts/fork-refresh.sh --push`: re-cut from scratch at `919794500`, applied tree == `release.json.tree`,
+19 commits, **tip `5f16ee8fe`** (identical on a second run), force-with-lease to the personal fork only, and
+`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
+`5f16ee8fe7a60696d34094a65cec33245a744f78` = `.tip`.
+
+**Gates** (all on the r381 tree): `gate-stage-keepup.sh` PASS on GPU0 and GPU1; `validate-set.sh`; the `all` build of
+the whole set at the tip; `check-shlib-symbols.sh` (16 libraries); `check-gen-docs.sh`;
+`gate-prefill-logits.sh` **0.000000 / 100.000 %** with a clean GPU journal.  The default configuration's greedy text
+on the field shape is identical across five arms (r380 base, r380 `STAGE_SELECT=0`, r381 default, r381 declined, r381
+on GPU0).  **Not run this cut**: `gate-host-pool.sh` (13 arms, ~25 min) -- the fill path itself is untouched (the
+region's presence above the floor is unchanged on this box, which the gate's arm A asserts) and the text oracle was
+taken on the field shape instead.  That omission is recorded here rather than discovered later.
+
+**The images** are queued on the worker (`scripts/container-watch.sh` on `radiance`) by the tag push; the resolution
+check (`scripts/build-containers.sh --verify-only`) is owed once it reports (issue #364's rule: a push's exit status
+is not proof).
+
+**The replies** are posted and both issues are closed: #389 `#issuecomment-7250875549`, #388
+`#issuecomment-7250876017`, with the remaining open question named rather than buried -- the *cause* of the per-start
+arena hit-rate flip is upstream of the transport and is not reproduced on any of our three links, and the reporter is
+asked for one more visit pair (the fill calibration, `transport_req=`, `wide-drop` and S2) as the only evidence left
+that this box cannot produce.  **The images are verified**: the worker built both ROCm lines off-host and
+`scripts/build-containers.sh --verify-only --rocm "7.14.1 10.2"` reads **all 23 tags resolve and every moving tag
+carries this release** (`469bfe22391b` on the 10.2 line), which is the check issue #364 exists for.
+
 ## 261129.008 (r381) -- issues #388 / #389: a staged fill is priced by its OWN rate, a link that cannot keep up carves NOTHING, and the transport decision is readable
 
 **The two issues are one mechanism seen from both ends.**  #389 is @DanoPTT's 21 % short-decode loss on r369+ ("the
