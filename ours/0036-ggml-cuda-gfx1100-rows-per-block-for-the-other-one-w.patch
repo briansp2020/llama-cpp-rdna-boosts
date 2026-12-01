@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Sun, 29 Nov 2026 12:09:53 -0800
+Subject: [PATCH 36/45] ggml-cuda: gfx1100 rows per block for the other
+ one-wave types at verify widths (MXFP4, IQ2/IQ3, Q2_K, Q3_K)
+
+On gfx1100 a dense mmvq weight launch at ncols_dst 2..8 took one row per block for every one-wave type except Q4_K,
+Q5_K, IQ4_XS and Q6_K, so each wave reloaded the q8_1 columns for a single row.  The same row-block decomposition (each
+row keeps its thread mapping, K order and warp reduction; rows that do not divide the block or weights too short to fill
+the GPU keep one row through the existing guard) now covers MXFP4 and Q3_K (4 rows), IQ3_S (2, 4 from 5 columns),
+IQ3_XXS and IQ2_XXS (2), IQ2_XS and IQ2_S (2, 4 from 4 columns) and Q2_K (4, 2 from 7 columns).  NVFP4 loses 20-54 %
+with more rows and keeps one.  The idea is from achyudh/llama.cpp 31e75fe27f (4 rows on RDNA4, which this tree has).
+
+7900 XTX, m = 4096 k = 14336, us/call vs one row at n = 2..8: MXFP4 -12..-28 %, IQ3_S -19..-27 %, IQ2_S -15..-22 %,
+IQ3_XXS -10..-14 %, IQ2_XXS -2..-17 %, IQ2_XS 0..-13 %, Q2_K -10..-17 %, Q3_K -5..-17 %.  Qwen3.8-27B MXFP4,
+llama-batched-bench decode at 4 / 8 sequences: +3.3..4.2 % / +23 %; width probe hashes W = 1..8 unchanged, purity PASS.
+GGML_MMVQ_RDNA3_MISC_WEIGHT_RPB=1 (build time): one row as before.
+---
+ ggml/src/ggml-cuda/mmvq-rdna-params.cuh | 37 +++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/ggml/src/ggml-cuda/mmvq-rdna-params.cuh b/ggml/src/ggml-cuda/mmvq-rdna-params.cuh
+index 03546082a7..15c72dfae4 100644
+--- a/ggml/src/ggml-cuda/mmvq-rdna-params.cuh
++++ b/ggml/src/ggml-cuda/mmvq-rdna-params.cuh
+@@ -82,7 +82,44 @@ static constexpr __host__ __device__ bool mmvq_decode_grid_loop_type(ggml_type t
+ #ifndef GGML_MMVQ_RDNA3_IQ4XS_WEIGHT_RPB
+ #define GGML_MMVQ_RDNA3_IQ4XS_WEIGHT_RPB 2
+ #endif
++// gfx1100 (RDNA3_0) rows per block for the other one-wave types at a verify width (ncols_dst 2..8), as Q4_K / Q5_K /
++// IQ4_XS above: the same row-block decomposition (each row keeps its thread mapping, K order and warp reduction), so the
++// W = 1..8 logits do not change.  7900 XTX, m = 4096 k = 14336, us/call against one row at n = 2 / 4 / 8: MXFP4 (4 rows)
++// -8 / -25 / -29 %, IQ3_S -20 / -22 / -30 %, IQ3_XXS -11 / -14 / -14 %, IQ2_XXS (2 rows) -3 / -18 / -14 %, IQ2_XS and
++// IQ2_S (2 rows to 3 columns, then 4) -1..-15 / -10..-19 / -16..-24 %, Q3_K (4) -4 / -10 / -17 %, Q2_K (4 to 6 columns,
++// 2 above: 4 rows at 8 columns is slower, as its RDNA4 rule notes) -10 / -13 / -15 %.  NVFP4 loses 20-54 % at 2 or 4 rows
++// and keeps one.  The multi-row guard in mmvq.cu is compiled for all of these (the RDNA4 rule takes > 1 row for them).
++// GGML_MMVQ_RDNA3_MISC_WEIGHT_RPB=1 at build time restores one row for all of them.
++#ifndef GGML_MMVQ_RDNA3_MISC_WEIGHT_RPB
++#define GGML_MMVQ_RDNA3_MISC_WEIGHT_RPB 0
++#endif
++static constexpr __host__ __device__ int mmvq_rdna3_misc_rpb(ggml_type type, int ncols_dst) {
++    if (GGML_MMVQ_RDNA3_MISC_WEIGHT_RPB == 1) {
++        return 1;
++    }
++    switch (type) {
++        case GGML_TYPE_MXFP4:
++        case GGML_TYPE_Q3_K:
++            return 4;
++        case GGML_TYPE_IQ3_S:
++            return ncols_dst <= 4 ? 2 : 4;
++        case GGML_TYPE_IQ3_XXS:
++        case GGML_TYPE_IQ2_XXS:
++            return 2;
++        case GGML_TYPE_IQ2_XS:
++        case GGML_TYPE_IQ2_S:
++            return ncols_dst <= 3 ? 2 : 4;
++        case GGML_TYPE_Q2_K:
++            return ncols_dst <= 6 ? 4 : 2;
++        default:
++            return 1;
++    }
++}
+ static constexpr __host__ __device__ int calc_rows_per_block_weight(ggml_type type, int ncols_dst, int table_id, bool small_k, int nwarps) {
++    if (table_id == MMVQ_PARAMETERS_RDNA3_0 && nwarps == 1 && ncols_dst >= 2 && ncols_dst <= MMVQ_MAX_BATCH_SIZE &&
++            mmvq_rdna3_misc_rpb(type, ncols_dst) > 1) {
++        return mmvq_rdna3_misc_rpb(type, ncols_dst);
++    }
+     if (table_id == MMVQ_PARAMETERS_RDNA3_0 && type == GGML_TYPE_Q4_K && ncols_dst >= 2 && ncols_dst <= MMVQ_MAX_BATCH_SIZE) {
+         return GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB;
+     }
+-- 
+2.53.0
+

@@ -1,0 +1,534 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Tue, 24 Nov 2026 17:18:46 +0000
+Subject: [PATCH 24/45] server / llama: checkpoint and state copies -- queued
+ before the next batch, in rounds above the stage limit, prompt-cache buffers
+ with slack
+
+* server: queue a checkpoint's state copy before the next batch, finish it after (LLAMA_CKPT_ASYNC=0: off)
+
+A context checkpoint is taken right before the next batch is queued, and its target state copy (112.6 MiB of
+recurrent rows on the production model) is device-to-host-link bound: ~7-9 ms with both GPUs idle, ~2 per request
+and per agent turn, while the server then spends 10-80 ms building and queueing that batch.
+
+llama_state_seq_get_data_deferred() queues the batched device copies and their per-group events as before and
+leaves the host half (event waits + stage -> buffer copy) in the context; llama_state_finish() runs it.  The server
+takes the target state of a checkpoint this way and finishes it right after llama_process() has queued the next
+batch, so the copies overlap that host work.  They sit on the streams the next graph runs on, so the graph overwrites
+the rows only after they are read.  A pending copy is also finished by the next batched state save or restore on the
+context (state_stage), at the end of every update_slots() pass (any exit path), and dropped when the context is
+freed; a failed read leaves nothing pending.
+
+Outputs identical with the switch on and off (greedy, 4.2k and short
+prompts, agent turns with checkpoint-restore branches); agent turns -11..-12 ms median (~1.3 %), short prompts
+-3..-10 ms, 4.2k prompts -4..-6 ms.
+
+* llama: a state copy larger than the stage limit (LLAMA_STATE_ASYNC_MAX_MIB, 256) runs the batched pinned copy in rounds of the limit instead of tensor by tensor through pageable memory: 350 MiB prompt-cache save 52-68 -> 20-37 ms, its load -26..-32 ms, same bytes (LLAMA_STATE_ASYNC_ROUNDS=0: off)
+
+* server: prompt cache -- a fresh large state buffer gets n/16 extra capacity so a growing conversation's next saves reuse it instead of mapping and faulting in a new ~2 GiB buffer each turn (2x125K agents: 4 KiB pages 0.33-0.37 s per save, THP 2-11 s of direct compaction once page cache fills RAM) (LLAMA_SERVER_CACHE_SLACK=0: exact capacity)
+---
+ common/common.cpp                  |   6 +-
+ common/common.h                    |   4 +-
+ include/llama.h                    |  17 +++
+ src/llama-context.cpp              | 188 ++++++++++++++++++++++++-----
+ src/llama-context.h                |   6 +
+ src/llama-state-pipe.cpp           |  10 ++
+ tools/server/server-context.cpp    |  34 +++++-
+ tools/server/server-slot-sched.cpp |  33 ++++-
+ 8 files changed, 259 insertions(+), 39 deletions(-)
+
+diff --git a/common/common.cpp b/common/common.cpp
+index 8fa386aecb..9c4e708ae9 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -3083,7 +3083,8 @@ void common_prompt_checkpoint::update_pos(
+ void common_prompt_checkpoint::update_tgt(
+         llama_context * ctx,
+         llama_seq_id seq_id,
+-        llama_state_seq_flags flags) {
++        llama_state_seq_flags flags,
++        bool defer) {
+     if (ctx == nullptr) {
+         return;
+     }
+@@ -3094,7 +3095,8 @@ void common_prompt_checkpoint::update_tgt(
+         data_tgt.resize(ckpt_size);
+     }
+ 
+-    const size_t n = llama_state_seq_get_data_ext(ctx, data_tgt.data(), ckpt_size, seq_id, flags);
++    const size_t n = defer ? llama_state_seq_get_data_deferred(ctx, data_tgt.data(), ckpt_size, seq_id, flags)
++                           : llama_state_seq_get_data_ext     (ctx, data_tgt.data(), ckpt_size, seq_id, flags);
+     if (n != ckpt_size) {
+         GGML_ABORT("checkpoint size mismatch: expected %zu, got %zu\n", ckpt_size, n);
+     }
+diff --git a/common/common.h b/common/common.h
+index a0c2fc7b4b..c0858e7822 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -1525,10 +1525,12 @@ struct common_prompt_checkpoint {
+             llama_pos pos_min,
+             llama_pos pos_max);
+ 
++    // defer: llama_state_seq_get_data_deferred (the bytes land at the next llama_state_finish on ctx)
+     void update_tgt(
+             llama_context * ctx,
+             llama_seq_id seq_id,
+-            llama_state_seq_flags flags);
++            llama_state_seq_flags flags,
++            bool defer = false);
+ 
+     void update_dft(
+             llama_context * ctx,
+diff --git a/include/llama.h b/include/llama.h
+index 4bd042058e..93240eb162 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1091,6 +1091,23 @@ extern "C" {
+                     llama_seq_id   dest_seq_id,
+            llama_state_seq_flags   flags);
+ 
++    // llama_state_seq_get_data_ext(), but the batched path may return as soon as the device-to-host copies are queued:
++    // the bytes reach `dst` at the next llama_state_finish(), at the next batched state save or restore on this
++    // context (the ones that go through its pinned staging buffer), or never if the context is freed first.  `dst` must
++    // stay valid and unread until llama_state_finish() returns; call it before reading or freeing `dst`.  The queued
++    // copies are ordered before later work on the same streams, so a following llama_decode() can overwrite the
++    // state without waiting for them.  Paths that cannot defer copy synchronously, as llama_state_seq_get_data_ext;
++    // on failure (0 returned) nothing is left pending.
++    LLAMA_API size_t llama_state_seq_get_data_deferred(
++            struct llama_context * ctx,
++                         uint8_t * dst,
++                          size_t   size,
++                    llama_seq_id   seq_id,
++           llama_state_seq_flags   flags);
++
++    // completes a copy left pending by llama_state_seq_get_data_deferred() (a no-op when none is pending)
++    LLAMA_API void llama_state_finish(struct llama_context * ctx);
++
+     //
+     // Decoding
+     //
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 9b2550d744..1e767ab56c 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1283,6 +1283,7 @@ llama_context::llama_context(
+ }
+ 
+ llama_context::~llama_context() {
++    state_finish(/* copy = */ false);
+     for (auto & be : state_pipe_evs) {
+         for (ggml_backend_event_t ev : be.second) {
+             if (ev != nullptr) {
+@@ -4981,13 +4982,67 @@ private:
+ // 16 MiB, so a context holds the checkpoint size (never more than LLAMA_STATE_ASYNC_MAX_MIB) in pinned host memory
+ // for its lifetime.  It is ONE buffer per context, so state saves and restores on the same context must not run
+ // concurrently; the llama state API is not documented as thread-safe, and this makes that concrete.
+-static bool llama_state_async_enabled(size_t total) {
+-    static const bool on = [] { const char * e = getenv("LLAMA_STATE_ASYNC"); return e == nullptr || atoi(e) != 0; }();
++static size_t llama_state_async_max_bytes() {
+     static const size_t max_bytes = [] {
+         const char * e = getenv("LLAMA_STATE_ASYNC_MAX_MIB");
+         return (size_t) (e != nullptr ? atoll(e) : 256) << 20;
+     }();
+-    return on && total > 0 && total <= max_bytes;
++    return max_bytes;
++}
++
++static bool llama_state_async_enabled(size_t total) {
++    static const bool on = [] { const char * e = getenv("LLAMA_STATE_ASYNC"); return e == nullptr || atoi(e) != 0; }();
++    return on && total > 0 && total <= llama_state_async_max_bytes();
++}
++
++// A state copy larger than the stage limit (LLAMA_STATE_ASYNC_MAX_MIB, default 256) -- a prompt-cache save or load of a
++// long context, 273 MiB at 11k tokens, GiBs at 100k -- used to skip the batched path and copy tensor by tensor through
++// pageable memory (~5 GB/s against ~10-18 on the batched path).  Instead it runs through the same bounded stage in rounds:
++// the windows are cut into rounds of at most the limit (a window larger than the limit at multiples of its row size,
++// the unit the meta backend serves directly), and each round is one batched copy.  Same bytes.  Returns false (rounds
++// empty) when the copy fits the limit or the rounds are off (LLAMA_STATE_ASYNC_ROUNDS=0).
++template <typename T>
++static bool llama_state_rounds(const std::vector<T> & infos, std::vector<std::vector<T>> & rounds) {
++    static const bool on = [] { const char * e = getenv("LLAMA_STATE_ASYNC_ROUNDS"); return e == nullptr || atoi(e) != 0; }();
++    const size_t max_bytes = llama_state_async_max_bytes();
++    size_t total = 0;
++    for (const auto & w : infos) {
++        total += w.size;
++    }
++    if (!on || total <= max_bytes || !llama_state_async_enabled(max_bytes)) {
++        return false;
++    }
++    std::vector<T> cur;
++    size_t cur_n = 0;
++    for (const auto & w : infos) {
++        // a window that fits is never cut; a larger one only on a 2-D tensor, at multiples of its row
++        const size_t unit  = w.tensor->nb[1] != 0 ? w.tensor->nb[1] : 1;
++        const bool   flat  = w.tensor->ne[2] == 1 && w.tensor->ne[3] == 1;
++        const size_t chunk = w.size <= max_bytes ? w.size : (flat ? max_bytes / unit * unit : 0);
++        if (chunk == 0) {
++            rounds.clear();
++            return false;
++        }
++        for (size_t done = 0; done < w.size; ) {
++            const size_t n = std::min(w.size - done, chunk);
++            if (cur_n > 0 && cur_n + n > max_bytes) {
++                rounds.push_back(std::move(cur));
++                cur.clear();
++                cur_n = 0;
++            }
++            T p = w;
++            p.data_offset += done;
++            p.offset      += done;
++            p.size         = n;
++            cur.push_back(p);
++            cur_n += n;
++            done  += n;
++        }
++    }
++    if (!cur.empty()) {
++        rounds.push_back(std::move(cur));
++    }
++    return true;
+ }
+ 
+ // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
+@@ -5509,38 +5564,57 @@ public:
+             stage_off += winfos[i].size;
+         }
+         const int n_copy_threads = llama_state_copy_threads(total);
+-        const int64_t t_copy = ggml_time_us();
+-        for (size_t g = 0; g < n_grp; ++g) {
+-            if (piped) {
+-                for (const auto & be : grp_ev[g]) {
+-                    ggml_backend_event_synchronize(be.second);
+-                }
+-            }
+-            llama_state_copy_pieces(pcs, grp[g], grp[g + 1], n_copy_threads);
+-        }
++        // the host half: wait for each group's device copies, then copy it out of the stage
++        // census (LLAMA_STATE_TIMING): the population this flush hands the backends, and what the host then
++        // copies.  `row-aligned` is the precondition for ANY row-block read (a window that does not cover whole
++        // rows cannot be read row by row), so a flush that reads 0 here has nothing for that path to do and a
++        // "no change" arm on it proves nothing.  `host-copy` is one contiguous run per window TODAY because the
++        // stage is already interleaved exactly like the caller's blob; a per-device packed stage makes it
++        // n_rows x n_devs pieces (the stride moves to the source side of a memcpy), which is the one cost this
++        // census must keep visible rather than argue about.  The backend's `d2h:` lines between this flush and
++        // the previous one add up to this MiB MINUS the flush's mirrored windows (those read through
++        // `get_tensor_async`, which never enters the row-block path, and must not move), so the remainder is the
++        // mirrored population and an unexplained shortfall would be a read that escaped the census.
++        size_t n_aligned = 0;   // census (LLAMA_STATE_TIMING), logged in finish()
+         if (st_timing) {
+-            // census (LLAMA_STATE_TIMING): the population this flush hands the backends, and what the host then
+-            // copies.  `row-aligned` is the precondition for ANY row-block read (a window that does not cover whole
+-            // rows cannot be read row by row), so a flush that reads 0 here has nothing for that path to do and a
+-            // "no change" arm on it proves nothing.  `host-copy` is one contiguous run per window TODAY because the
+-            // stage is already interleaved exactly like the caller's blob; a per-device packed stage makes it
+-            // n_rows x n_devs pieces (the stride moves to the source side of a memcpy), which is the one cost this
+-            // census must keep visible rather than argue about.  The backend's `d2h:` lines between this flush and
+-            // the previous one add up to this MiB MINUS the flush's mirrored windows (those read through
+-            // `get_tensor_async`, which never enters the row-block path, and must not move), so the remainder is the
+-            // mirrored population and an unexplained shortfall would be a read that escaped the census.
+-            size_t n_aligned = 0;
+             for (const auto & w : winfos) {
+                 n_aligned += llama_state_copy_window_ok(w.tensor, w.offset, w.size) ? 1 : 0;
+             }
+-            LLAMA_LOG_INFO("state stage: %zu windows, %.1f MiB, %zu group(s), host-copy %zu piece(s), row-aligned "
+-                           "%zu/%zu\n", winfos.size(), total / 1048576.0, n_grp, pcs.size(), n_aligned, winfos.size());
+-            const int64_t t_end = ggml_time_us();
+-            LLAMA_LOG_INFO("state get: %zu pieces, %.1f MiB in %zu group(s): enqueue %.2f ms, copy+wait %.2f ms "
+-                           "(%.1f GiB/s), total %.2f ms\n", winfos.size(), total / 1048576.0, n_grp,
+-                           (t_copy - t_enq) / 1e3, (t_end - t_copy) / 1e3,
+-                           total / 1073741824.0 / std::max(1e-6, (t_end - t_copy) / 1e6), (t_end - t_enq) / 1e3);
+         }
++        const size_t n_host = pcs.size();
++        auto finish = [pcs, grp, grp_ev, piped, n_grp, n_copy_threads, t_enq, total, n_pcs = winfos.size(), n_aligned, n_host](bool copy, bool deferred) {
++            const int64_t t_copy = ggml_time_us();
++            for (size_t g = 0; g < n_grp; ++g) {
++                if (piped) {
++                    for (const auto & be : grp_ev[g]) {
++                        ggml_backend_event_synchronize(be.second);
++                    }
++                }
++                if (copy) {
++                    llama_state_copy_pieces(pcs, grp[g], grp[g + 1], n_copy_threads);
++                }
++            }
++            if (st_timing) {
++                LLAMA_LOG_INFO("state stage: %zu windows, %.1f MiB, %zu group(s), host-copy %zu piece(s), row-aligned "
++                               "%zu/%zu\n", n_pcs, total / 1048576.0, n_grp, n_host, n_aligned, n_pcs);
++                const int64_t t_end = ggml_time_us();
++                LLAMA_LOG_INFO("state get%s: %zu pieces, %.1f MiB in %zu group(s): enqueue %.2f ms, copy+wait %.2f ms "
++                               "(%.1f GiB/s), total %.2f ms\n", deferred ? " (deferred)" : "", n_pcs, total / 1048576.0, n_grp,
++                               deferred ? 0.0 : (t_copy - t_enq) / 1e3, (t_end - t_copy) / 1e3,
++                               total / 1073741824.0 / std::max(1e-6, (t_end - t_copy) / 1e6), (t_end - t_enq) / 1e3);
++            }
++        };
++        // llama_state_seq_get_data_deferred: only the piped path defers (its events fence each group); the queued
++        // device copies are ordered before any later work on these streams, so the next graph may overwrite the state
++        if (lctx->state_defer_next && piped) {
++            if (st_timing) {
++                LLAMA_LOG_INFO("state get: %zu pieces, %.1f MiB queued in %.2f ms, host copy deferred\n",
++                               winfos.size(), total / 1048576.0, (ggml_time_us() - t_enq) / 1e3);
++            }
++            lctx->state_pending = [finish](bool copy) { finish(copy, true); };
++            return true;
++        }
++        finish(true, false);
+         return true;
+     }
+ 
+@@ -5551,6 +5625,25 @@ public:
+         if (winfos.empty()) {
+             return;
+         }
++        // larger than the stage: the batched copy in rounds (a later round's stage request finishes a deferred earlier one)
++        std::vector<std::vector<write_info>> rounds;
++        if (lctx != nullptr && llama_state_rounds(winfos, rounds)) {
++            std::vector<write_info> all;
++            all.swap(winfos);
++            bool ok = true;
++            for (auto & r : rounds) {
++                winfos = std::move(r);
++                if (!flush_async()) {
++                    ok = false;
++                    break;
++                }
++            }
++            winfos.swap(all);
++            if (ok) {
++                return;
++            }
++            // a round could not take the batched path: the plain copy of everything below (same bytes again)
++        }
+ 
+         std::vector<ggml_tensor *> tensors;
+         std::vector<size_t> offsets;
+@@ -5856,6 +5949,25 @@ public:
+         if (rinfos.empty()) {
+             return;
+         }
++        // larger than the stage: the batched restore in rounds (each round packs, queues and synchronizes before the next)
++        std::vector<std::vector<read_info>> rounds;
++        if (lctx != nullptr && llama_state_rounds(rinfos, rounds)) {
++            std::vector<read_info> all;
++            all.swap(rinfos);
++            bool ok = true;
++            for (auto & r : rounds) {
++                rinfos = std::move(r);
++                if (!flush_async()) {
++                    ok = false;
++                    break;
++                }
++            }
++            rinfos.swap(all);
++            if (ok) {
++                return;
++            }
++            // a round could not take the batched path: the plain copy of everything below (same bytes again)
++        }
+ 
+         std::vector<ggml_tensor *> tensors;
+         std::vector<size_t> offsets;
+@@ -7739,6 +7851,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+     return ctx->state_seq_set_data(seq_id, src, size, flags);
+ }
+ 
++size_t llama_state_seq_get_data_deferred(llama_context * ctx, uint8_t * dst, size_t size, llama_seq_id seq_id, llama_state_seq_flags flags) {
++    ctx->synchronize();
++
++    ctx->state_defer_next = true;
++    const size_t n = ctx->state_seq_get_data(seq_id, dst, size, flags);   // catches internally, 0 on failure
++    ctx->state_defer_next = false;
++    if (n == 0) {
++        ctx->state_finish(/* copy = */ false);   // a failed read leaves nothing that could write into `dst` later
++    }
++    return n;
++}
++
++void llama_state_finish(llama_context * ctx) {
++    ctx->state_finish();
++}
++
+ size_t llama_state_seq_save_file(llama_context * ctx, const char * filepath, llama_seq_id seq_id, const llama_token * tokens, size_t n_token_count) {
+     ctx->synchronize();
+ 
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 778d70cba6..7ace14156f 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -13,6 +13,7 @@
+ #include "ggml-opt.h"
+ 
+ #include <array>
++#include <functional>
+ #include <map>
+ #include <vector>
+ 
+@@ -238,6 +239,11 @@ struct llama_context {
+     // events for the pipelined batched state copies (llama_state_pipe_groups): one per group, created on first use
+     static constexpr size_t n_state_pipe_events = 8;
+     ggml_backend_event_t state_pipe_event(ggml_backend_t backend, size_t group);
++    // deferred batched state read (llama_state_seq_get_data_deferred): the next batched save may leave its host copy
++    // in `state_pending`; state_finish() runs it (copy = false: wait for the device copies only and drop the bytes)
++    bool state_defer_next = false;
++    std::function<void(bool copy)> state_pending;
++    void state_finish(bool copy = true);
+     size_t state_seq_set_data(llama_seq_id seq_id, const uint8_t * src, size_t size, llama_state_seq_flags flags);
+ 
+     bool state_load_file(
+diff --git a/src/llama-state-pipe.cpp b/src/llama-state-pipe.cpp
+index d85b819a30..2ca720d73b 100644
+--- a/src/llama-state-pipe.cpp
++++ b/src/llama-state-pipe.cpp
+@@ -36,7 +36,17 @@
+ #include <unordered_map>
+ #include <emmintrin.h>
+ 
++void llama_context::state_finish(bool copy) {
++    if (state_pending) {
++        auto f = std::move(state_pending);
++        state_pending = nullptr;
++        f(copy);
++    }
++}
++
+ uint8_t * llama_context::state_stage(size_t size) {
++    // every batched save or restore comes through here: a deferred copy still owns the stage and the pipe events
++    state_finish();
+     if (buf_state_stage == nullptr || ggml_backend_buffer_get_size(buf_state_stage.get()) < size) {
+         buf_state_stage.reset();
+         // the pinned type of the output device (the first simple device of a meta device), as for the outputs
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index cc24a0b447..34dd4a8aed 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1445,6 +1445,22 @@ private:
+         }
+     }
+ 
++    static bool ckpt_async() {
++        static const bool on = [] { const char * e = getenv("LLAMA_CKPT_ASYNC"); return e == nullptr || atoi(e) != 0; }();
++        return on;
++    }
++
++    // lands a deferred checkpoint copy (llama_state_finish); also at the end of every
++    // update_slots(), so no exit path leaves a copy pending into a buffer that a later pass might free
++    void ckpt_async_complete() {
++        llama_state_finish(ctx_tgt);
++    }
++
++    struct ckpt_async_guard {
++        server_context_impl * self;
++        ~ckpt_async_guard() { self->ckpt_async_complete(); }
++    };
++
+     // a spare of exactly n bytes: no new allocation and no zero fill when the checkpoint is written into it
+     common_state_data ckpt_take(size_t n) {
+         for (auto it = ckpt_spare.begin(); it != ckpt_spare.end(); ++it) {
+@@ -3441,7 +3457,15 @@ private:
+                 cur.data_dft = ckpt_take(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+             }
+         }
+-        cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++        // LLAMA_CKPT_ASYNC (on unless 0): the checkpoint is taken right before the next batch is queued, and its
++        // target state copy is device-to-host-link bound (~7-9 ms for 112.6 MiB on 2 x Gen5 x8), with the GPUs idle
++        // until the server has built and queued that batch (10-80 ms of host work).  So only the
++        // device copies are queued here; the host half (event waits + stage -> buffer) runs once the batch is queued,
++        // in update_slots() right after llama_process() (llama_state_finish), or earlier at the next state save or
++        // restore on ctx_tgt.  Nothing reads the checkpoint before that: a restore, a save to file and a recycle all
++        // happen in a later pass or after a state op that finishes it.  The copies sit on the streams the next graph
++        // runs on, so the graph overwrites the recurrent rows only after they are read.
++        cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY, ckpt_async());
+         cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+         // stash the draft's speculative state with the checkpoint
+         common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
+@@ -4239,6 +4263,7 @@ private:
+     }
+ 
+     void update_slots() {
++        ckpt_async_guard ckpt_guard { this };   // LLAMA_CKPT_ASYNC: nothing stays pending past this pass, on any exit path
+ #ifdef DEBUG_TIMINGS
+         static int64_t t_prev = 0;
+         int64_t t_start = ggml_time_us();
+@@ -5671,7 +5696,12 @@ private:
+         // note: the sync is done here too, so that the wait is also covered by the yield
+         int ret = 0;
+         queue_tasks.yield_to_queue([&]() {
+-            ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
++            {
++                // a deferred checkpoint copy (LLAMA_CKPT_ASYNC) completes once this batch is queued, also when the
++                // decode throws, so no later code sees a checkpoint whose bytes are still on their way
++                ckpt_async_guard finish_guard { this };
++                ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
++            }
+             if (ret == 0 && has_output) {
+                 llama_synchronize(ctx_tgt);
+             }
+diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
+index 955d5bc1ec..e5cd8b4fe9 100644
+--- a/tools/server/server-slot-sched.cpp
++++ b/tools/server/server-slot-sched.cpp
+@@ -108,6 +108,19 @@ static bool prompt_cache_hugepage() {
+ }
+ #endif
+ 
++// a long agent conversation saves a slightly larger state every turn (~25 MiB per 1.5K tokens at 128K), so a spare of the
++// previous size never fits and every save maps and faults in a fresh ~2 GiB buffer: 0.33-0.37 s in 4 KiB pages, and
++// 2-11 s of direct compaction with huge pages once the page cache fills RAM.  A fresh large buffer gets
++// n/16 of extra capacity (mapped, untouched until a later save grows into it), so the next turns' saves reuse it.  Once
++// recycled, its full capacity counts toward the cache size limit like any spare.  LLAMA_SERVER_CACHE_SLACK=0: exact capacity
++static bool prompt_cache_slack() {
++    static const bool v = [] {
++        const char * e = getenv("LLAMA_SERVER_CACHE_SLACK");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    return v;
++}
++
+ common_state_data server_prompt_cache::take(size_t n) {
+     // the smallest spare that holds n bytes; resizing it down keeps the memory, resizing it up zero-fills only the tail
+     size_t best = spare.size();
+@@ -117,7 +130,13 @@ common_state_data server_prompt_cache::take(size_t n) {
+         }
+     }
+     common_state_data buf;
+-    if (best < spare.size()) {
++    const bool   large = n >= (64u << 20);
++    const bool   reuse = best < spare.size();
++    const size_t cap   = large && prompt_cache_slack() ? n + n/16 : n;
++    if (reuse) {
++        if (large) {
++            SRV_TRC(" - state buffer of %.3f MiB: reusing a spare of %.3f MiB\n", n / (1024.0 * 1024.0), spare[best].capacity() / (1024.0 * 1024.0));
++        }
+         buf = std::move(spare[best]);
+         spare.erase(spare.begin() + best);
+     }
+@@ -125,18 +144,24 @@ common_state_data server_prompt_cache::take(size_t n) {
+     // the guard is the OS, never `defined(MADV_HUGEPAGE)`: with a guard on the macro a missing <sys/mman.h> silently
+     // compiles the whole branch out of every Linux build.  It did exactly that from r328 to r339 -- the include stayed in
+     // server-task.cpp when `take()` moved here, and LLAMA_SERVER_CACHE_HUGEPAGE did nothing (issue #348)
+-    else if (prompt_cache_hugepage() && n >= (64u << 20)) {
++    else if (prompt_cache_hugepage() && large) {
+         // reserve() only maps the buffer, so the advice is in place before the zero fill below touches a page; the huge
+         // pages cover the 2 MiB-aligned part of it (a failed madvise leaves 4 KiB pages, as before)
+-        buf.reserve(n);
++        buf.reserve(cap);
+         const uintptr_t huge = 2u << 20;
+         const uintptr_t beg  = ((uintptr_t) buf.data() + huge - 1) & ~(huge - 1);
+-        const uintptr_t end  = ((uintptr_t) buf.data() + n) & ~(huge - 1);
++        const uintptr_t end  = ((uintptr_t) buf.data() + cap) & ~(huge - 1);
+         if (end > beg) {
+             madvise((void *) beg, end - beg, MADV_HUGEPAGE);
+         }
+     }
+ #endif
++    else if (cap > n) {
++        buf.reserve(cap);
++    }
++    if (large && !reuse) {
++        SRV_TRC(" - state buffer of %.3f MiB: new buffer, capacity %.3f MiB\n", n / (1024.0 * 1024.0), buf.capacity() / (1024.0 * 1024.0));
++    }
+     buf.resize(n);
+     return buf;
+ }
+-- 
+2.53.0
+

@@ -1,0 +1,426 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Sat, 28 Nov 2026 19:50:21 +0000
+Subject: [PATCH 33/45] moe cache: prefill staging -- earlier staging release,
+ one split per layer's host-expert tables, successors trimmed to the MMQ tail
+ pad
+
+* moe cache: a prefetch staging buffer is released right after its last reader (GGML_MOE_PF_EARLY)
+
+The prefill prefetch double-buffers the RAM-tier experts one layer ahead.  The fill of layer L+1 is issued
+at layer L's take and waited for an event recorded on the compute stream at that point, i.e. the start of
+layer L's MoE, although its buffer was free since layer L-1's MoE finished reading it.  The ~7.8 ms copy
+then had ~6 ms before layer L+1's MoE needed it: ~2 ms stalls before ~85 % of MoE layers (0.57 s per GPU
+in a 26K prefill).  Each reader of the staging now records an event right after itself (the whole-table
+fill kernel inside moe_cache_prefill_resolve, and the in-place routed MMQ through the new
+moe_cache_prefill_consumed()), and a fill waits for the latest one, so it can start a layer earlier.
+Scheduling only: output is bit-identical.
+
+Pre-MoE stalls 570 -> 83 ms per GPU; prefill 8K +2.4 %, 34K +1.3 %, the first cold request +20 %.  Part
+of the gain is lost to PCIe contention: a peer all-reduce copy that overlaps an expert copy into the same
+GPU takes 600-670 us instead of 382.  GGML_MOE_PF_EARLY=0 restores the old wait.
+
+* sched: keep one layer's routed host-expert tables in one split at prefill widths (GGML_SCHED_MOE_LAYER_SPLIT_PF)
+
+At decode widths the split pass already keeps a layer's routed gate / up / down together (`cache_op`); at prefill
+widths every host expert table started a split of its own (~3 per MoE layer), which costs a graph dispatch per
+table and keeps the gate and up in different graph_computes, so the MMQ gate/up pair fusion could never fire in
+prefill.  With the prefill prefetch on (GGML_MOE_PF_PREFETCH) and a routed op of GGML_MOE_PF_MIN_TOK tokens or
+more (default 512, the same env and default the backend's prefetch take uses), the layer's tables now share one
+split.  The decision uses only the env and the op's width, so a reserve graph and a compute graph of the same
+width split alike.
+
+A split that absorbs a second table this way is flagged `moe_pf_merged` and is never staged: the pipeline and the
+Meta staged transport take one host table per split (the Meta ring would hand a pending slot to the third table
+at depth < 3).  Its tables go to the prefetch remap, the in-place take-over or the per-table device gather.
+
+Prod config (Flash-Next UD-IQ4_XS, 2x R9700, -sm tensor, ncmoe 48 mmap, -ub 4096): prefill graph 147 -> 51
+splits; greedy, prompt-set and midpf text unchanged; prefill 8K / 32K +1.3-4.5 %, 128K flat; compute buffer never
+changes size (8K-259.6K, needle correct).  IQ3_S, off vs on, same text on 1 GPU (101K prefill +9.5 %),
+-sm layer (+3 %) and pipelined -sm layer (+2 %).  GGML_SCHED_MOE_LAYER_SPLIT_PF=0 restores one split per table.
+
+* moe cache: in-place prefill copies only the MMQ tail pad of an unused staged successor (GGML_MOE_PF_TRIM_SUCC)
+
+The in-place prefill stages every used expert that is not read from the arena plus its successor, whole, so an MMQ
+tile load past the expert reads real data.  A tile load reads at most MATRIX_ROW_PADDING (512) bytes past an expert,
+which is all the scheduler host copy carries too, so a successor that no token routes to now gets only that head
+when the consumer reads in place.  A consumer that reads the whole table still gets every staged expert whole.
+smallpf (8 x ~386-token prompts, prod config) +5.0 %; greedy, pdecs and midpf hashes unchanged.
+GGML_MOE_PF_TRIM_SUCC=0 restores the whole copy.
+---
+ ggml/src/ggml-backend.cpp                    |  52 ++++++++-
+ ggml/src/ggml-cuda/mmq.cuh                   |   3 +
+ ggml/src/ggml-cuda/moe-expert-cache.h        |   3 +
+ ggml/src/ggml-cuda/moe-expert-tier-state.inc |   3 +
+ ggml/src/ggml-cuda/moe-expert-tier.inc       | 107 ++++++++++++++++++-
+ 5 files changed, 162 insertions(+), 6 deletions(-)
+
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 1d67a8e505..0b393c59d6 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -1558,6 +1558,11 @@ struct ggml_backend_sched_split {
+     // Meta backend under `-sm tensor`, which has `stage_input` and no backend slots) this is the ONLY way its
+     // staged path is reached; the pipeline does not run there.
+     bool stage_ok;
++    // GGML_SCHED_MOE_LAYER_SPLIT_PF: this split holds more than one routed host-expert table of one layer at a
++    // prefill width (see the split pass).  Such a split is never staged by the pipeline / the Meta staged
++    // transport, whose ring assumes one host table per split; its tables go to the prefetch remap, the in-place
++    // take-over or the per-table device gather.
++    bool moe_pf_merged;
+ };
+ 
+ // The staging transport's buffer count is at most GGML_SCHED_PIPE_MAX_BUFS (the scheduler's per-buffer arrays are
+@@ -2041,6 +2046,29 @@ static bool sched_pf_prefetch_on() {
+     return on;
+ }
+ 
++// Prefill-width routed ops served by the prefill prefetch (GGML_MOE_PF_PREFETCH) keep one layer's gate / up / down
++// in one split, as the decode band does: ~3 splits per MoE layer become 1 and the gate/up pair fusion can fire.
++// GGML_SCHED_MOE_LAYER_SPLIT_PF=0: off (one split per host expert table, as before).
++static bool sched_moe_layer_split_pf(void) {
++    static const bool on = [] {
++        const char * e = GGML_ENV_STR("GGML_SCHED_MOE_LAYER_SPLIT_PF");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    return on;
++}
++
++// The prefill prefetch serves a routed op only at GGML_MOE_PF_MIN_TOK tokens or more (default 512, the same
++// env and default as the backend's `tier_pf_take`).  The merge is decided from the env and the op's width only,
++// never from runtime cache state, so a reserve graph and a compute graph of one width always split alike.
++static bool sched_moe_pf_merge_width(const struct ggml_tensor * node) {
++    static const int64_t pf_min_tok = [] {
++        const char * e = GGML_ENV_STR("GGML_MOE_PF_MIN_TOK");
++        return e != nullptr ? (int64_t) atoll(e) : (int64_t) 512;
++    }();
++    return sched_moe_layer_split_pf() && sched_pf_prefetch_on() && node->op == GGML_OP_MUL_MAT_ID &&
++           node->src[2] != nullptr && node->src[2]->ne[1] >= pf_min_tok;
++}
++
+ static int64_t sched_moe_cache_band(ggml_backend_t backend) {
+     return backend->iface.moe_cache_band != NULL ? backend->iface.moe_cache_band(backend) : 8;
+ }
+@@ -2410,6 +2438,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+         }
+         split->i_start = 0;
+         split->n_inputs = 0;
++        split->moe_pf_merged = false;
+         int cur_backend_id = split->backend_id;
+         // wip/moe-expert-cache: the layer of the routed expert weights the current split already owns.
+         // Used to keep the gate/up/down (and the GLU between them) of ONE layer in one split - see the
+@@ -2436,6 +2465,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+             // `MOE_EXPERT_CACHE_MIB=0` (streamed) arm of 35B-A3B Q8_0 reads different text from the
+             // arena arm, while r327 -- which has this condition -- reads one text on both.
+             int  next_moe_layer = -1;
++            bool pf_joins       = false;   // a second table of this layer would join at a prefill width
+             if (node_backend_id == cur_backend_id && split->n_inputs > 0) {
+                 for (int j = 0; j < GGML_MAX_SRC; j++) {
+                     struct ggml_tensor * src = node->src[j];
+@@ -2457,7 +2487,13 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+                             // layer change still lets the input copies be reused across layers).
+                             // `ggml_backend_offload_op` is true for a decode `MUL_MAT_ID` exactly when the
+                             // cache is enabled (the CUDA offload relaxation), so it is the cache-active test.
+-                            const bool cache_op = node->op == GGML_OP_MUL_MAT_ID && node->ne[2] <= sched_moe_cache_band(sched->backends[cur_backend_id]) &&
++                            // GGML_SCHED_MOE_LAYER_SPLIT_PF: the same per-layer grouping at prefill widths the
++                            // prefetch serves (`sched_moe_pf_merge_width`).
++                            const bool pf_merge = node->op == GGML_OP_MUL_MAT_ID &&
++                                node->ne[2] > sched_moe_cache_band(sched->backends[cur_backend_id]) &&
++                                sched_moe_pf_merge_width(node);
++                            const bool cache_op = node->op == GGML_OP_MUL_MAT_ID &&
++                                (node->ne[2] <= sched_moe_cache_band(sched->backends[cur_backend_id]) || pf_merge) &&
+                                 ggml_backend_offload_op(sched->backends[cur_backend_id], node);
+                             if (cache_op) {
+                                 const int L = moe_name_layer(src);
+@@ -2483,6 +2519,8 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+                                 if (!(cur_moe_layer >= 0 && L == cur_moe_layer) || staged_here) {
+                                     need_new_split  = true;   // first routed op of a new layer, or a re-stage
+                                     next_moe_layer  = L;
++                                } else if (pf_merge) {
++                                    pf_joins = true;   // flagged below once no rule starts a split here
+                                 }
+                             } else {
+                                 need_new_split = true;
+@@ -2521,6 +2559,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+                 }
+             }
+ 
++            if (pf_joins && !need_new_split && node_backend_id == cur_backend_id) {
++                split->moe_pf_merged = true;
++            }
++
+             if (node_backend_id != cur_backend_id || need_new_split) {
+                 split->i_end = i;
+                 i_split++;
+@@ -2538,6 +2580,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+                 split->backend_id = node_backend_id;
+                 split->i_start = i;
+                 split->n_inputs = 0;
++                split->moe_pf_merged = false;
+                 cur_backend_id = node_backend_id;
+                 cur_moe_layer = next_moe_layer;   // -1 unless this split starts at a routed op
+             }
+@@ -3103,6 +3146,11 @@ static int sched_pipe_choose_bufs(ggml_backend_sched_t sched, const char ** sour
+ // Does this split carry a host-resident weight that would be STAGED (a gatherable input is left to the gather)?
+ static int sched_pipe_split_set(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split,
+                               size_t * bytes) {
++    if (split->moe_pf_merged) {
++        // several host tables in one split: the staged transports take one table per split (see the flag)
++        if (bytes != NULL) { *bytes = 0; }
++        return 0;
++    }
+     int n = 0;
+     size_t total = 0;
+     ggml_backend_t split_backend = sched->backends[split->backend_id];
+@@ -3867,7 +3915,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+         // wip/flash-next-prefill: in PIPELINE mode the split input IS an offset inside the current buffer -- wait
+         // for that buffer's fill, point the input at it, and consume it in place.  No lookup, no drain, and the
+         // capture-safety width check below.
+-        if (sched->pipe_on) {
++        if (sched->pipe_on && !split->moe_pf_merged) {   // a merged prefill split is never piped (sched_pipe_split_set)
+             const size_t pipe_off = sched_pipe_entry_off(sched, input_cpy);
+             if (pipe_off != (size_t) -1 && sched_stage_batch_tokens(split) > SCHED_STAGE_CAPTURE_SAFE_TOKENS) {
+                 const int b = sched->pipe_cur;
+diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
+index e885d4f7be..a25292a3b4 100644
+--- a/ggml/src/ggml-cuda/mmq.cuh
++++ b/ggml/src/ggml-cuda/mmq.cuh
+@@ -1943,6 +1943,9 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
+             (args.x, args.y, args.ids_dst, args.expert_bounds, descriptors.get(), max_descriptors, args.dst, args.y_scale,
+              blocks_per_ne00_fd, args.nrows_x, args.stride_row_x, args.ncols_y, args.nrows_dst,
+              channel_ratio_fd, args.stride_channel_x, sample_ratio_fd, args.stride_sample_x, routed_src);
++        if (routed_src.stage != nullptr) {
++            moe_cache_prefill_consumed(ctx.device, stream);   // the staging's reader is behind this point
++        }
+         return;
+     }
+ 
+diff --git a/ggml/src/ggml-cuda/moe-expert-cache.h b/ggml/src/ggml-cuda/moe-expert-cache.h
+index 566e3da431..6ac21e6e80 100644
+--- a/ggml/src/ggml-cuda/moe-expert-cache.h
++++ b/ggml/src/ggml-cuda/moe-expert-cache.h
+@@ -422,6 +422,9 @@ bool moe_cache_remap_dev(const struct ggml_tensor * weight, const struct ggml_te
+ bool moe_cache_prefill_resolve(const struct ggml_tensor * weight_cpy, int device, void * stream, bool inplace,
+                                const char ** arena, const int32_t ** map, int64_t * arena_bytes, int * slots,
+                                const char ** stage = nullptr);   // prefetched: in-place map >= slots reads stage
++// The in-place MMQ launched after a resolve that returned a prefetched stage: record the end of that read so the
++// staging buffer's next fill can start right after it (GGML_MOE_PF_EARLY).  No-op when nothing is pending.
++void moe_cache_prefill_consumed(int device, void * stream);
+ 
+ // Kernel consumer seam.  Given the op (`op`) and the (redirected) expert table the op will read
+ // (`weight_cpy`) plus the CUDA ordinal running it, return the compact arena the op must read instead:
+diff --git a/ggml/src/ggml-cuda/moe-expert-tier-state.inc b/ggml/src/ggml-cuda/moe-expert-tier-state.inc
+index c4789a047a..0474d0d179 100644
+--- a/ggml/src/ggml-cuda/moe-expert-tier-state.inc
++++ b/ggml/src/ggml-cuda/moe-expert-tier-state.inc
+@@ -15,6 +15,8 @@ struct moe_tier_fields {
+     void *      pf_dst      = nullptr;
+     int         pf_k_stage  = 0;
+     int         pf_k_in     = 0;
++    int         pf_k_trim   = 0;   // the last pf_k_trim staged entries: unused successors, in place only their head
++    int64_t     pf_head     = 0;
+     int         pf_k_pad    = 0;   // tail-pad neighbours of in-place experts, copied only for a full-table read
+     int64_t     pf_rows     = 0;
+     bool        pf_do2d     = false;
+@@ -67,6 +69,7 @@ struct moe_tier_fields {
+     bool        pf_pref     = false;    // the pending prefill fill is a prefetched one
+     bool        pf_scratch  = false;    // the map sends an expert to the scratch slot's copy (copied at the op)
+     const char * pf_stage   = nullptr;  // this table's staging region for the pending fill
++    int         pf_buf      = -1;       // which staging buffer pf_stage is in (GGML_MOE_PF_EARLY: its reader event)
+     uint32_t    remap_round = 0;    // scheduler round the remap was published in (remap_round_locked)
+     int32_t *   dr_map_hdev = nullptr;  // device alias of dr_map_host: the copy kernel reads the staging through it
+ };
+diff --git a/ggml/src/ggml-cuda/moe-expert-tier.inc b/ggml/src/ggml-cuda/moe-expert-tier.inc
+index e1c87bb02c..ce776ef592 100644
+--- a/ggml/src/ggml-cuda/moe-expert-tier.inc
++++ b/ggml/src/ggml-cuda/moe-expert-tier.inc
+@@ -2356,6 +2356,20 @@ static __global__ void moe_cache_route_kernel(char * __restrict__ dst, const cha
+     const char * s = srcs[j];
+     moe_cache_expert_copy(d, s, expert_bytes, rows, row_bytes, host_pitch, cold[j] && do2d);
+ }
++// The leading `head` bytes of entry `blockIdx.x`'s expert to its original offset: an unused successor that only an MMQ
++// tile load reaches (MATRIX_ROW_PADDING, the scheduler's host copy carries the same bytes).  The head lies in the
++// expert's first row, contiguous in every source.
++static __global__ void moe_cache_route_head_kernel(char * __restrict__ dst, const char * const * __restrict__ srcs,
++                                                   const int32_t * __restrict__ eids, int64_t expert_bytes, int64_t head) {
++    const int j = blockIdx.x;
++    moe_cache_policy_copy(dst + (size_t) eids[j] * (size_t) expert_bytes, srcs[j], (size_t) head, threadIdx.x, blockDim.x);
++}
++// GGML_MOE_PF_TRIM_SUCC (default on, =0 off): in-place prefill copies only the MMQ tail pad of a staged successor that
++// no token routes to, not the whole expert.
++static bool pf_trim_succ_on() {
++    static const bool v = getenv("GGML_MOE_PF_TRIM_SUCC") == nullptr || atoi(getenv("GGML_MOE_PF_TRIM_SUCC")) > 0;
++    return v;
++}
+ // Where a device-side copy reads expert `e`: its arena slot, its RAM-tier slot (both contiguous, cold 0), or the
+ // registered alias of the sparse master with the host geometry (cold 1, registered here).  False: a RAM-tier table
+ // without a slot for `e`, or an alias that cannot be registered.
+@@ -2808,8 +2822,17 @@ static bool prefill_inplace_prepare_locked(table_t & t, const ggml_tensor * weig
+         eids[k++] = e;
+         return true;
+     };
++    // an unused staged successor goes last in the staged group: the in-place resolve copies only its head
++    const int64_t head = std::min<int64_t>((int64_t) t.expert_bytes, MATRIX_ROW_PADDING);
++    const bool    trim = pf_trim_succ_on() && (!do2d || (int64_t) (t.expert_bytes / (size_t) rows) >= head);
+     for (int32_t e = 0; e < t.n_experts; e++) {
+-        if (stage[(size_t) e] && !add(e)) {
++        if (stage[(size_t) e] && (used[(size_t) e] || !trim) && !add(e)) {
++            return false;
++        }
++    }
++    const int k_full = k;
++    for (int32_t e = 0; e < t.n_experts; e++) {
++        if (stage[(size_t) e] && !used[(size_t) e] && trim && !add(e)) {
+             return false;
+         }
+     }
+@@ -2854,6 +2877,8 @@ static bool prefill_inplace_prepare_locked(table_t & t, const ggml_tensor * weig
+     t.pf_k_stage = k_stage;
+     t.pf_k_in    = k_in;
+     t.pf_k_pad   = k_pad;
++    t.pf_k_trim  = k_stage - k_full;
++    t.pf_head    = head;
+     t.pf_rows    = rows;
+     t.pf_do2d    = do2d;
+     g_alias_to_id[weight_cpy] = (int) (&t - g_tables.data());
+@@ -2891,6 +2916,9 @@ struct pf_dev_t {
+     char *       buf[2]      = { nullptr, nullptr };
+     size_t       buf_bytes   = 0;
+     cudaEvent_t  ev_free[2]  = { nullptr, nullptr };   // compute stream: the buffer's earlier readers are behind this
++    cudaEvent_t  ev_used[2]  = { nullptr, nullptr };   // GGML_MOE_PF_EARLY: recorded right after each reader of the buffer
++    bool         used_rec[2] = { false, false };       // ev_used[b] has been recorded since the buffer was last filled
++    bool         used_bad[2] = { false, false };       // a reader since the last fill is not covered by ev_used[b]
+     cudaEvent_t  ev_ready[2] = { nullptr, nullptr };   // copy stream: the buffer is filled
+     std::map<int, std::vector<int>> layer_tables;      // layer -> table ids laid out in the staging
+     int          cur_layer   = -1;
+@@ -3043,6 +3071,7 @@ static bool pf_init_locked(pf_dev_t & P, int device) {
+     for (int b = 0; b < 2; b++) {
+         if (cudaMalloc((void **) &P.buf[b], maxb) != cudaSuccess ||
+             cudaEventCreateWithFlags(&P.ev_free[b], cudaEventDisableTiming) != cudaSuccess ||
++            cudaEventCreateWithFlags(&P.ev_used[b], cudaEventDisableTiming) != cudaSuccess ||
+             cudaEventCreateWithFlags(&P.ev_ready[b], cudaEventDisableTiming) != cudaSuccess) {
+             (void) cudaGetLastError();
+             GGML_LOG_WARN("%s: device %d: 2 x %.1f MiB staging allocation failed; prefill prefetch off\n", __func__,
+@@ -3081,9 +3110,23 @@ static bool pf_build_map_locked(const table_t & t, std::vector<int32_t> & m) {
+     return true;
+ }
+ // Fill staging buffer b with layer L's tables on the copy stream, after everything enqueued on `s` so far.
++static bool pf_early_on() {
++    // GGML_MOE_PF_EARLY=0: a fill waits for the compute stream's position at the take (the start of the MoE that
++    // asks for the next layer) instead of for the end of the buffer's last reader
++    static const bool v = getenv("GGML_MOE_PF_EARLY") == nullptr || atoi(getenv("GGML_MOE_PF_EARLY")) != 0;
++    return v;
++}
+ static void pf_issue_locked(pf_dev_t & P, int L, int b, cudaStream_t s) {
+-    (void) cudaEventRecord(P.ev_free[b], s);
+-    (void) cudaStreamWaitEvent(P.cs, P.ev_free[b], 0);
++    if (pf_early_on() && P.used_rec[b] && !P.used_bad[b]) {
++        // every reader of buffer b was enqueued on s before this point and recorded ev_used[b] after itself; the
++        // latest record is behind all of them, so the copy may start as soon as the last one has finished
++        (void) cudaStreamWaitEvent(P.cs, P.ev_used[b], 0);
++    } else {
++        (void) cudaEventRecord(P.ev_free[b], s);
++        (void) cudaStreamWaitEvent(P.cs, P.ev_free[b], 0);
++    }
++    P.used_rec[b] = false;
++    P.used_bad[b] = false;
+     for (int id : P.layer_tables[L]) {
+         table_t & t   = g_tables[id];
+         char *    dst = P.buf[b] + t.pf_off;
+@@ -3152,6 +3195,10 @@ static bool moe_cache_pf_take(const ggml_tensor * weight, const ggml_tensor * we
+             P.n_hit++;
+         } else {
+             b = P.cur_buf < 0 ? 0 : (P.cur_buf ^ 1);
++            // GGML_MOE_PF_EARLY: a miss starts a pass; the reader events of the last pass are not behind the device-side
++            // RAM-tier writes (victim saves) queued since, which the fill copies from, so this take's two fills use the
++            // full wait at the take (from the next layer on, the readers' events are behind those writes again)
++            P.used_rec[0] = P.used_rec[1] = false;
+             pf_issue_locked(P, L, b, s);
+             P.n_miss++;
+         }
+@@ -3190,12 +3237,50 @@ static bool moe_cache_pf_take(const ggml_tensor * weight, const ggml_tensor * we
+         }
+     }
+     t.pf_stage   = P.buf[P.cur_buf] + t.pf_off;
++    t.pf_buf     = P.cur_buf;
+     t.pf_dst     = weight_cpy->data;
+     t.taken_cpy  = nullptr;   // our prefetch fills this copy; no older take-over promise may stand for it
+     g_alias_to_id[weight_cpy] = id;
+     return true;
+ }
+ } // namespace
++namespace {
++int g_pf_inplace_buf[16] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++void pf_used_locked(const table_t & t, cudaStream_t s) {
++    if (t.pf_buf < 0 || t.device < 0 || t.device >= 16) {
++        return;
++    }
++    pf_dev_t & P = g_pf[t.device];
++    if (s != P.last_s || cudaEventRecord(P.ev_used[t.pf_buf], s) != cudaSuccess) {
++        (void) cudaGetLastError();
++        P.used_bad[t.pf_buf] = true;   // a reader not covered by ev_used: the next fill of this buffer waits in full
++        return;
++    }
++    P.used_rec[t.pf_buf] = true;
++}
++} // namespace
++void moe_cache_prefill_consumed(int device, void * stream) {
++    if (device < 0 || device >= 16) {
++        return;
++    }
++    std::lock_guard<std::mutex> lock(g_mutex);
++    const int b = g_pf_inplace_buf[device];
++    g_pf_inplace_buf[device] = -1;
++    if (b < 0 || !g_pf[device].ok) {
++        return;
++    }
++    pf_dev_t & P = g_pf[device];
++    if ((cudaStream_t) stream != P.last_s) {
++        P.used_bad[b] = true;   // not cleared: a pending launch error of the MMQ just before stays visible
++        return;
++    }
++    if (cudaEventRecord(P.ev_used[b], (cudaStream_t) stream) != cudaSuccess) {
++        (void) cudaGetLastError();
++        P.used_bad[b] = true;
++        return;
++    }
++    P.used_rec[b] = true;
++}
+ bool moe_cache_prefill_resolve(const ggml_tensor * weight_cpy, int device, void * stream, bool inplace,
+                                const char ** arena, const int32_t ** map, int64_t * arena_bytes, int * slots,
+                                const char ** stage) {
+@@ -3239,8 +3324,10 @@ bool moe_cache_prefill_resolve(const ggml_tensor * weight_cpy, int device, void
+                 GGML_ABORT("%s: layer=%d role=%s: prefetched fill launch failed: %s", __func__, t.layer, t.role.c_str(),
+                            cudaGetErrorString(err));
+             }
++            pf_used_locked(t, (cudaStream_t) stream);   // the fill kernel was this table's only reader of the staging
+             return false;
+         }
++        g_pf_inplace_buf[device] = t.pf_buf;   // the in-place MMQ reads the staging: moe_cache_prefill_consumed()
+         if (arena)       *arena       = (const char *) t.arena;
+         if (map)         *map         = t.pf_map_dev;
+         if (arena_bytes) *arena_bytes = (int64_t) t.expert_bytes;
+@@ -3248,7 +3335,19 @@ bool moe_cache_prefill_resolve(const ggml_tensor * weight_cpy, int device, void
+         *stage = t.pf_stage;
+         return true;
+     }
+-    const int k = inplace ? t.pf_k_stage : t.pf_k_stage + t.pf_k_in + t.pf_k_pad;
++    const int k = inplace ? t.pf_k_stage - t.pf_k_trim : t.pf_k_stage + t.pf_k_in + t.pf_k_pad;
++    if (inplace && t.pf_k_trim > 0) {
++        const size_t n  = (size_t) t.n_experts;
++        const char * rd = (const char *) t.route_dev;
++        moe_cache_route_head_kernel<<<(unsigned) t.pf_k_trim, 64, 0, (cudaStream_t) stream>>>(
++            (char *) t.pf_dst, (const char * const *) rd + k, (const int32_t *) (rd + n * sizeof(void *)) + k,
++            (int64_t) t.expert_bytes, t.pf_head);
++        const cudaError_t err = cudaGetLastError();
++        if (err != cudaSuccess) {
++            GGML_ABORT("%s: layer=%d role=%s: prefill head fill launch failed: %s", __func__, t.layer, t.role.c_str(),
++                       cudaGetErrorString(err));
++        }
++    }
+     if (k > 0) {
+         const size_t n  = (size_t) t.n_experts;
+         const char * rd = (const char *) t.route_dev;
+-- 
+2.53.0
+

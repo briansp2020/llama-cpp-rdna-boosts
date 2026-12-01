@@ -1,0 +1,391 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Mon, 30 Nov 2026 17:40:21 +0000
+Subject: [PATCH 43/45] ggml-cuda: RDNA4 Q8_0 MMQ: next K step loaded into
+ registers during the WMMA work, half-K x tile, dense J tiles
+
+RDNA4 Q8_0 MMQ runs a software-pipelined K loop: the raw x words of the next K iteration (8 blocks per row, as
+dword-loaded block pairs when the table is aligned) and the next y half are held in registers across a vec_dot and
+written to LDS after the barrier that ends it (has_gate: the up pass, then the gate pass, each with its own
+accumulators).  The J=64 fallback and the J=112 tiles keep one K half of the x tile in LDS (6 / 3 blocks per WGP).
+Dense Q8_0 picks J=64 when the rows need the fallback (320 rows: 5 full row tiles instead of 3 of which one is half
+dead) and J=112 otherwise; the routed dead-K skip and the 128-bit write-back of the down types extend to Q8_0.  The
+LDS words, the vec_dot calls and their K order are those of the generic loop: bit-identical.
+
+Found with AMD Hyperloom KernelForge (bit-exact campaign on the Flash-Next per-GPU Q8_0 prefill shapes, 1.23x there),
+reviewed by hand; the alignment check is per weight table and the J=128 MoE tile is unchanged.
+---
+ ggml/src/ggml-cuda/mmq-config-rdna4.cuh |   4 +-
+ ggml/src/ggml-cuda/mmq-vec-dot.cuh      |   2 +-
+ ggml/src/ggml-cuda/mmq.cu               |  12 ++
+ ggml/src/ggml-cuda/mmq.cuh              | 251 +++++++++++++++++++++++-
+ 4 files changed, 262 insertions(+), 7 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/mmq-config-rdna4.cuh b/ggml/src/ggml-cuda/mmq-config-rdna4.cuh
+index 405be89edc..be5ea4fbc0 100644
+--- a/ggml/src/ggml-cuda/mmq-config-rdna4.cuh
++++ b/ggml/src/ggml-cuda/mmq-config-rdna4.cuh
+@@ -78,7 +78,7 @@ static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_conf
+ 
+     CASE(GGML_TYPE_Q8_0, 128, 2,  64,  16, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+     CASE(GGML_TYPE_Q8_0, 128, 2,  64,  32, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+-    CASE(GGML_TYPE_Q8_0, 128, 2,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
++    CASE(GGML_TYPE_Q8_0, 128, 2,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0_HALF, MMQ_ITER_K, false, true); // x tile one K half at a time: 6 blocks/WGP
+     CASE(GGML_TYPE_Q8_0, 256, 2, 128, 128, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+     CASE(GGML_TYPE_Q8_0, 128, 2,  64,  16, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+     CASE(GGML_TYPE_Q8_0, 128, 2,  64,  32, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+@@ -86,7 +86,7 @@ static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_conf
+     CASE(GGML_TYPE_Q8_0, 128, 2,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+     CASE(GGML_TYPE_Q8_0, 256, 2, 128,  80, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+     CASE(GGML_TYPE_Q8_0, 256, 2, 128,  96, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+-    CASE(GGML_TYPE_Q8_0, 256, 2, 128, 112, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
++    CASE(GGML_TYPE_Q8_0, 256, 6, 128, 112, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0_HALF, MMQ_ITER_K, false, false); // x tile one K half at a time: 3 blocks/WGP
+     CASE(GGML_TYPE_Q8_0, 256, 2, 128, 128, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+ 
+ // ---------------------------------------------------------------------------------------------
+diff --git a/ggml/src/ggml-cuda/mmq-vec-dot.cuh b/ggml/src/ggml-cuda/mmq-vec-dot.cuh
+index 46bce71553..3040af1752 100644
+--- a/ggml/src/ggml-cuda/mmq-vec-dot.cuh
++++ b/ggml/src/ggml-cuda/mmq-vec-dot.cuh
+@@ -190,7 +190,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_q8_0_q8_1_mma_loop(
+ #if defined(RDNA4)
+     // RDNA4 down types: K steps past k_lim (block-uniform, the routed dead-skip's live K) only add
+     // (+0)*dA*dB (zero-padded activations), which leaves every sum unchanged: skip them.
+-    constexpr bool k_trim = type == GGML_TYPE_Q5_0 || type == GGML_TYPE_IQ4_NL;
++    constexpr bool k_trim = type == GGML_TYPE_Q5_0 || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_Q8_0;
+ #else
+     constexpr bool k_trim = false;
+ #endif // defined(RDNA4)
+diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
+index 4443c4d6e0..1b339910e4 100644
+--- a/ggml/src/ggml-cuda/mmq.cu
++++ b/ggml/src/ggml-cuda/mmq.cu
+@@ -257,6 +257,18 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
+             (ncols_dst + nchannels_y - 1) / nchannels_y <= 96) {
+         J_cap = 64;
+     }
++    // RDNA4 dense Q8_0 with nrows_x % 128 != 0 (fallback; e.g. 320 rows x K = 10240): the J=64 tile (I=64, 128
++    // threads, half-K x tile: 6 blocks/WGP) fills the GPU (5 row tiles, no dead rows) where J=128 (I=128) runs 3 row
++    // tiles of which one is half dead.  Bit-identical: the J width does not change any output's reduction order.
++    if (!has_gate && !has_ids && fallback && GGML_CUDA_CC_IS_RDNA4(cc) && type == GGML_TYPE_Q8_0) {
++        J_cap = 64;
++    }
++    // RDNA4 dense Q8_0 without row fallback: the J=112 tile (I=128, 256 threads, half-K x tile: 3 blocks/WGP) beats
++    // J=128 (I=64 split_j) on the pipelined K loop for both the K=320 and the long-K shapes (measured on gfx1201:
++    // K=3072 x 4096 tokens 506 vs 611 us, K=320 130 vs 163 us).  Bit-identical as above.
++    if (!has_gate && !has_ids && !fallback && GGML_CUDA_CC_IS_RDNA4(cc) && type == GGML_TYPE_Q8_0) {
++        J_cap = 112;
++    }
+     if (mmq_j_max >= 8) {
+         J_cap = std::min(J_cap, mmq_j_max);
+     }
+diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
+index 90ea1ee323..e2ae30520b 100644
+--- a/ggml/src/ggml-cuda/mmq.cuh
++++ b/ggml/src/ggml-cuda/mmq.cuh
+@@ -609,7 +609,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
+     // RDNA4 down types (Q5_0 / IQ4_NL, no fusion, no row fallback): each lane holds 8 consecutive rows i of one
+     // column j (tile_C J_MAJOR: get_i(l) = 8*(lane/16) + l, get_j = lane%16), so write them as 2x 128-bit stores.
+     // Same values to the same addresses; needs 16-byte aligned dst rows (checked, block-uniform).
+-    constexpr bool vec_wb_dn = !has_fusion && !fallback && (type == GGML_TYPE_Q5_0 || type == GGML_TYPE_IQ4_NL);
++    constexpr bool vec_wb_dn = !has_fusion && !fallback && (type == GGML_TYPE_Q5_0 || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_Q8_0);
+     if constexpr (vec_wb_dn) {
+         static_assert(tile_C::ne == 8, "RDNA4 16x16 C tile");
+         if ((stride & 3) == 0 && (reinterpret_cast<uintptr_t>(dst) & 15) == 0) {
+@@ -1325,6 +1325,94 @@ static __device__ __forceinline__ void mmq_down_load_main(
+             __half2float(__ushort_as_half((unsigned short) da)), __half2float(__ushort_as_half((unsigned short) db)));
+     }
+ }
++
++// RDNA4 Q8_0: register-staged raw words of one K iteration of the x tile (8 blocks per row), one (row, block pair) per
++// thread and pass: a pair is 68 B = 17 dwords (d_a, qs_a[32], d_b, qs_b[32]).  Kept per K half h (pairs 2h, 2h + 1 of a
++// row), so a half's registers can be refilled as soon as that half is in LDS.  store() writes the LDS words that
++// ggml_cuda_mmq_load_tiles_q8_0 writes (GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0: quants as is, d converted to float), or, for
++// GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0_HALF, the same values of one K half (rows of 36 ints, then the scales transposed).
++// Pairs past ne00 are loaded too (the bytes load_tiles_q8_0 reads) and never read by vec_dot.
++template <ggml_type type, int J, bool fallback>
++struct mmq_q8_0_x_prefetch {
++    static constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
++    static constexpr int nthreads    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8);
++    static constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
++    static constexpr bool x_half     = ggml_cuda_mmq_get_sram_layout(type, J, fallback, GGML_PREC_Q8) == GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0_HALF;
++    static constexpr int sram_stride = x_half ? ggml_cuda_mmq_x_half_stride() : ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
++    static constexpr int pph         = MMQ_TILE_NE_K / (2*QI8_0);  // block pairs per row and K half: 2
++    static constexpr int NP          = (I*pph + nthreads - 1) / nthreads;
++    static constexpr int NW          = 2*sizeof(block_q8_0)/4;   // 17
++    static constexpr int NH          = x_half ? 1 : 2;           // x_half: one K half in registers at a time
++    static_assert((2*sizeof(block_q8_0)) % 4 == 0, "block pair must be whole dwords");
++    static_assert(sram_stride % 4 == 0, "x rows must be 16-byte aligned in LDS");
++    int w[NH][NP][NW];
++
++    __device__ __forceinline__ void fetch(const int h, const char * __restrict__ x, const int kbx0, const int i_max,
++                                          const int stride, const bool al) {
++        const int tid = threadIdx.y*warp_size + threadIdx.x;
++#pragma unroll
++        for (int p = 0; p < NP; ++p) {
++            const int pp = p*nthreads + tid;
++            if ((I*pph) % nthreads != 0 && pp >= I*pph) {
++                break;
++            }
++            int i = pp / pph;
++            const int q = h*pph + pp % pph;
++            if (fallback) {
++                i = min(i, i_max);
++            }
++            const block_q8_0 * b = (const block_q8_0 *) x + kbx0 + i*stride + 2*q;
++            if (al) {
++                const int * src = (const int *) b;
++#pragma unroll
++                for (int k = 0; k < NW; ++k) {
++                    w[x_half ? 0 : h][p][k] = src[k];
++                }
++            } else {
++                const uint16_t * src = (const uint16_t *) b;
++#pragma unroll
++                for (int k = 0; k < NW; ++k) {
++                    w[x_half ? 0 : h][p][k] = int(uint32_t(src[2*k]) | (uint32_t(src[2*k + 1]) << 16));
++                }
++            }
++        }
++    }
++
++    __device__ __forceinline__ void store(const int h, int * __restrict__ x_tile) const {
++        int   * x_qs = (int   *)  x_tile;
++        float * x_df = (float *) (x_qs + (x_half ? I*sram_stride : MMQ_TILE_NE_K*2));
++        const int tid = threadIdx.y*warp_size + threadIdx.x;
++#pragma unroll
++        for (int p = 0; p < NP; ++p) {
++            const int pp = p*nthreads + tid;
++            if ((I*pph) % nthreads != 0 && pp >= I*pph) {
++                break;
++            }
++            const int i  = pp / pph;
++            const int qq = pp % pph;                    // pair within the K half
++            const int q  = x_half ? qq : h*pph + qq;    // pair within the LDS row
++            // block a: bytes 0..33 (d 0-1, qs 2-33); block b: bytes 34..67 (d 34-35, qs 36-67)
++            int qa[8];
++#pragma unroll
++            for (int k = 0; k < 8; ++k) {
++                qa[k] = __builtin_amdgcn_alignbyte(w[x_half ? 0 : h][p][k + 1], w[x_half ? 0 : h][p][k], 2);
++            }
++            const float da = __half2float(__ushort_as_half((unsigned short) (uint32_t(w[x_half ? 0 : h][p][0]) & 0xFFFF)));
++            const float db = __half2float(__ushort_as_half((unsigned short) (uint32_t(w[x_half ? 0 : h][p][8]) >> 16)));
++            int4 * dq = (int4 *) (x_qs + i*sram_stride + (2*q)*QI8_0);
++            dq[0] = make_int4(qa[0], qa[1], qa[2], qa[3]);
++            dq[1] = make_int4(qa[4], qa[5], qa[6], qa[7]);
++            dq[2] = make_int4(w[x_half ? 0 : h][p][ 9], w[x_half ? 0 : h][p][10], w[x_half ? 0 : h][p][11], w[x_half ? 0 : h][p][12]);
++            dq[3] = make_int4(w[x_half ? 0 : h][p][13], w[x_half ? 0 : h][p][14], w[x_half ? 0 : h][p][15], w[x_half ? 0 : h][p][16]);
++            if constexpr (x_half) {
++                x_df[(2*q + 0)*I + i] = da;
++                x_df[(2*q + 1)*I + i] = db;
++            } else {
++                *(float2 *) (x_df + i*sram_stride + 2*q) = make_float2(da, db);
++            }
++        }
++    }
++};
+ #endif // defined(RDNA4)
+ 
+ // has_fusion: x and x_gate are the up and gate weights (upstream #29948: one interleaved pass, MMA layouts).
+@@ -1495,7 +1583,21 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+ #else
+     constexpr bool pipe_y = false;
+ #endif // defined(RDNA4)
+-    static_assert(pipe_y || ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1) != GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0_HALF,
++#if defined(RDNA4)
++    // RDNA4 Q8_0: software-pipelined K loop.  The raw x words of the next K iteration (8 blocks per row, as dword-loaded
++    // block pairs) and the next y half are loaded into registers before a vec_dot and written to LDS after the barrier
++    // that ends it, so the global latency overlaps the WMMA work.  The LDS words are the ones load_tiles_q8_0 writes
++    // (or their GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0_HALF arrangement), the vec_dot calls and their K order are those of the
++    // generic loop below (has_gate: the up pass, then the gate pass): bit-identical.
++    constexpr bool pipe_q8 = type == GGML_TYPE_Q8_0 && !has_fusion && ne_block == QK8_1_MMQ && blocks_per_iter == 8 &&
++        (ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1) == GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0 ||
++         ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1) == GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0_HALF);
++#else
++    constexpr bool pipe_q8 = false;
++#endif // defined(RDNA4)
++    // (has_fusion kernels are never run on AMD: fusion_available is false there)
++    static_assert(pipe_y || pipe_q8 || (has_fusion && type == GGML_TYPE_Q8_0) ||
++        ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1) != GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0_HALF,
+         "the half-K x tile layout is only filled by the pipelined path");
+ 
+ #if defined(RDNA4)
+@@ -1611,7 +1713,139 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+     if constexpr (pipe_q6) {
+         pipe_q6_pass(x, sum);
+     } else
+-    if constexpr (pipe_y) {
++    if constexpr (pipe_q8) {
++        constexpr int nthreads = nwarps*warp_size;
++        constexpr int ny4      = J*MMQ_TILE_Y_K/4;                       // int4 per half tile
++        constexpr int ny       = (ny4 + nthreads - 1) / nthreads;
++        static_assert((J*MMQ_TILE_Y_K) % 4 == 0 && MMQ_TILE_Y_K % 4 == 0, "int4 y fill");
++        const int tid = threadIdx.y*warp_size + threadIdx.x;
++        typedef int yvec_t __attribute__((ext_vector_type(4)));
++        yvec_t ybuf[ny];
++        // No lane-divergent branches around the y loads or stores where avoidable (they make the compiler wait for
++        // every load in flight, the x prefetch included).  The loads cover all J columns (as the generic loop reads
++        // them).  y_over: whole int4 rounds fit the padded LDS y tile (the surplus ints land in its padding, never read;
++        // their loads are clamped into the tile).  y_rounds: whole int4 rounds plus whole int2 / int rounds.  Else the
++        // last int4 round is masked.
++        constexpr int  ny_pad   = GGML_PAD(J*MMQ_TILE_Y_K, nwarps*warp_size);   // ints of the LDS y tile
++        constexpr bool y_over   = ny*nthreads*4 <= ny_pad;
++        constexpr int  NV4f     = (J*MMQ_TILE_Y_K) / (4*nthreads);               // whole int4 rounds
++        constexpr int  REMf     = (J*MMQ_TILE_Y_K) - NV4f*4*nthreads;
++        constexpr bool y_rounds = !y_over && REMf % nthreads == 0;
++        constexpr int  NV4      = y_rounds ? NV4f : ny;
++        constexpr int  REM      = y_rounds ? REMf : 0;
++        constexpr bool R2       = REM % (2*nthreads) == 0;
++        constexpr int  NR       = R2 ? REM / (2*nthreads) : REM / nthreads;
++        using rem_t = typename std::conditional<R2, int2, int>::type;
++        rem_t yrem[NR > 0 ? NR : 1];
++        auto fetch_y = [&](const int * __restrict__ by0) {
++#pragma unroll
++            for (int n = 0; n < NV4; ++n) {
++                const int q = ny4 % nthreads == 0 || y_rounds ? n*nthreads + tid : min(n*nthreads + tid, ny4 - 1);
++                ybuf[n] = ((const yvec_t *) by0)[q];
++            }
++#pragma unroll
++            for (int r = 0; r < NR; ++r) {
++                yrem[r] = ((const rem_t *) (by0 + NV4*4*nthreads))[r*nthreads + tid];
++            }
++        };
++        auto store_y = [&]() {
++#pragma unroll
++            for (int n = 0; n < NV4; ++n) {
++                const int q = n*nthreads + tid;
++                if (y_over || y_rounds || ny4 % nthreads == 0 || q < ny4) {
++                    ((yvec_t *) tile_y)[q] = ybuf[n];
++                }
++            }
++#pragma unroll
++            for (int r = 0; r < NR; ++r) {
++                ((rem_t *) (tile_y + NV4*4*nthreads))[r*nthreads + tid] = yrem[r];
++            }
++        };
++        auto lds_barrier = [&]() {
++            __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
++            __builtin_amdgcn_s_barrier();
++            __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
++        };
++
++        constexpr bool x_half = mmq_q8_0_x_prefetch<type, J, fallback>::x_half;
++        constexpr int  k00_1  = x_half ? 0 : MMQ_TILE_NE_K;   // vec_dot k00 of the second K half
++
++        // one pass over K for one weight matrix (has_gate: up, then gate, each with its own accumulators)
++        auto pass = [&](const char * __restrict__ xs, float * __restrict__ acc) {
++            // block-uniform: an even first block index and row stride and a 4-byte aligned table -> every pair is dword
++            // aligned (checked per weight table: up and gate)
++            const bool x_al = (((offset_x + kb0_start) | stride_row_x) & 1) == 0 && (reinterpret_cast<uintptr_t>(xs) & 3) == 0;
++            mmq_q8_0_x_prefetch<type, J, fallback> xraw;
++            xraw.fetch(0, xs, offset_x + kb0_start, tile_x_i_max, stride_row_x, x_al);
++            if (!x_half) {
++                xraw.fetch(1, xs, offset_x + kb0_start, tile_x_i_max, stride_row_x, x_al);
++            }
++            fetch_y(y + ncols_y * (kb0_start * qk / ne_block) * sz);
++
++            for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
++                const int k_live = deadskip ? (kb0_stop - kb0) * (qk/4) : big;
++                const bool second = k_live > MMQ_TILE_NE_K;           // block-uniform
++                const bool next   = kb0 + blocks_per_iter < kb0_stop; // block-uniform
++                const int  kbn    = offset_x + kb0 + blocks_per_iter;
++
++                xraw.store(0, tile_x);
++                if (!x_half) {
++                    xraw.store(1, tile_x);
++                }
++                store_y();
++
++                lds_barrier();
++
++                // x_half: the registers hold one K half; half 1 of this iteration is fetched now, half 0 of the next
++                // one after half 1 is in LDS.  Else both halves of the next iteration are fetched now.
++                if (second) {
++                    fetch_y(y + ncols_y * ((kb0 * qk / ne_block) * sz + sz));
++                    if (x_half) {
++                        xraw.fetch(1, xs, offset_x + kb0, tile_x_i_max, stride_row_x, x_al);
++                    } else if (next) {
++                        xraw.fetch(0, xs, kbn, tile_x_i_max, stride_row_x, x_al);
++                        xraw.fetch(1, xs, kbn, tile_x_i_max, stride_row_x, x_al);
++                    }
++                } else if (next) {
++                    fetch_y(y + ncols_y * ((kb0 + blocks_per_iter) * qk / ne_block) * sz);
++                    xraw.fetch(0, xs, kbn, tile_x_i_max, stride_row_x, x_al);
++                    if (!x_half) {
++                        xraw.fetch(1, xs, kbn, tile_x_i_max, stride_row_x, x_al);
++                    }
++                }
++
++                vec_dot(tile_x, tile_y, acc, 0, i_lim, j_lim, min(k_live, MMQ_TILE_NE_K));
++
++                lds_barrier();
++
++                if (!second) {
++                    continue;   // the second K half is all past ne00 (block-uniform)
++                }
++
++                if (x_half) {
++                    xraw.store(1, tile_x);   // K half 1, in the same LDS (the barrier above ends the half 0 reads)
++                }
++                store_y();
++
++                lds_barrier();
++
++                if (next) {
++                    if (x_half) {
++                        xraw.fetch(0, xs, kbn, tile_x_i_max, stride_row_x, x_al);
++                    }
++                    fetch_y(y + ncols_y * ((kb0 + blocks_per_iter) * qk / ne_block) * sz);
++                }
++
++                vec_dot(tile_x, tile_y, acc, k00_1, i_lim, j_lim, min(k_live - MMQ_TILE_NE_K, MMQ_TILE_NE_K));
++
++                lds_barrier();
++            }
++        };
++        pass(x, sum);
++        if constexpr (has_gate) {
++            pass(x_gate, sum_gate);
++        }
++    } else if constexpr (pipe_y) {
+         constexpr int nthreads = nwarps*warp_size;
+         // y half tile: J*MMQ_TILE_Y_K ints, contiguous in global memory and in LDS (both 16-byte aligned: 144-byte
+         // column blocks), moved as int4.  Columns at or past jcap (the live columns rounded up to the 16-column WMMA
+@@ -1758,6 +1992,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+     }
+ 
+     if constexpr (has_gate) {
++      if constexpr (!pipe_q8) {   // pipe_q8: the gate pass ran above
+         // fused gate+up: second weight stream, same activations. The gate
+         // accumulation order per K-block is identical to the unfused gate
+         // run, so the GLU result is bit-identical to the separate path.
+@@ -1805,6 +2040,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+ 
+             __syncthreads();
+         }
++      }
+ 
+         // GLU epilogue: out = glu(gate, up), elementwise per thread-owned slot.
+ #pragma unroll
+@@ -1991,10 +2227,17 @@ static __global__ void mul_mat_q(
+         const float * gate_scale_tile = gate_scale && ids_dst ? gate_scale + zt : gate_scale;
+ 
+         constexpr bool fixup = false;
++#if defined(RDNA4)
++        // RDNA4 Q8_0 (whole K range per tile): the dead-work skip of the routed path (K past ne00, rows past nrows_x,
++        // columns past ncols_dst) changes no written value -- the skipped K steps only add (+0)*dA*dB.
++        constexpr bool dense_skip = type == GGML_TYPE_Q8_0 && !has_fusion && !has_gate;
++#else
++        constexpr bool dense_skip = false;
++#endif // defined(RDNA4)
+         mul_mat_q_process_tile<type, J, fallback, fixup, prec_src1, has_fusion, has_gate>
+             (x, x_gate, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, y_scale_tile,
+              glu_op, glu_limit, x_scale_tile, gate_scale_tile, stride_row_x, ncols_y, stride_col_dst,
+-             tile_x_i_max, col_high - col_low, 0, blocks_per_ne00.z);
++             tile_x_i_max, col_high - col_low, 0, blocks_per_ne00.z, dense_skip);
+         return;
+     }
+ 
+-- 
+2.53.0
+

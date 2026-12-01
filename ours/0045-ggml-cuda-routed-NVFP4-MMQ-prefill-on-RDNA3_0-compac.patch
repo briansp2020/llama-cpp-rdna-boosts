@@ -1,0 +1,399 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Mon, 30 Nov 2026 13:53:52 -0800
+Subject: [PATCH 45/45] ggml-cuda: routed NVFP4 MMQ prefill on RDNA3_0: compact
+ tiles, register prefetch, biased i32 WMMA, half-K x tile
+
+RDNA3_0 (gfx1100) only, bit-identical:
+- NVFP4 J=128 MUL_MAT_ID (no fusion, no fused-MUL x_scale) takes the routed-compact path: one tile per
+  (expert, 128-column block) instead of seam-aligned tiles that split most experts in two, one block per
+  possible descriptor.
+- process_tile: the next K tile's NVFP4 weights and activations are loaded into registers while the
+  current tile is multiplied (load / dequant+store split of the NVFP4 tile loader).
+- mma vec_dots skip 16-column sub-tiles past tile_y_j_sup, which are never written back (all types; the
+  stream-k fixup tile keeps the full width).
+- NVFP4 vec_dot: the i32 WMMA accumulates into the bit pattern of the inline constant 1/(2*pi); with
+  |C| <= 16*12*128 the result stays in that binade, so reinterpreting as float and subtracting the constant
+  gives C*2^-26 exactly, and multiplying by x_df*2^26 rounds C*x_df once, as before. Saves the convert.
+- J = I = 128: the weight tile in LDS holds one K half (~40 KiB instead of ~62 KiB), three blocks per WGP.
+
+7900 XTX: Inkling-2-Mini UD-IQ4_XS pp2048 +20.7 %, pp512 +12 %, gemma-4-26B pp512 +4 %, tg unchanged;
+greedy hashes identical on 6 model configs at 2K and 22-30K context, DEADSKIP=0 and host experts + cache.
+Found by a Hyperloom KernelForge campaign.
+---
+ ggml/src/ggml-cuda/mmq-load-tiles.cuh |  67 +++++++++++++
+ ggml/src/ggml-cuda/mmq-vec-dot.cuh    |  61 +++++++++++-
+ ggml/src/ggml-cuda/mmq.cuh            | 135 +++++++++++++++++++++++++-
+ 3 files changed, 254 insertions(+), 9 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/mmq-load-tiles.cuh b/ggml/src/ggml-cuda/mmq-load-tiles.cuh
+index 165c0a9726..43bba8e632 100644
+--- a/ggml/src/ggml-cuda/mmq-load-tiles.cuh
++++ b/ggml/src/ggml-cuda/mmq-load-tiles.cuh
+@@ -2065,6 +2065,73 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool has_fu
+     }
+ }
+ 
++// ggml_cuda_mmq_load_tiles_nvfp4 split in two (MMA data layout, no fusion): the global loads into registers and
++// the dequantization + LDS store.  Used by the register-prefetch pipeline of mul_mat_q_process_tile (RDNA3_0) so
++// the next K tile is in flight while the current one is multiplied.  Same values at the same LDS locations.
++#if defined(RDNA3_0) && defined(AMD_WMMA_AVAILABLE)
++// x_half_stride != 0: half-K variant, (MMQ_ITER_K/2) K per row: MMQ_TILE_NE_K value ints then MMQ_TILE_NE_K/4 scales,
++// rows x_half_stride ints apart (the layout ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_mma reads with the same parameter).
++template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, int x_half_stride = 0>
++struct ggml_cuda_mmq_nvfp4_regs {
++    static constexpr int warp_size       = ggml_cuda_get_physical_warp_size();
++    static constexpr int nwarps          = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
++    static constexpr int I               = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
++    static constexpr int threads_per_row = (x_half_stride != 0 ? MMQ_ITER_K/2 : MMQ_ITER_K) / QK_NVFP4;
++    static constexpr int rows_per_warp   = warp_size / threads_per_row;
++    static constexpr int n               = I / (rows_per_warp * nwarps);
++    static_assert(I % (rows_per_warp * nwarps) == 0, "bad NVFP4 prefetch geometry");
++
++    uint32_t qs[n][QK_NVFP4/8];
++    uint32_t d[n];
++
++    __device__ __forceinline__ void load(const char * __restrict__ x, const int kb0, const int i_max, const int stride) {
++        const int kbx         = threadIdx.x % threads_per_row;
++        const int row_in_warp = threadIdx.x / threads_per_row;
++#pragma unroll
++        for (int r = 0; r < n; ++r) {
++            int i = r * rows_per_warp * nwarps + threadIdx.y * rows_per_warp + row_in_warp;
++            if constexpr (fallback) {
++                i = min(i, i_max);
++            }
++            const block_nvfp4 * bxi = (const block_nvfp4 *) x + kb0 + i*stride + kbx;
++            const uint32_t * src = (const uint32_t *) bxi;
++#pragma unroll
++            for (int l = 0; l < QK_NVFP4/8; ++l) {
++                qs[r][l] = src[1 + l];
++            }
++            d[r] = src[0];
++        }
++    }
++
++    __device__ __forceinline__ void store(int * __restrict__ x_tile, const int i_max) const {
++        constexpr int sram_stride = x_half_stride != 0 ? x_half_stride : ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
++        int   * x_qs = (int   *) x_tile;
++        float * x_df = (float *) (x_qs + (x_half_stride != 0 ? MMQ_TILE_NE_K : MMQ_TILE_NE_K*2));
++        const int kbx         = threadIdx.x % threads_per_row;
++        const int row_in_warp = threadIdx.x / threads_per_row;
++        const int kqs = 16 * kbx;
++        const int ksc = 4 * kbx;
++#pragma unroll
++        for (int r = 0; r < n; ++r) {
++            int i = r * rows_per_warp * nwarps + threadIdx.y * rows_per_warp + row_in_warp;
++            if constexpr (fallback) {
++                i = min(i, i_max);   // as in ggml_cuda_mmq_load_tiles_nvfp4: the LDS row is the clamped one too
++            }
++#pragma unroll
++            for (int sub = 0; sub < QK_NVFP4 / QK_NVFP4_SUB; ++sub) {
++                const int2 q0 = get_int_from_table_16(qs[r][2 * sub + 0], kvalues_mxfp4);
++                const int2 q1 = get_int_from_table_16(qs[r][2 * sub + 1], kvalues_mxfp4);
++                x_qs[i*sram_stride + kqs + 4 * sub + 0] = q0.x;
++                x_qs[i*sram_stride + kqs + 4 * sub + 1] = q1.x;
++                x_qs[i*sram_stride + kqs + 4 * sub + 2] = q0.y;
++                x_qs[i*sram_stride + kqs + 4 * sub + 3] = q1.y;
++                x_df[i*sram_stride + ksc + sub] = ggml_cuda_ue4m3_to_fp32((uint8_t) (d[r] >> (8 * sub)));
++            }
++        }
++    }
++};
++#endif // defined(RDNA3_0) && defined(AMD_WMMA_AVAILABLE)
++
+ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_nvfp4_nvfp4(
+         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
+     constexpr int warp_size       = ggml_cuda_get_physical_warp_size();
+diff --git a/ggml/src/ggml-cuda/mmq-vec-dot.cuh b/ggml/src/ggml-cuda/mmq-vec-dot.cuh
+index 3040af1752..d085a24a6f 100644
+--- a/ggml/src/ggml-cuda/mmq-vec-dot.cuh
++++ b/ggml/src/ggml-cuda/mmq-vec-dot.cuh
+@@ -449,7 +449,13 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
+     if (i0_s > __builtin_amdgcn_readfirstlane(i_lim)) {
+         return;   // every row of this warp is past the matrix: nothing it computes is written back
+     }
+-    (void) j_lim; (void) k_lim;
++    (void) k_lim;
++#if defined(RDNA3_0)
++    // Columns at or past j_lim are never written back, so their 16-column sub-tiles are skipped (block-uniform).
++    const int j_lim_s = __builtin_amdgcn_readfirstlane(j_lim);
++#else
++    (void) j_lim;
++#endif // defined(RDNA3_0)
+ 
+ #pragma unroll 1 // the default fully unrolls at J <= 64 on gfx12 (Q5_K J=64: 256 VGPRs + scratch)
+     for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += QI8_1) {
+@@ -474,6 +480,11 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
+ 
+ #pragma unroll
+         for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
++#if defined(RDNA3_0)
++            if (j0 >= j_lim_s) {
++                break;
++            }
++#endif // defined(RDNA3_0)
+             tile_B B;
+             load_ldmatrix(B, y_qs + j0*MMQ_TILE_Y_K + k01, MMQ_TILE_Y_K);
+ 
+@@ -605,7 +616,9 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
+ }
+ 
+ // Used for Q3_K, IQ2_S, and IQ2_XS:
+-template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_mma(
++// x_half_stride != 0 (RDNA3_0 NVFP4 half-K tile, see mul_mat_q_process_tile): x holds one K half per row,
++// MMQ_TILE_NE_K ints of values then MMQ_TILE_NE_K/4 scales, rows x_half_stride ints apart.
++template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, int x_half_stride = 0> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_mma(
+         const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00,
+         const int i_lim, const int j_lim, const int k_lim) {
+ #if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+@@ -614,14 +627,14 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __de
+     typedef tile<16,  4, int, input_layout>        tile_B;
+     typedef tile<16, 16, int, DATA_LAYOUT_J_MAJOR> tile_C;
+ 
+-    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
++    constexpr int sram_stride   = x_half_stride != 0 ? x_half_stride : ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
+     constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1);
+     constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
+ 
+     y += (threadIdx.y % ntx) * (tile_C::J*MMQ_TILE_Y_K);
+ 
+     const int   * x_qs = (const int   *) x;
+-    const float * x_df = (const float *) x_qs + MMQ_TILE_NE_K*2;
++    const float * x_df = (const float *) x_qs + (x_half_stride != 0 ? MMQ_TILE_NE_K : MMQ_TILE_NE_K*2);
+     const int   * y_qs = (const int   *) y + 4;
+     const float * y_df = (const float *) y;
+ 
+@@ -631,7 +644,14 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __de
+     if (i0_s > __builtin_amdgcn_readfirstlane(i_lim)) {
+         return;   // every row of this warp is past the matrix: nothing it computes is written back
+     }
+-    (void) j_lim; (void) k_lim;
++    (void) k_lim;
++#if defined(RDNA3_0)
++    // Columns at or past j_lim are never written back (the caller passes the tile's column count only when that
++    // holds), so their 16-column sub-tiles are skipped. j_lim is block-uniform.
++    const int j_lim_s = __builtin_amdgcn_readfirstlane(j_lim);
++#else
++    (void) j_lim;
++#endif // defined(RDNA3_0)
+ 
+ #pragma unroll 1 // the default fully unrolls at J=16 on gfx12 and spills (256 VGPRs + scratch)
+     for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += 4) {
+@@ -645,6 +665,11 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __de
+ 
+ #pragma unroll
+         for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
++#if defined(RDNA3_0)
++            if (j0 >= j_lim_s) {
++                break;
++            }
++#endif // defined(RDNA3_0)
+             tile_B B;
+             load_ldmatrix(B, y_qs + j0*MMQ_TILE_Y_K + k01, MMQ_TILE_Y_K);
+ 
+@@ -653,6 +678,32 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __de
+ 
+ #pragma unroll
+             for (int n = 0; n < ntx; ++n) {
++#if defined(RDNA3_0)
++                if constexpr (type == GGML_TYPE_NVFP4) {
++                    // The WMMA accumulates into the bits of B = 1/(2*pi) = 0x3E22F983 (an inline constant, so no
++                    // VGPRs hold it) instead of 0. |C| <= 16*12*128 < 2^21 keeps B's bits + C inside B's binade
++                    // [0.125, 0.25), whose ulp is 2^-26, so the int32 result reinterpreted as float is exactly
++                    // B + C*2^-26 and subtracting B is exact. Multiplying by x_df*2^26 (exact: power-of-2 scale) then
++                    // rounds the exact C*x_df once: the same value as (float) C * x_df.
++                    // Inline asm with an early-clobber D: D must not overlap A/B.
++                    using int32x8_t = __attribute__((__vector_size__(8 * sizeof(int)))) int;
++                    using int32x4_t = __attribute__((__vector_size__(4 * sizeof(int)))) int;
++                    static_assert(tile_A::ne == 4 && tile_C::ne == 8, "unexpected RDNA3 WMMA tile shape");
++                    int32x8_t Cv;
++                    asm("v_wmma_i32_16x16x16_iu8 %0, %1, %2, 0.15915494309189532 neg_lo:[1,1,0]"
++                        : "=&v"(Cv)
++                        : "v"(*(const int32x4_t *) A[n].x), "v"(*(const int32x4_t *) B.x));
++
++#pragma unroll
++                    for (int l = 0; l < tile_C::ne; ++l) {
++                        const int i = i0 + n*tile_C::I + tile_C::get_i(l);
++                        const float xdf_s = x_df[i*sram_stride + k0/4] * 67108864.0f; // x_df * 2^26
++                        const float t = (__int_as_float(Cv[l]) - __int_as_float(0x3E22F983)) * xdf_s;
++                        sum[(j0/tile_C::J + n)*tile_C::ne + l] += t * dB;
++                    }
++                    continue;
++                }
++#endif // defined(RDNA3_0)
+                 tile_C C;
+                 ggml_cuda_mmq_acc_init(C); mma(C, A[n], B);
+ 
+diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
+index e2ae30520b..483bb008ac 100644
+--- a/ggml/src/ggml-cuda/mmq.cuh
++++ b/ggml/src/ggml-cuda/mmq.cuh
+@@ -1464,7 +1464,13 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+     // changes no written value.  The limits are uniform per warp (rows, columns) or per block (K).
+     constexpr int big   = 1 << 29;
+     const int     i_lim = deadskip ? tile_x_i_max : big;
++#if defined(RDNA3_0)
++    // RDNA3_0: columns past tile_y_j_sup are never written back (write_back_mma) unless the tile goes to the stream-k
++    // fixup buffer, so the vec_dots that support it skip their 16-column sub-tiles there too.
++    const int     j_lim = deadskip || !fixup ? tile_y_j_sup : big;
++#else
+     const int     j_lim = deadskip ? tile_y_j_sup : big;
++#endif // defined(RDNA3_0)
+ 
+ #if defined(RDNA4)
+     // RDNA4 down types, routed dead-skip, one full K slice + a tail of <= MMQ_DOWN_NB_TAIL blocks (K = 320): all global
+@@ -1951,6 +1957,113 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+         }
+     } else
+ #endif // defined(RDNA4)
++#if defined(RDNA3_0) && defined(AMD_WMMA_AVAILABLE)
++    // RDNA3_0 NVFP4: register-prefetch software pipeline. The global loads of the next weight tile and of the next
++    // activation half are issued before the vec_dot that precedes their use and only stored to LDS after the barrier,
++    // so their latency overlaps the WMMA work. The LDS contents, the vec_dot calls and their order are those of the
++    // loop below, so every output is bit-identical.
++    if constexpr (type == GGML_TYPE_NVFP4 && !has_fusion && !has_gate && ne_block == QK8_1_MMQ) {
++        constexpr int nthreads_y = nwarps*warp_size;
++        constexpr int ny         = (J*MMQ_TILE_Y_K + nthreads_y - 1) / nthreads_y;
++        const int     tid        = threadIdx.y*warp_size + threadIdx.x;
++        // Columns past tile_y_j_sup are not written back (write_back_mma), except into the stream-k fixup buffer.
++        const int     j_lim_nv   = fixup ? j_lim : tile_y_j_sup;
++
++        ggml_cuda_mmq_nvfp4_regs<type, J, fallback, prec_src1> rx;
++        int ry[ny];
++
++        auto load_y = [&](const int * __restrict__ by0) {
++#pragma unroll
++            for (int n = 0; n < ny; ++n) {
++                ry[n] = by0[n*nthreads_y + tid];
++            }
++        };
++        auto store_y = [&]() {
++#pragma unroll
++            for (int n = 0; n < ny; ++n) {
++                tile_y[n*nthreads_y + tid] = ry[n];
++            }
++        };
++
++        if constexpr (J == 128 && I == 128) {
++            // Half-K weight tile: the x tile holds one K half (MMQ_TILE_NE_K ints + scales per row) instead of both,
++            // so the block needs ~40 KiB of LDS instead of ~62 KiB and three blocks fit on a WGP instead of two
++            // (the host sizes the routed-compact launch accordingly; other launches just leave LDS unused).
++            // Each half is loaded, dequantized and multiplied exactly as before, in the same order.
++            constexpr int x_half_stride   = MMQ_TILE_NE_K + MMQ_TILE_NE_K/4 + 4;
++            static_assert(x_half_stride % 8 == 4, "Wrong padding.");
++            constexpr int blocks_per_half = blocks_per_iter / 2;
++            static_assert(blocks_per_half * qk == ne_block, "one activation block per K half");
++            ggml_cuda_mmq_nvfp4_regs<type, J, fallback, prec_src1, x_half_stride> rh;
++
++            if (kb0_start < kb0_stop) {
++                rh.load(x, offset_x + kb0_start, tile_x_i_max, stride_row_x);
++                load_y(y + ncols_y * (kb0_start * qk / ne_block) * sz);
++            }
++
++            for (int kb = kb0_start; kb < kb0_stop; kb += blocks_per_half) {
++                const int k_live = deadskip ? (kb0_stop - kb) * (qk/4) : big;
++                rh.store(tile_x, tile_x_i_max);
++                store_y();
++
++                __syncthreads();
++
++                if (kb + blocks_per_half < kb0_stop) {
++                    rh.load(x, offset_x + kb + blocks_per_half, tile_x_i_max, stride_row_x);
++                    load_y(y + ncols_y * ((kb + blocks_per_half) * qk / ne_block) * sz);
++                }
++
++                ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_mma<type, J, fallback, prec_src1, x_half_stride>
++                    (tile_x, tile_y, sum, 0, i_lim, j_lim_nv, min(k_live, MMQ_TILE_NE_K));
++
++                __syncthreads();
++            }
++        } else {
++        if (kb0_start < kb0_stop) {
++            rx.load(x, offset_x + kb0_start, tile_x_i_max, stride_row_x);
++            load_y(y + ncols_y * (kb0_start * qk / ne_block) * sz);
++        }
++
++        for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
++            const int k_live = deadskip ? (kb0_stop - kb0) * (qk/4) : big;
++            rx.store(tile_x, tile_x_i_max);
++            store_y();
++
++            __syncthreads();
++
++            const bool second_half = k_live > MMQ_TILE_NE_K;
++            const bool has_next    = kb0 + blocks_per_iter < kb0_stop;
++            if (second_half) {
++                load_y(y + ncols_y * ((kb0 * qk / ne_block) * sz + sz));
++            } else if (has_next) {
++                rx.load(x, offset_x + kb0 + blocks_per_iter, tile_x_i_max, stride_row_x);
++                load_y(y + ncols_y * ((kb0 + blocks_per_iter) * qk / ne_block) * sz);
++            }
++
++            vec_dot(tile_x, tile_y, sum, 0, i_lim, j_lim_nv, min(k_live, MMQ_TILE_NE_K));
++
++            __syncthreads();
++
++            if (!second_half) {
++                continue;   // the second K half is all past ne00 (block-uniform)
++            }
++
++            store_y();
++
++            __syncthreads();
++
++            if (has_next) {
++                rx.load(x, offset_x + kb0 + blocks_per_iter, tile_x_i_max, stride_row_x);
++                load_y(y + ncols_y * ((kb0 + blocks_per_iter) * qk / ne_block) * sz);
++            }
++
++            vec_dot(tile_x, tile_y, sum, MMQ_TILE_NE_K, i_lim, j_lim_nv, min(k_live - MMQ_TILE_NE_K, MMQ_TILE_NE_K));
++
++            __syncthreads();
++        }
++        }
++    } else
++#endif // defined(RDNA3_0) && defined(AMD_WMMA_AVAILABLE)
+     for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
+         const int k_live = deadskip ? (kb0_stop - kb0) * (qk/4) : big;   // live ints from this iteration's start
+         load_tiles(x, x_gate, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
+@@ -2902,9 +3015,15 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
+     // it unreachable; expert_bounds is the other thing the compact kernel needs and only the delivery's
+     // helper emits it.
+     const int64_t n_experts_ids = args.nchannels_x;
++    // RDNA3_0 NVFP4 prefill (J = 128): one tile per (expert, 128-column block) instead of the seam-aligned tiles
++    // that split almost every expert in two, so each expert's weight tile is loaded and dequantized about half as
++    // often. Same process_tile, so bit-identical.
++    const bool rdna3_0_nvfp4_compact = type == GGML_TYPE_NVFP4 && J == 128 && !has_fusion &&
++        args.fusion.x_scale == nullptr && GGML_CUDA_CC_IS_RDNA3_0(cc);   // the compact kernel does not apply a fused-MUL x_scale
+     const bool use_compact_routed = args.ids_dst != nullptr && args.expert_bounds != nullptr &&
+-        mmq_rdna3_5_id_n_experts_ok(n_experts_ids) && mmq_routed_compact_arch_ok(cc) &&
+-        !has_gate && !ggml_cuda_mmq_get_stream_k(type, J, fallback, cc, prec_src1) && mmq_rdna3_5_id_use_compact(type, J, GGML_CUDA_CC_IS_RDNA4(cc)) &&
++        mmq_rdna3_5_id_n_experts_ok(n_experts_ids) &&
++        ((mmq_routed_compact_arch_ok(cc) && mmq_rdna3_5_id_use_compact(type, J, GGML_CUDA_CC_IS_RDNA4(cc))) || rdna3_0_nvfp4_compact) &&
++        !has_gate && !ggml_cuda_mmq_get_stream_k(type, J, fallback, cc, prec_src1) &&
+         (type != GGML_TYPE_Q5_0 || mmq_q5_0_compact_on()) && !routed_disabled;
+     mmq_routed_src routed_src = {};
+     static const bool deadskip_on = [] { const char * e = getenv("GGML_CUDA_MMQ_DEADSKIP"); return e == nullptr || atoi(e) != 0; }();
+@@ -2933,9 +3052,17 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
+         build_mmq_routed_descriptors<J><<<1, MMQ_ROUTED_MAX_EXPERTS, 0, stream>>>
+             (args.expert_bounds, descriptors.get(), n_experts_ids, max_descriptors);
+ 
+-        const int descriptor_blocks = (args.ncols_dst + J - 1) / J;
++        // RDNA3_0 NVFP4: one block per possible descriptor, so no block runs two tiles back to back (blocks past the
++        // last descriptor return at once).
++        const int descriptor_blocks = rdna3_0_nvfp4_compact ? max_descriptors : (args.ncols_dst + J - 1) / J;
+         const dim3 block_nums_compact(nti, descriptor_blocks, args.nsamples_y);
+-        mul_mat_q_routed_compact<type, J, fallback, prec_src1><<<block_nums_compact, block_dims, nbytes_shared, stream>>>
++        // RDNA3_0 NVFP4 (J = I = 128, Q8_1 activations): the process_tile pipeline keeps one K half of the weight
++        // tile in LDS (x_half_stride ints per row), so only that much x tile is allocated.
++        const bool nvfp4_half_x = rdna3_0_nvfp4_compact && prec_src1 != GGML_PREC_Q4 && config.I == 128;
++        const int  nbytes_shared_compact = nvfp4_half_x ?
++            int(config.J*sizeof(int) + GGML_PAD(config.J*sizeof(block_q8_1_mmq), config.nthreads*sizeof(int)) +
++                config.I*(MMQ_TILE_NE_K + MMQ_TILE_NE_K/4 + 4)*sizeof(int)) : nbytes_shared;
++        mul_mat_q_routed_compact<type, J, fallback, prec_src1><<<block_nums_compact, block_dims, nbytes_shared_compact, stream>>>
+             (args.x, args.y, args.ids_dst, args.expert_bounds, descriptors.get(), max_descriptors, args.dst, args.y_scale,
+              blocks_per_ne00_fd, args.nrows_x, args.stride_row_x, args.ncols_y, args.nrows_dst,
+              channel_ratio_fd, args.stride_channel_x, sample_ratio_fd, args.stride_sample_x, routed_src);
+-- 
+2.53.0
+
