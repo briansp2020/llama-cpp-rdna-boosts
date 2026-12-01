@@ -682,7 +682,7 @@ split.  `-lv 4` prints the configuration once at startup and `-lv 5` adds the pe
 
 ## 23. The two-arm server (block 17 until r352) — **beta only, absent from a default build**
 
-Every variable in this section belongs to the frozen candidate in [`beta/prefill-decode-arms/`](beta/prefill-decode-arms/README.md)
+Every variable in this section belongs to the frozen candidate in [`wip/prefill-decode-arms/`](wip/prefill-decode-arms/README.md)
 and only exists in a checkout applied with `apply-all.sh --include-beta`.  Nothing here is a delivery default
 or a delivery knob.  §24 is the authoritative catalogue for the v2 design, which replaces this one in its
 entirety on promotion; the rows below are what the frozen artifact reads.
@@ -955,6 +955,17 @@ depth 0 / 32768 / 81920, 3 x R9700 f16 **+1.7 / +6.2 / +6.6 %**, and **+9.0 %** 
 neutral on a 4B head-256 gqa-4, a 35B-A3B head-128 gqa-4 and a Gemma4-31B head-512 gqa-2 model, on decode, and
 on a single device; gfx1100 head-256 prefill (the RDNA3_0 row) **+6.3 % at 32768 and +11.3 % at 81920**.  Details:
 `patches/README.md` block 05; rules: `INVARIANTS.md` r372.
+
+---
+
+## 34. Upstream's RDNA few-row MMQ WMMA, off inside the decode/verify band (block 07, r383)
+
+Nothing to opt in to or tune: the arm is a **width-dependent kernel family**, which a decode/verify band may
+not contain (`GREEDY-PURITY.md` invariant 1), so it is off and the A/B/bisect switch that restores it
+(`GGML_CUDA_MMQ_FEW_WMMA=1`) lives in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §34 with the width-probe numbers
+(`width_purity` FAIL 0.189196 with the arm on, PASS with it off).  The delivery's own band — MMVQ/MMQ, plus
+the opt-in `--wmma-verify` family (`ENVIRONMENT.md` §17) — is unchanged by this section: it only removes
+upstream's arm from the selection, so every width takes exactly the kernel the shipped build took.
 
 ---
 
