@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Wed, 11 Nov 2026 00:12:06 +0000
-Subject: [PATCH 11/45] qwen4exp qsa3: the launcher packs straight from the
+Subject: [PATCH 11/51] qwen4exp qsa3: the launcher packs straight from the
  Q8_0 cache views (one-copy F16 packs as the fallback), gate copy before
  attention
 
@@ -225,10 +225,10 @@ index 93fc0641fd..ca8d03d01c 100644
      }
  
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index b377c6af17..222882e90f 100644
+index 6def334b92..392fbb7ca0 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -11844,6 +11844,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -11900,6 +11900,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                  if (src0_type == GGML_TYPE_Q8_0 && src1_type == GGML_TYPE_F32) {
                      return true;
                  }
@@ -239,10 +239,10 @@ index b377c6af17..222882e90f 100644
                      return true;
                  }
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index afbd42b23f..8a690635f5 100644
+index e8efa27cbd..8c5ac4167d 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -5719,9 +5719,13 @@ void ggml_flash_attn_qsa_set_packed(
+@@ -5914,9 +5914,13 @@ void ggml_flash_attn_qsa_set_packed(
      }
  
      const struct ggml_tensor * k = a->src[1];   // permuted [D, n_kv, n_head_kv]
@@ -260,7 +260,7 @@ index afbd42b23f..8a690635f5 100644
      GGML_ASSERT(packed_keys->ne[0]   == k->ne[0] && packed_keys->ne[1]   == k->ne[2] && packed_keys->ne[2]   == k->ne[1] && packed_keys->ne[3]   == 1);
      GGML_ASSERT(packed_values->ne[0] == k->ne[0] && packed_values->ne[1] == k->ne[2] && packed_values->ne[2] == k->ne[1] && packed_values->ne[3] == 1);
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 97b53f8bbe..3d44a4bda9 100644
+index 86f2c98c5c..7de928700b 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -386,7 +386,8 @@ static bool qsa_derived_vis_supported(const llama_model & model, const llama_hpa
@@ -285,7 +285,7 @@ index 97b53f8bbe..3d44a4bda9 100644
  
      ggml_tensor * op = ggml_flash_attn_qsa(ctx, q, k, v, idx, msk, 1.0f, 0.0f, nullptr, nullptr);
      ggml_flash_attn_qsa_set_packed(op, pk, pv);
-@@ -2511,14 +2513,18 @@ static bool qwen4exp_qsa3_kv_type(ggml_type type) {
+@@ -2509,14 +2511,18 @@ static bool qwen4exp_qsa3_kv_type(ggml_type type) {
  // layout before any permute: a quantized tensor cannot be permuted, and the backend dup only
  // dequantizes to F32, so those route through an F32 intermediate.  The permute/cont that follows
  // is then a plain F16 copy.
@@ -307,7 +307,7 @@ index 97b53f8bbe..3d44a4bda9 100644
      if (!ggml_is_contiguous(t)) { t = ggml_cont(ctx0, t); }
      return t;
  }
-@@ -2667,13 +2673,30 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+@@ -2665,13 +2671,30 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
          // backend probe: never materialise the F16 packs when the acting device's qsa3 predicate
          // will not read them (the runtime arch/env policy lives there; issue #59/#60).
          constexpr bool qsa3_pack = LLAMA_QSA3_ENABLE != 0;
@@ -342,7 +342,7 @@ index 97b53f8bbe..3d44a4bda9 100644
          }
  
          ggml_flash_attn_qsa_set_prec(cur, GGML_PREC_F32);
-@@ -2874,6 +2897,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+@@ -2872,6 +2895,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
          ggml_element_size(Qcur_full) * n_embd_head);
      gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
      cb(gate, "gate_reshaped", il);

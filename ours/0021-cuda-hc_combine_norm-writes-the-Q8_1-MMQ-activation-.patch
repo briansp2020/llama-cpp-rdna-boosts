@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 23 Nov 2026 23:44:09 +0000
-Subject: [PATCH 21/45] cuda: hc_combine_norm writes the Q8_1 MMQ activation of
+Subject: [PATCH 21/51] cuda: hc_combine_norm writes the Q8_1 MMQ activation of
  its dense consumer (GGML_CUDA_HC_CN_MMQ_Q8=0: off)
 
 In a qwen4exp prefill the fused hyper-connection combine + norm writes xn (F32, [n_embd*hc, T]), and the dense MUL_MAT
@@ -26,10 +26,10 @@ mode 2: 16,800 compares, 0 differ; prod-config references unchanged.
  5 files changed, 152 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index c58641e53d..fcab495acf 100644
+index e01bc6b704..f902bead75 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2912,6 +2912,41 @@ struct ggml_backend_cuda_context {
+@@ -2966,6 +2966,41 @@ struct ggml_backend_cuda_context {
      static void bf16_src1_buf_del(void * p) {
          delete (ggml_cuda_pool_alloc<nv_bfloat16> *) p;
      }
@@ -71,7 +71,7 @@ index c58641e53d..fcab495acf 100644
      void bf16_src1_cache_clear() {
          pool_stack_kill(bf16_src1_cache.buf.release());
          bf16_src1_cache.src1 = nullptr;
-@@ -2972,6 +3007,12 @@ int  ggml_cuda_get_physical_device(int device);
+@@ -3026,6 +3061,12 @@ int  ggml_cuda_get_physical_device(int device);
  bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct ggml_tensor * dst);
  
  
@@ -85,10 +85,10 @@ index c58641e53d..fcab495acf 100644
  static inline bool ggml_cuda_bf16_src1_cache_on() {
      static const bool on = [] { const char * e = getenv("GGML_CUDA_BF16_SRC1_CACHE"); return e == nullptr || atoi(e) != 0; }();
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 2a79dc4161..510aa3679c 100644
+index 7574ea5d5e..16f07dfc82 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -10136,6 +10136,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -10219,6 +10219,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
      const char * const q8_arena0 = cuda_ctx->q8_1_arena;
      cuda_ctx->mwr_done_graph = nullptr;
      cuda_ctx->bf16_src1_cache_clear();
@@ -96,7 +96,7 @@ index 2a79dc4161..510aa3679c 100644
      ggml_cuda_mmb_set_active_ctx(cuda_ctx);
      ggml_cuda_mmb_begin_graph();
  
-@@ -10152,6 +10153,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -10235,6 +10236,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
              c->pool_stack_census();
              ggml_cuda_mmb_yield_caches(c);
              c->bf16_src1_cache_clear();
@@ -242,10 +242,10 @@ index ff09450393..5648a9383c 100644
  
  int ggml_cuda_hc_gate_mix_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index e4bc8671cc..20228585ed 100644
+index ece6c3f3a3..18bfec41ed 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
-@@ -626,13 +626,41 @@ void ggml_cuda_mul_mat_q(
+@@ -629,13 +629,41 @@ void ggml_cuda_mul_mat_q(
          const int ntj = (ne1 + J_best - 1) / J_best;
  
          const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * y_block_size/y_values_per_block + src1_q8_1_padding;
@@ -281,7 +281,7 @@ index e4bc8671cc..20228585ed 100644
 +        }
          ggml_cuda_pool_alloc<float> src1_scale(ctx.pool());
          if (src0->type == GGML_TYPE_NVFP4 && use_native_fp4) {
-             src1_scale.alloc(ne13*ne12*ne11);
+             src1_scale.alloc(ne13*ne12*ne11 + J_best-1); // Needs to be padded for unconditional memory access.
          }
  
 -        {
@@ -289,7 +289,7 @@ index e4bc8671cc..20228585ed 100644
              const int64_t s11 = src1->nb[1] / ts_src1;
              const int64_t s12 = src1->nb[2] / ts_src1;
              const int64_t s13 = src1->nb[3] / ts_src1;
-@@ -663,6 +691,20 @@ void ggml_cuda_mul_mat_q(
+@@ -666,6 +694,20 @@ void ggml_cuda_mul_mat_q(
                                         ne11, ne12, ne13, q8_1_chunks, stream);
              }
              CUDA_CHECK(cudaGetLastError());
@@ -310,7 +310,7 @@ index e4bc8671cc..20228585ed 100644
          }
  
          // Stride depends on quantization format
-@@ -672,7 +714,7 @@ void ggml_cuda_mul_mat_q(
+@@ -675,7 +717,7 @@ void ggml_cuda_mul_mat_q(
          const int64_t s13 = ne12*s12;
  
          const mmq_args args = {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 13 Nov 2026 02:28:14 +0000
-Subject: [PATCH 15/45] moe cache: KV segment -- lent KV rows as an
+Subject: [PATCH 15/51] moe cache: KV segment -- lent KV rows as an
  expert-cache tier below the arena, one take per request, small prefill
  ubatches read the KV copies
 
@@ -25,7 +25,7 @@ lending with batched pointer scatter on take-back (direct write when the
 device lookup fails), fill-batch jobs that read a queued fill's slot flush
 first, GGML_MOE_KV_BORROW (default off).
 
-Production config,
+Fable design + logic reviews (no open must-fix).  Production config,
 -c 262144, two rounds: decode +2.5 % at 4.2k, +1.7..2.5 % at
 101k, midpf +1.4..2.5 %; prefill equal except -0.6 % on a 260k prompt
 (stepwise take-backs); output identical.
@@ -144,10 +144,10 @@ Folded in: moe cache: KV segment -- GGML_MOE_KV_SEG_PF on by default with the se
  7 files changed, 694 insertions(+), 57 deletions(-)
 
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index 2d80b1a585..cf61a5f6ae 100644
+index 40a870416f..68a72f77d1 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
-@@ -713,6 +713,9 @@ extern "C" {
+@@ -725,6 +725,9 @@ extern "C" {
  
      // the index-th "simple" device wrapped by a meta device
      GGML_API ggml_backend_dev_t ggml_backend_meta_dev_simple_dev(ggml_backend_dev_t dev, size_t index);
@@ -158,10 +158,10 @@ index 2d80b1a585..cf61a5f6ae 100644
      // issue #164: the byte size of device `dev`'s slice of `tensor` under `split_state`.  This is the
      // single definition of the meta split size -- `ggml_backend_meta_stage_input` sizes the H2D ring slot
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index d6b0d99fcf..7e24171c67 100644
+index 6052e7aae0..90e315bac9 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -1086,6 +1086,14 @@ struct ggml_tensor * ggml_backend_meta_buffer_simple_tensor(const struct ggml_te
+@@ -1091,6 +1091,14 @@ struct ggml_tensor * ggml_backend_meta_buffer_simple_tensor(const struct ggml_te
      return it->second[index];
  }
  
@@ -1134,7 +1134,7 @@ index e88c6d50a0..5e585ed45d 100644
                  int64_t pf_held = 0;
                  for (const kvl_slot_t & sl : g_kvl_slots) {
 diff --git a/src/llama-ext.h b/src/llama-ext.h
-index 860a4281a7..4edd0ea0d2 100644
+index 46b72576d1..7334f39362 100644
 --- a/src/llama-ext.h
 +++ b/src/llama-ext.h
 @@ -153,6 +153,14 @@ LLAMA_API std::vector<ggml_backend_buffer_t> llama_memory_get_buffers(const llam
@@ -1153,7 +1153,7 @@ index 860a4281a7..4edd0ea0d2 100644
  // no other cache shares, with V not transposed and no sliding window, plus, for a memory whose second cache mirrors the
  // attention cells, that cache as well.  A memory without an attention cache: true.
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 74f2d2dbeb..1b3fba2175 100644
+index fc41db0c9c..c25b6e0099 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -72,6 +72,7 @@ typedef void (*llama_kv_lend_unregister_t)();
@@ -1295,7 +1295,7 @@ index 74f2d2dbeb..1b3fba2175 100644
  }
  
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 00c453a446..273dabe15e 100644
+index b362d94aed..97b760533b 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -324,6 +324,7 @@ public:
@@ -1307,7 +1307,7 @@ index 00c453a446..273dabe15e 100644
  
      //
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 37954cf306..9ff946046c 100644
+index 558f7a2411..cf59b1f74d 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -24,6 +24,7 @@
@@ -1318,7 +1318,7 @@ index 37954cf306..9ff946046c 100644
  
  #include <algorithm>
  #include <cstddef>
-@@ -4268,6 +4269,8 @@ private:
+@@ -4284,6 +4285,8 @@ private:
  
                  metrics_flush_idle();
  
@@ -1327,7 +1327,7 @@ index 37954cf306..9ff946046c 100644
                  // KV admission refuses a task that does not fit BESIDE the slots that run, and a released slot wakes
                  // exactly one deferred task: so a task that is re-offered and refused again (it still does not fit,
                  // or the released slot went to a newer request) waits for an unrelated request to finish.  With no
-@@ -4347,6 +4350,22 @@ private:
+@@ -4363,6 +4366,22 @@ private:
              llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
          }
  

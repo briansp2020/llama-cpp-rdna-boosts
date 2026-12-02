@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 08:11:43 -0800
-Subject: [PATCH 30/45] ggml-cuda MMB: MXFP4 dequant with the E2M1 table in
+Subject: [PATCH 29/51] ggml-cuda MMB: MXFP4 dequant with the E2M1 table in
  registers
 
 MXFP4 weights (WTYPE 14) take the NVFP4 recipe: the E2M1 values come from the table held in registers (mmb_fp4_lut4, byte permutes) instead of one kvalues_mxfp4 load per value, and are packed with mmb_pack2_exact. An E8M0 x E2M1 product is a power of two times at most 2 significant bits, so its low 16 bits are zero and mmb_pack2 rounding adds nothing: bit-identical (all 256 x 16 products checked). GGML_CUDA_MMB_FP4_PERM=0 selects the old code (WTYPE 20) at all seven MXFP4 dispatch sites.

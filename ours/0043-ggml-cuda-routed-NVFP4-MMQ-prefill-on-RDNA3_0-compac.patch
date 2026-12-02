@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 30 Nov 2026 13:53:52 -0800
-Subject: [PATCH 45/45] ggml-cuda: routed NVFP4 MMQ prefill on RDNA3_0: compact
+Subject: [PATCH 43/51] ggml-cuda: routed NVFP4 MMQ prefill on RDNA3_0: compact
  tiles, register prefetch, biased i32 WMMA, half-K x tile
 
 RDNA3_0 (gfx1100) only, bit-identical:
@@ -21,10 +21,10 @@ RDNA3_0 (gfx1100) only, bit-identical:
 greedy hashes identical on 6 model configs at 2K and 22-30K context, DEADSKIP=0 and host experts + cache.
 Found by a Hyperloom KernelForge campaign.
 ---
- ggml/src/ggml-cuda/mmq-load-tiles.cuh |  67 +++++++++++++
- ggml/src/ggml-cuda/mmq-vec-dot.cuh    |  61 +++++++++++-
- ggml/src/ggml-cuda/mmq.cuh            | 135 +++++++++++++++++++++++++-
- 3 files changed, 254 insertions(+), 9 deletions(-)
+ ggml/src/ggml-cuda/mmq-load-tiles.cuh |  67 ++++++++++++
+ ggml/src/ggml-cuda/mmq-vec-dot.cuh    |  61 ++++++++++-
+ ggml/src/ggml-cuda/mmq.cuh            | 144 ++++++++++++++++++++++++--
+ 3 files changed, 260 insertions(+), 12 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/mmq-load-tiles.cuh b/ggml/src/ggml-cuda/mmq-load-tiles.cuh
 index 165c0a9726..43bba8e632 100644
@@ -225,7 +225,7 @@ index 3040af1752..d085a24a6f 100644
                  ggml_cuda_mmq_acc_init(C); mma(C, A[n], B);
  
 diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
-index e2ae30520b..483bb008ac 100644
+index edb84a3f2e..0beeb4d7b2 100644
 --- a/ggml/src/ggml-cuda/mmq.cuh
 +++ b/ggml/src/ggml-cuda/mmq.cuh
 @@ -1464,7 +1464,13 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
@@ -356,15 +356,37 @@ index e2ae30520b..483bb008ac 100644
      for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
          const int k_live = deadskip ? (kb0_stop - kb0) * (qk/4) : big;   // live ints from this iteration's start
          load_tiles(x, x_gate, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
-@@ -2902,9 +3015,15 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
+@@ -2764,7 +2877,8 @@ static __global__ void mul_mat_q_routed_compact(
+         const int max_descriptors, float * __restrict__ dst, const float * __restrict__ y_scale,
+         const uint3 blocks_per_ne00, const int nrows_x, const int stride_row_x, const int ncols_y, const int stride_col_dst,
+         const uint3 channel_ratio, const int stride_channel_x,
+-        const uint3 sample_ratio, const int stride_sample_x, const mmq_routed_src src) {
++        const uint3 sample_ratio, const int stride_sample_x, const mmq_routed_src src,
++        const float * __restrict__ x_scale) {
+     // Skip unused template specializations for faster compilation:
+     if (ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).type == GGML_TYPE_COUNT) {
+         NO_DEVICE_CODE;
+@@ -2838,9 +2952,11 @@ static __global__ void mul_mat_q_routed_compact(
+         const float * y_scale_tile = y_scale ? y_scale + col_low + jt * J : nullptr;
+ 
+         constexpr bool fixup = false;
++        // the NVFP4 weight scale of the tile's expert, applied in the write-back as on the plain routed path
++        const float * x_scale_tile = x_scale ? x_scale + zt : nullptr;
+         mul_mat_q_process_tile<type, J, fallback, fixup, prec_src1, false, false>
+             (x_use, nullptr, offset_x, y + offset_y, ids_dst_shared, dst + it * I, nullptr, y_scale_tile,
+-             GGML_GLU_OP_COUNT, 0.0f, nullptr, nullptr, stride_row_use, ncols_y, stride_col_dst,
++             GGML_GLU_OP_COUNT, 0.0f, x_scale_tile, nullptr, stride_row_use, ncols_y, stride_col_dst,
+              tile_x_max_i, src.deadskip ? min(tile_y_j_sup, J) : tile_y_j_sup, 0, blocks_per_ne00.z, src.deadskip != 0);
+     }
+ }
+@@ -2902,9 +3018,14 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
      // it unreachable; expert_bounds is the other thing the compact kernel needs and only the delivery's
      // helper emits it.
      const int64_t n_experts_ids = args.nchannels_x;
 +    // RDNA3_0 NVFP4 prefill (J = 128): one tile per (expert, 128-column block) instead of the seam-aligned tiles
 +    // that split almost every expert in two, so each expert's weight tile is loaded and dequantized about half as
 +    // often. Same process_tile, so bit-identical.
-+    const bool rdna3_0_nvfp4_compact = type == GGML_TYPE_NVFP4 && J == 128 && !has_fusion &&
-+        args.fusion.x_scale == nullptr && GGML_CUDA_CC_IS_RDNA3_0(cc);   // the compact kernel does not apply a fused-MUL x_scale
++    const bool rdna3_0_nvfp4_compact = type == GGML_TYPE_NVFP4 && J == 128 && !has_fusion && GGML_CUDA_CC_IS_RDNA3_0(cc);
      const bool use_compact_routed = args.ids_dst != nullptr && args.expert_bounds != nullptr &&
 -        mmq_rdna3_5_id_n_experts_ok(n_experts_ids) && mmq_routed_compact_arch_ok(cc) &&
 -        !has_gate && !ggml_cuda_mmq_get_stream_k(type, J, fallback, cc, prec_src1) && mmq_rdna3_5_id_use_compact(type, J, GGML_CUDA_CC_IS_RDNA4(cc)) &&
@@ -374,7 +396,7 @@ index e2ae30520b..483bb008ac 100644
          (type != GGML_TYPE_Q5_0 || mmq_q5_0_compact_on()) && !routed_disabled;
      mmq_routed_src routed_src = {};
      static const bool deadskip_on = [] { const char * e = getenv("GGML_CUDA_MMQ_DEADSKIP"); return e == nullptr || atoi(e) != 0; }();
-@@ -2933,9 +3052,17 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
+@@ -2933,12 +3054,21 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
          build_mmq_routed_descriptors<J><<<1, MMQ_ROUTED_MAX_EXPERTS, 0, stream>>>
              (args.expert_bounds, descriptors.get(), n_experts_ids, max_descriptors);
  
@@ -393,7 +415,12 @@ index e2ae30520b..483bb008ac 100644
 +        mul_mat_q_routed_compact<type, J, fallback, prec_src1><<<block_nums_compact, block_dims, nbytes_shared_compact, stream>>>
              (args.x, args.y, args.ids_dst, args.expert_bounds, descriptors.get(), max_descriptors, args.dst, args.y_scale,
               blocks_per_ne00_fd, args.nrows_x, args.stride_row_x, args.ncols_y, args.nrows_dst,
-              channel_ratio_fd, args.stride_channel_x, sample_ratio_fd, args.stride_sample_x, routed_src);
+-             channel_ratio_fd, args.stride_channel_x, sample_ratio_fd, args.stride_sample_x, routed_src);
++             channel_ratio_fd, args.stride_channel_x, sample_ratio_fd, args.stride_sample_x, routed_src,
++             type == GGML_TYPE_NVFP4 ? (const float *) args.fusion.x_scale : nullptr);
+         if (routed_src.stage != nullptr) {
+             moe_cache_prefill_consumed(ctx.device, stream);   // the staging's reader is behind this point
+         }
 -- 
 2.53.0
 

@@ -1,14 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 30 Nov 2026 06:15:32 -0800
-Subject: [PATCH 40/45] ggml-cuda: 1-token dense Q8_0 gate/up + GLU and down
+Subject: [PATCH 39/51] ggml-cuda: 1-token dense Q8_0 gate/up + GLU and down
  projection in one launch on RDNA3_0
 
 The down blocks follow the gate/up + GLU blocks in the grid and wait until each 32-row group of the
 GLU Q8_1 they read is published (workgroups dispatch in order); every row runs the same body as its
 own launch, so the output is bit-identical. gemma-4-26B-A4B tg128 on gfx1100 +0.6 % on top of the
 chunk change. Request state is thread_local; GGML_CUDA_GLU_DOWN_1TOK=0 keeps two launches.
-Found by a Hyperloom KernelForge campaign on rdna3.
+Found by a Hyperloom KernelForge campaign on rdna3; Fable-reviewed.
 ---
  ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu |  10 ++
  ggml/src/ggml-cuda/mmvq-ksplit-body.inc  |  15 ++-
@@ -17,10 +17,10 @@ Found by a Hyperloom KernelForge campaign on rdna3.
  4 files changed, 177 insertions(+), 1 deletion(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 93f2d9834b..42dede6bb3 100644
+index a1b726a145..eaf6623557 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -3644,7 +3644,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3747,7 +3747,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                          moe_cache_repair_copy(src0, cuda_ctx->device, cuda_ctx->stream());
                          moe_cache_repair_copy(fusion_data.gate, cuda_ctx->device, cuda_ctx->stream());
                      }
@@ -83,10 +83,10 @@ index adeed3efbc..40dbbb80ef 100644
 +#undef MMVQ_KSPLIT_BLOCK_X_DEFAULT
 +#endif
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index b66a5607c7..8f8a1214d8 100644
+index 25dace9edb..c24f857052 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1148,6 +1148,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
+@@ -1184,6 +1184,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
      }
  }
  
@@ -215,7 +215,7 @@ index b66a5607c7..8f8a1214d8 100644
  
  template<ggml_type type, bool weight_rule = false>
  static std::pair<dim3, dim3> calc_launch_params(
-@@ -1273,6 +1395,34 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1309,6 +1431,34 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
              if (fusion.glu_q8 != nullptr && ids == nullptr) {
                  // 1-token dense gate/up + GLU publishing the down projection's Q8_1 (ggml_cuda_dense_glu_q8_1tok_on):
                  // its own instance, so every other launch keeps its code
@@ -251,7 +251,7 @@ index b66a5607c7..8f8a1214d8 100644
                       vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
                       channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
 diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
-index b2843a8755..160dfcb8b3 100644
+index 4889369bf6..2ca57a5ab0 100644
 --- a/ggml/src/ggml-cuda/mmvq.cuh
 +++ b/ggml/src/ggml-cuda/mmvq.cuh
 @@ -58,6 +58,9 @@ void ggml_cuda_mul_mat_id_weighted_rdna3_5(

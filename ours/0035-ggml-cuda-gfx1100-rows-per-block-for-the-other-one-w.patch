@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 12:09:53 -0800
-Subject: [PATCH 36/45] ggml-cuda: gfx1100 rows per block for the other
+Subject: [PATCH 35/51] ggml-cuda: gfx1100 rows per block for the other
  one-wave types at verify widths (MXFP4, IQ2/IQ3, Q2_K, Q3_K)
 
 On gfx1100 a dense mmvq weight launch at ncols_dst 2..8 took one row per block for every one-wave type except Q4_K,

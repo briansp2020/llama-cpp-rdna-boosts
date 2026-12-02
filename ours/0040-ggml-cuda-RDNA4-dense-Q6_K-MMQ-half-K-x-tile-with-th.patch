@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 30 Nov 2026 15:19:17 +0000
-Subject: [PATCH 41/45] ggml-cuda: RDNA4 dense Q6_K MMQ: half-K x tile with the
+Subject: [PATCH 40/51] ggml-cuda: RDNA4 dense Q6_K MMQ: half-K x tile with the
  next K step prefetched, scales pre-multiplied, 3 blocks per WGP
 
 Found with AMD Hyperloom KernelForge (a bit-exact campaign on gfx1201 with the Flash-Next per-GPU dense Q6_K
@@ -318,7 +318,7 @@ index 251da24620..46bce71553 100644
          const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00,
          const int i_lim, const int j_lim, const int k_lim) {
 diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
-index 64539b43e8..90ea1ee323 100644
+index c80d056483..4f0089d952 100644
 --- a/ggml/src/ggml-cuda/mmq.cuh
 +++ b/ggml/src/ggml-cuda/mmq.cuh
 @@ -136,6 +136,7 @@ enum ggml_cuda_mmq_sram_layout {

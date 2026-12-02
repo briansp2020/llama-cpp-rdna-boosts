@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 26 Nov 2026 17:54:02 +0000
-Subject: [PATCH 25/45] cuda: queued row-block reads without one copy per row
+Subject: [PATCH 25/51] cuda: queued row-block reads without one copy per row
  -- the destination's owner copies 2-D, any other device gathers on the device
  and scatters from a stream callback (GGML_CUDA_ROWS_ASYNC_GATHER=0: off)
 
@@ -35,10 +35,10 @@ for the callback to return.
  1 file changed, 118 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 510aa3679c..0e0cd005b5 100644
+index 16f07dfc82..dc4877f47a 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -3992,6 +3992,94 @@ static void ggml_cuda_d2h_census(const char * name, const char * arm, int device
+@@ -4001,6 +4001,94 @@ static void ggml_cuda_d2h_census(const char * name, const char * arm, int device
              (double) span / 1048576.0, (int) sync);
  }
  
@@ -133,7 +133,7 @@ index 510aa3679c..0e0cd005b5 100644
  static void ggml_cuda_rows_to_host(int device, const char * name, const char * src, void * data, size_t size,
          size_t n_copies, size_t stride_tensor, size_t stride_data, cudaStream_t stream, bool sync) {
      if (n_copies == 0 || size == 0) {
-@@ -4041,6 +4129,36 @@ static void ggml_cuda_rows_to_host(int device, const char * name, const char * s
+@@ -4050,6 +4138,36 @@ static void ggml_cuda_rows_to_host(int device, const char * name, const char * s
              return;
          }
      }

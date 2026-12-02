@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 30 Nov 2026 17:40:21 +0000
-Subject: [PATCH 43/45] ggml-cuda: RDNA4 Q8_0 MMQ: next K step loaded into
+Subject: [PATCH 42/51] ggml-cuda: RDNA4 Q8_0 MMQ: next K step loaded into
  registers during the WMMA work, half-K x tile, dense J tiles
 
 RDNA4 Q8_0 MMQ runs a software-pipelined K loop: the raw x words of the next K iteration (8 blocks per row, as
@@ -57,7 +57,7 @@ index 46bce71553..3040af1752 100644
      constexpr bool k_trim = false;
  #endif // defined(RDNA4)
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index 4443c4d6e0..1b339910e4 100644
+index 38ecfd8347..bbb420bda0 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
 @@ -257,6 +257,18 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
@@ -80,7 +80,7 @@ index 4443c4d6e0..1b339910e4 100644
          J_cap = std::min(J_cap, mmq_j_max);
      }
 diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
-index 90ea1ee323..e2ae30520b 100644
+index 4f0089d952..edb84a3f2e 100644
 --- a/ggml/src/ggml-cuda/mmq.cuh
 +++ b/ggml/src/ggml-cuda/mmq.cuh
 @@ -609,7 +609,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(

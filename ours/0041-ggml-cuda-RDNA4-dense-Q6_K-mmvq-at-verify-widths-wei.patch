@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 30 Nov 2026 17:39:41 +0000
-Subject: [PATCH 42/45] ggml-cuda: RDNA4 dense Q6_K mmvq at verify widths:
+Subject: [PATCH 41/51] ggml-cuda: RDNA4 dense Q6_K mmvq at verify widths:
  weight loads one K step ahead, two rows per block
 
 At 2-8 token columns (MTP verify) the RDNA4 Q6_K ksplit kernel issues the next K step's raw weight loads (and the
@@ -111,10 +111,10 @@ index 40dbbb80ef..dec26813e2 100644
          const int kby = kbx * (qk/QK8_1); // y block index that aligns with kbx
  
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 8f8a1214d8..4dbaa95ed1 100644
+index c24f857052..fffc3b563d 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1776,6 +1776,17 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1808,6 +1808,17 @@ static void mul_mat_vec_q_switch_ncols_dst(
                          return;
                      }
                  }

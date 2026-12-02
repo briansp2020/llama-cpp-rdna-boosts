@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 08:58:12 -0800
-Subject: [PATCH 32/45] ggml-cuda: three gemma4 decode fusions (as PR #396):
+Subject: [PATCH 31/51] ggml-cuda: three gemma4 decode fusions (as PR #396):
  per-expert down scale in the MoE fold, Q / K norm+rope pair past a plain
  RMS_NORM, three chained RMS norms in one launch
 
@@ -18,21 +18,21 @@ gemma4 normalizes V with a plain RMS_NORM (no weight MUL) between the Q chain an
 gemma4 ends each layer with RMS_NORM+MUL (mlp), RMS_NORM+MUL+ADD (moe, + mlp), RMS_NORM+MUL+ADD (+ residual) and the layer-scale MUL: four launches, the norms each a 1024-thread block per row. rms_norm3_f32 runs the three norms in one block: the scalar wide form of rms_norm_f32 three times (same block size, per-thread column order, block_reduce and expressions), with y1 / y2 / y3 behind an empty asm so the compiler contracts exactly as the separate launches do, plus the scalar MUL. Its own aliasing rule: dst may reuse a / b (all their reads finish before the last reduction) or be r exactly. gfx1100 gemma-4-26B-A4B MXFP4_MOE: 758 -> 668 kernels per token, the four launches 10.6 -> 4.9 us, tg128 122.8 -> 127.4 t/s (+3.7 %), pp512 +1 %; greedy hashes identical; KLD against off = the off-vs-off floor at -ub 1 and -ub 512. GGML_CUDA_FUSE_NORM3=0: off.
 ---
  ggml/src/ggml-cuda/common.cuh                 |   6 +
- ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu      |  15 ++
+ ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu      |  16 ++
  ggml/src/ggml-cuda/ggml-cuda.cu               |   9 +-
  ggml/src/ggml-cuda/mmvq-moe.cu                |   6 +-
  ggml/src/ggml-cuda/mmvq.cu                    |   1 +
  ggml/src/ggml-cuda/moe-weighted-reduction.cu  |  75 +++++++-
  ggml/src/ggml-cuda/moe-weighted-reduction.cuh |   1 +
- ggml/src/ggml-cuda/norm.cu                    | 181 ++++++++++++++++++
+ ggml/src/ggml-cuda/norm.cu                    | 182 ++++++++++++++++++
  ggml/src/ggml-cuda/norm.cuh                   |   2 +
- 9 files changed, 285 insertions(+), 11 deletions(-)
+ 9 files changed, 287 insertions(+), 11 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 18980e5186..e4f0b116b6 100644
+index 33eaa2779e..e1e9108b78 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1943,6 +1943,11 @@ struct ggml_backend_cuda_context {
+@@ -1976,6 +1976,11 @@ struct ggml_backend_cuda_context {
      const ggml_tensor * mwr_fold_experts = nullptr;
      const ggml_tensor * mwr_fold_weights = nullptr;
      const ggml_tensor * mwr_fold_scale   = nullptr;
@@ -44,7 +44,7 @@ index 18980e5186..e4f0b116b6 100644
      ggml_tensor *       mwr_fold_dst     = nullptr;
      int                 mwr_fold_idx     = -1;
      const ggml_cgraph * mwr_fold_graph   = nullptr;
-@@ -3168,6 +3173,7 @@ struct ggml_cuda_mm_fusion_args_device {
+@@ -3209,6 +3214,7 @@ struct ggml_cuda_mm_fusion_args_device {
      float * red_dst = nullptr;
      const float * red_w = nullptr;
      const float * red_scale = nullptr;
@@ -53,16 +53,17 @@ index 18980e5186..e4f0b116b6 100644
      // GGML_CUDA_MWR_EXACT=0: the fold's pre-r324 fma-contracted sum (the standalone kernels contract too, one knob)
      bool red_contract = false;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index f08eff6b3d..d2a420ad74 100644
+index 24b1dbfeeb..44e07c07af 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -1147,9 +1147,16 @@ static int ggml_cuda_qk_pair_k_at(const ggml_cgraph * cgraph, const int i, const
+@@ -1157,9 +1157,17 @@ static int ggml_cuda_qk_pair_k_at(const ggml_cgraph * cgraph, const int i, const
      if (q_rope->type != GGML_TYPE_F32 || q_norm->src[0]->ne[0] >= 1024 || q_rope->src[1] == nullptr) {
          return 0;
      }
 +    // a plain RMS_NORM in between (no weight MUL after it, e.g. gemma4's V norm) is not the K chain: look past it.
-+    // GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN=0: off (the first RMS_NORM is taken, as before).
-+    static const bool skip_plain = [] { const char * e = getenv("GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN"); return e == nullptr || atoi(e) != 0; }();
++    // GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN=1: on.  Default off on r400: with it (and the norm hub) gemma4 decode no longer
++    // matched stock r400 bit for bit (cause open; GGML_CUDA_QK_ROTATE=0 also restores it).
++    static const bool skip_plain = [] { const char * e = getenv("GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN"); return e != nullptr && atoi(e) != 0; }();
      int j = -1;
      for (int n = i + 3; n < std::min(cgraph->n_nodes, i + 16); ++n) {
          if (cgraph->nodes[n]->op == GGML_OP_RMS_NORM) {
@@ -73,7 +74,7 @@ index f08eff6b3d..d2a420ad74 100644
              j = n;
              break;
          }
-@@ -2565,6 +2572,9 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3001,6 +3009,9 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      }
      // MoE down + weighted reduction fold (owned by moe-weighted-reduction.cu): arms the down MUL_MAT_ID, fuses no node
      ggml_cuda_mwr_fold_mark(*cuda_ctx, cgraph, i);
@@ -83,7 +84,7 @@ index f08eff6b3d..d2a420ad74 100644
      // a skipped GDN norm whose gate node was passed (taken by another fusion) or left in an earlier graph
      if (cuda_ctx->gdn_norm_pending != nullptr && (i == 0 || i > cuda_ctx->gdn_norm_gate_at)) {
          GGML_ABORT("GDN norm %s was skipped but its gate node was never reached", cuda_ctx->gdn_norm_pending->name);
-@@ -2835,6 +2845,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3125,6 +3136,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
  
      // Verify band: the residual ADD in front of such a norm is folded into the norm kernel (norm surface).
      // GGML_CUDA_FUSE_ADD_RMS_Q8=0 turns it off.
@@ -96,18 +97,18 @@ index f08eff6b3d..d2a420ad74 100644
          return n_add_rms_q8;
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 642790ed54..30162ed0e9 100644
+index dc4877f47a..7b471b009a 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -10855,6 +10855,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -10933,6 +10933,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
          // chains, the views they read and everything downstream of them) behind the Q chain.  Same nodes, one stream:
          // bit-identical.  1-token graphs only (the row concat is a 1-token fusion; prefill keeps the stock order).
          // GGML_CUDA_QK_ROTATE_HADAMARD=0: off (the Q chain then ends at its ROPE, as before).
-+        static const bool qk_skip_plain = [] { const char * e = getenv("GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN"); return e == nullptr || atoi(e) != 0; }();
++        static const bool qk_skip_plain = [] { const char * e = getenv("GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN"); return e != nullptr && atoi(e) != 0; }();
          static const bool qk_rotate_had = [] { const char * e = getenv("GGML_CUDA_QK_ROTATE_HADAMARD"); return e == nullptr || atoi(e) != 0; }();
          const auto is_had = [](const ggml_tensor * t) {
              return t->op == GGML_OP_MUL_MAT && ggml_get_op_params_i32(t, 1) == GGML_HINT_SRC0_IS_HADAMARD;
-@@ -10882,11 +10883,15 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -10960,11 +10961,15 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
              bool ok = true;
              for (int k = q_end + 1; k < std::min(cgraph->n_nodes - 2, q_end + 16) && ok; ++k) {
                  const ggml_tensor * t = n[k];
@@ -126,10 +127,10 @@ index 642790ed54..30162ed0e9 100644
                      const ggml_tensor * r = t->src[s];
                      while (r->view_src) {
 diff --git a/ggml/src/ggml-cuda/mmvq-moe.cu b/ggml/src/ggml-cuda/mmvq-moe.cu
-index 99034738cf..e6ba6455ea 100644
+index 7747a5ad9e..a9a66cdeb8 100644
 --- a/ggml/src/ggml-cuda/mmvq-moe.cu
 +++ b/ggml/src/ggml-cuda/mmvq-moe.cu
-@@ -740,7 +740,7 @@ static __global__ void mul_mat_vec_q_moe(
+@@ -741,7 +741,7 @@ static __global__ void mul_mat_vec_q_moe(
                  __threadfence();
                  if ((int) threadIdx.x < rows_valid) {
                      const int   r  = row0 + threadIdx.x;
@@ -138,7 +139,7 @@ index 99034738cf..e6ba6455ea 100644
                      // This sum must be moe_weighted_reduction's own order AND expression: contracted, HIP clang
                      // turns `sum + (x * scale) * w` into an fma and the fold stops matching the graph's MUL + ADD
                      // chain (KLD 0.0021 against it on Qwen3-30B-A3B decode).  fusion.red_contract
-@@ -749,14 +749,14 @@ static __global__ void mul_mat_vec_q_moe(
+@@ -750,14 +750,14 @@ static __global__ void mul_mat_vec_q_moe(
  #pragma clang fp contract(off)
                          float sum = (__builtin_nontemporal_load(&dst[r]) * s0) * fusion.red_w[0];
                          for (int e = 1; e < (int) nchannels_dst; ++e) {
@@ -156,10 +157,10 @@ index 99034738cf..e6ba6455ea 100644
                          }
                          fusion.red_dst[r] = sum;
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 5ea2e45f33..dde96e4947 100644
+index 6959a61948..8cd70f1564 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -2061,6 +2061,7 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -2092,6 +2092,7 @@ void ggml_cuda_mul_mat_vec_q(
          fusion_local.red_dst   = (float *) ctx.mwr_fold_dst->data;
          fusion_local.red_w     = (const float *) ctx.mwr_fold_weights->data;
          fusion_local.red_scale = ctx.mwr_fold_scale ? (const float *) ctx.mwr_fold_scale->data : nullptr;
@@ -292,13 +293,14 @@ index 5752f8b7d7..2b6c89ba96 100644
  // GGML_CUDA_MWR_EXACT (default 1; =0 restores the pre-r324 fma-contracted kernels): no fma contraction in the expert
  // weighted sum, so the fold and the standalone kernels round exactly as the graph's MUL / VIEW / ADD chain does.
 diff --git a/ggml/src/ggml-cuda/norm.cu b/ggml/src/ggml-cuda/norm.cu
-index 619cfec257..3700aa6204 100644
+index 60392eee34..4a4582008f 100644
 --- a/ggml/src/ggml-cuda/norm.cu
 +++ b/ggml/src/ggml-cuda/norm.cu
-@@ -1940,3 +1940,184 @@ void ggml_cuda_op_add_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tenso
- #undef ADD_RMS_NORM_LAUNCH
+@@ -1820,3 +1820,185 @@ bool ggml_cuda_op_dsv4_hc_post_rms_fused(ggml_backend_cuda_context & ctx, ggml_t
+             (int64_t) (gamma->nb[1]/sizeof(float)), eps);
+     return true;
  }
- 
++
 +// Three chained RMS norms in one launch (gemma4's FFN tail, 1 block per row):
 +//   y1 = rms(a) * m1;  y2 = rms(b) * m2 + y1;  y3 = rms(y2) * m3 + r;  dst = s ? y3 * s[0] : y3
 +// i.e. RMS_NORM+MUL, RMS_NORM+MUL+ADD, RMS_NORM+MUL+ADD (+ the scalar MUL) as the per-op fusions launch them: each norm is
@@ -481,7 +483,7 @@ index 619cfec257..3700aa6204 100644
 +    return count - 1;
 +}
 diff --git a/ggml/src/ggml-cuda/norm.cuh b/ggml/src/ggml-cuda/norm.cuh
-index 46924edeb5..17b2da7788 100644
+index b7b6fa5e1e..8cedb810e3 100644
 --- a/ggml/src/ggml-cuda/norm.cuh
 +++ b/ggml/src/ggml-cuda/norm.cuh
 @@ -20,6 +20,8 @@ void ggml_cuda_op_rms_norm_scale_fused(ggml_backend_cuda_context & ctx, ggml_ten

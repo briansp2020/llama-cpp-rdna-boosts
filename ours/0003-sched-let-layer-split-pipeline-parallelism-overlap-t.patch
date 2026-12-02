@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 23:32:10 +0000
-Subject: [PATCH 03/45] sched: let layer-split pipeline parallelism overlap the
+Subject: [PATCH 03/51] sched: let layer-split pipeline parallelism overlap the
  devices on ROCm
 
 Layer split with pipeline parallelism (several devices, no -ot) ran the GPUs
@@ -51,10 +51,10 @@ layer split identical to the base-vs-base control at 8k and 32k. Full
  3 files changed, 101 insertions(+), 2 deletions(-)
 
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 509b6f2311..b163d0f39a 100644
+index 9484441d4e..74cc3725cc 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -1564,6 +1564,15 @@ struct ggml_backend_sched_split {
+@@ -1574,6 +1574,15 @@ struct ggml_backend_sched_split {
  // indexed by it), and the pipeline occupies backend stage slots 0..n-1 of the backend's stage array.
  #define GGML_SCHED_PIPE_MAX_BUFS 4
  
@@ -70,7 +70,7 @@ index 509b6f2311..b163d0f39a 100644
  struct ggml_backend_sched {
      bool upfront_on; // GGML_SCHED_UPFRONT_INPUTS for the graphs allocated from now on (ggml_backend_sched_set_upfront_inputs)
      bool is_reset; // true if the scheduler has been reset since the last graph split
-@@ -1616,6 +1625,8 @@ struct ggml_backend_sched {
+@@ -1626,6 +1635,8 @@ struct ggml_backend_sched {
      // the scheduler drives more than one device (a Meta backend or more than one non-CPU backend).
      // GGML_SCHED_LAZY_EVENTS=0 / =1 forces them off / on.
      bool events_pending[GGML_SCHED_MAX_BACKENDS][GGML_SCHED_MAX_COPIES];
@@ -79,7 +79,7 @@ index 509b6f2311..b163d0f39a 100644
      bool lazy_events;
      struct ggml_tensor ** graph_inputs;
      int n_graph_inputs;
-@@ -3592,6 +3603,62 @@ static ggml_backend_event_t ggml_backend_sched_next_copy_event(ggml_backend_sche
+@@ -3650,6 +3661,62 @@ static ggml_backend_event_t ggml_backend_sched_next_copy_event(ggml_backend_sche
      return ev;
  }
  
@@ -139,20 +139,20 @@ index 509b6f2311..b163d0f39a 100644
 +    return true;
 +}
 +
- static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input, ggml_backend_sched_copy_state & st) {
-     const int split_backend_id = split->backend_id;
-     ggml_backend_t split_backend = sched->backends[split_backend_id];
-@@ -3617,6 +3684,9 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
-     } else if ((input->flags & GGML_TENSOR_FLAG_INPUT) ||
+ // returns true if the copy is reading asynchronously from host memory; the caller must then synchronize the
+ // split backend before that host memory is reused (upstream 62d6c8cb3, D103)
+ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input, ggml_backend_sched_copy_state & st) {
+@@ -3693,6 +3760,9 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+     if ((input->flags & GGML_TENSOR_FLAG_INPUT) ||
          (sched_sync_graph_inputs() && ggml_backend_sched_graph_input(input) != nullptr)) {
          // inputs from the user must be copied immediately to prevent the user overwriting the data before the copy is done
 +        if (sched_input_stage(sched, split_backend_id, split_backend, input, input_cpy)) {
-+            return;
++            return false;   // staged: the host source was memcpy'd into the pinned ring
 +        }
          if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
              ggml_backend_event_synchronize(sched_event_get(sched, split_backend_id));
          } else {
-@@ -3927,7 +3997,9 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4007,7 +4077,9 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
                  input->buffer != NULL &&
                  ggml_backend_buffer_get_usage(input->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
                  !sched_async_large_host_input();
@@ -163,7 +163,7 @@ index 509b6f2311..b163d0f39a 100644
                  split_backend->iface.event_wait != NULL) {
                  if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
                      sched_event_wait_self(sched, split_backend_id);
-@@ -4623,6 +4695,13 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -4722,6 +4794,13 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
          for (int e = 0; e < GGML_SCHED_COPY_EVENTS; e++) {
              ggml_backend_event_free(sched->copy_events[b][e]);
          }
@@ -177,7 +177,7 @@ index 509b6f2311..b163d0f39a 100644
          for (int s = 0; s < GGML_SCHED_PIPE_MAX_BUFS; s++) {   // one done/free event per pipeline buffer
              ggml_backend_event_free(sched->stage_done_ev[b][s]);
              ggml_backend_event_free(sched->stage_free_ev[b][s]);
-@@ -4711,6 +4790,7 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -4810,6 +4889,7 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
  
      sched->cur_copy = sched->next_copy;
      sched->next_copy = (sched->next_copy + 1) % sched->n_copies;
@@ -186,10 +186,10 @@ index 509b6f2311..b163d0f39a 100644
      ggml_backend_sched_split_graph(sched, graph);
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 18401dfecd..7108656043 100644
+index 294a61da21..c2a73c3d6c 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -3273,7 +3273,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3271,7 +3271,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
      // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
      const auto gparams = graph_params(res, ubatch, mctx, gtype);
  
@@ -205,7 +205,7 @@ index 18401dfecd..7108656043 100644
  
          // with pipeline parallelism, the previous graph_compute_async may still be running
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 7c538fb0c9..74f2d2dbeb 100644
+index c392f9fd31..fc41db0c9c 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -1456,6 +1456,19 @@ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo, uint32_t n_tokens) co

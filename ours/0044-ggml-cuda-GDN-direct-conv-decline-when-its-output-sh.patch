@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Wed, 2 Dec 2026 01:47:13 +0000
+Subject: [PATCH 44/51] ggml-cuda: GDN direct conv: decline when its output
+ shares memory with x or the state
+
+The direct conv kernel tiles the tokens 128 at a time and each tile reads the last three x columns of the tile before
+it, so its output (the SILU node after SSM_CONV) must not overlap x. graph_optimize keeps x / state alive only up to the
+SSM_CONV node; under -sm tensor the output was placed over x on every launch (the alloc deps do not reach the per-device
+allocator there), the tiles raced, and two identical llama-perplexity runs of qwen4exp gave different logits at
+-ub 2048 / 4096 (stock r400 too; r383, plain upstream 81a22ceb7 and GGML_CUDA_DISABLE_CONV_FUSION=1 were repeatable).
+
+gdn_conv_check now declines when conv_out overlaps x or the state (data pointers only, so the pre-allocation pattern
+match is unchanged and every compute-time matcher agrees); the plain CONCAT / CPY / SSM_CONV / SILU chain runs, with the
+same output as GGML_CUDA_DISABLE_CONV_FUSION=1. Under -sm layer the fold is kept. The kernel state pointer drops
+__restrict__ because an in-place snapshot destination may alias it. The PLE conv (same TT tiling, same reliance on the
+alloc deps) gets the same output-vs-x / state guard. Prefill under -sm tensor -1.2 to -1.5 %.
+---
+ ggml/src/ggml-cuda/gdn-conv.cu | 12 ++++++++++--
+ ggml/src/ggml-cuda/ple-conv.cu | 11 +++++++++++
+ 2 files changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/gdn-conv.cu b/ggml/src/ggml-cuda/gdn-conv.cu
+index c68e4a09c6..15fee1922c 100644
+--- a/ggml/src/ggml-cuda/gdn-conv.cu
++++ b/ggml/src/ggml-cuda/gdn-conv.cu
+@@ -60,7 +60,7 @@ struct gdn_conv_norm_args {
+ };
+ 
+ template <bool apply_silu, int TT, bool fuse_norm = false>
+-static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float * __restrict__ state, const float * __restrict__ x,
++static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float * state, const float * __restrict__ x,
+         const float * __restrict__ w, float * __restrict__ y, const int C, const int T, const gdn_conv_snap_args snap,
+         const gdn_conv_norm_args norm, const int32_t * __restrict__ state_ids, const int64_t state_row) {
+     const int c  = blockIdx.x * 256 + threadIdx.x;
+@@ -70,7 +70,8 @@ static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float
+     if (state_ids != nullptr) {
+         state += (int64_t) state_ids[0] * state_row;
+     }
+-    // this channel's state, read before the snapshot writes below (one of them may be the write-back to that row)
++    // this channel's state, read before the snapshot writes below (one of them may be the write-back to that row, which is
++    // why `state` is not __restrict__: snap.dst may alias it)
+     float sr[3] = { 0.0f, 0.0f, 0.0f };
+     if (t0 < 3) {
+ #pragma unroll
+@@ -282,6 +283,13 @@ static bool gdn_conv_check(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv
+     for (int n = conv + 2; n < cgraph->n_nodes; ++n) { const ggml_tensor * t = cgraph->nodes[n];
+         for (int s = 0; s < GGML_MAX_SRC && t->src[s]; ++s) if (t->src[s] == cv || t->src[s]->view_src == cv) return false; }
+     m.concat_idx = i; m.conv_idx = conv; m.x = x; m.state = st; m.concat = cc; m.w = w; m.conv_out = cgraph->nodes[conv + 1];
++    // The direct kernel tiles the tokens TT at a time and each tile reads the last three x columns of the tile before it,
++    // so its output must not share memory with x (or the state).  graph_optimize keeps x / state alive only up to the
++    // SSM_CONV node and the output is the SILU node after it, so the allocator may place the output over x; under
++    // -sm tensor it did (the alloc deps do not reach the per-device allocator there), and the tiles then raced: two
++    // identical runs gave different logits (r400, qwen4exp, -ub 2048 / 4096).  Decline the match then: the plain
++    // CONCAT / CPY / SSM_CONV / SILU chain runs.  Before allocation (no data pointers) this check passes.
++    if (gdn_conv_overlap(m.conv_out, x) || gdn_conv_overlap(m.conv_out, st)) return false;
+     m.C = C; m.T = T; m.tail_from = tail_from; m.silu = true;
+     m.n_snap = n_snap;
+     m.snap = snap_ok && n_snap > 0 && gdn_conv_snap_safe(cgraph, m);
+diff --git a/ggml/src/ggml-cuda/ple-conv.cu b/ggml/src/ggml-cuda/ple-conv.cu
+index a581e9eb2b..3d114a0040 100644
+--- a/ggml/src/ggml-cuda/ple-conv.cu
++++ b/ggml/src/ggml-cuda/ple-conv.cu
+@@ -56,6 +56,14 @@ static __global__ void __launch_bounds__(256) ple_conv_kernel(const float * __re
+     }
+ }
+ 
++// output vs input overlap at compute time (no data pointers before allocation: no overlap), see gdn_conv_check
++static bool ple_conv_overlap(const ggml_tensor * a, const ggml_tensor * b) {
++    if (!a || !b || !a->data || !b->data) return false;
++    const char * a0 = (const char *) a->data;
++    const char * b0 = (const char *) b->data;
++    return a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
++}
++
+ static bool ple_conv_check(const ggml_cgraph * cgraph, int i, ggml_cuda_ple_conv_match & m) {
+     if (!ple_conv_enabled() || i < 0 || i + 2 >= cgraph->n_nodes) return false;
+     const ggml_tensor * cc = cgraph->nodes[i];
+@@ -162,6 +170,9 @@ static bool ple_conv_check(const ggml_cgraph * cgraph, int i, ggml_cuda_ple_conv
+             std::find(casts.begin(), casts.end(), cgraph->nodes[n]) != casts.end()) outputs.push_back(n);
+     }
+     if (!ggml_can_fuse_subgraph_ext(cgraph, indices.data(), (int) indices.size(), ops.data(), outputs.data(), (int) outputs.size())) return false;
++    // the kernel tiles T and each tile reads x columns of the tile before it, so its output must not share memory with x or
++    // the state; the alloc deps alone do not guarantee that under -sm tensor (gdn_conv_check): decline, the plain chain runs
++    if (ple_conv_overlap(cgraph->nodes[silu], x) || ple_conv_overlap(cgraph->nodes[silu], st)) return false;
+     m.concat_idx = i; m.first_tap_idx = first_tap; m.silu_idx = silu; m.x = x; m.state = st; m.concat = cc; m.w = wroot; m.out = cgraph->nodes[silu];
+     m.C = C; m.T = T; m.H = H; m.K = 4; m.dil = 3; m.tail_from = tail_from;
+     return true;
+-- 
+2.53.0
+

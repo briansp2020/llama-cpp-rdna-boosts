@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Tue, 1 Dec 2026 17:46:34 -0800
+Subject: [PATCH 50/51] ggml-cuda: 64-column FA tile for the D = 128 indexed
+ bias on RDNA3_0
+
+HIP caps the indexed-bias tile at 8 columns (upstream #33063, register spills); on gfx1100 the D = 128 instance
+without kv rows runs 64 columns at the same nbatch_fa (64) without spilling, which loads each K/V tile for 8x the
+queries.  Inkling-2-Mini pp2048 at 16K / 32K context: +9 % / +49 %.  NOT bit-identical: 8 warps split the softmax and
+the V accumulation differently (KLD 0.0020 against the 8-column tile, the size of the difference the earlier Inkling
+FA kernels had).  Every other arch keeps the cap; GGML_CUDA_FATTN_TILE_BIAS64=0 restores it on RDNA3_0.
+---
+ ggml/src/ggml-cuda/fattn-tile.cuh | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/fattn-tile.cuh b/ggml/src/ggml-cuda/fattn-tile.cuh
+index 80661439ea..4097b67838 100644
+--- a/ggml/src/ggml-cuda/fattn-tile.cuh
++++ b/ggml/src/ggml-cuda/fattn-tile.cuh
+@@ -1774,8 +1774,13 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
+     // Limit indexed bias tile widths to avoid spilling registers on AMD (upstream #33063); the
+     // consumer path always reads max_cols == 64 here, so its dispatch is unchanged.
+     constexpr int max_cols = !bias_indexed ? 64 : DKQ == 64 ? 32 : use_kv_rows ? 16 : 8;
+-    if constexpr (DKQ <= 128 && max_cols >= 64) {
+-        if (!(amd_mfma_available(cc) && ncols2 == 1) && Q->ne[1] > 32/ncols2) {
++    // RDNA3_0 (gfx1100): the D = 128 indexed-bias tile fits 64 columns without spilling (Inkling 2 prefill); the cap
++    // stays for every other AMD arch. GGML_CUDA_FATTN_TILE_BIAS64=0 restores it.
++    constexpr bool bias64_ok = bias_indexed && DKQ == 128 && !use_kv_rows;
++    static const bool bias64_on = [] { const char * e = getenv("GGML_CUDA_FATTN_TILE_BIAS64"); return e == nullptr || atoi(e) != 0; }();
++    const bool bias64 = bias64_ok && bias64_on && GGML_CUDA_CC_IS_RDNA3_0(cc);
++    if constexpr (DKQ <= 128 && (max_cols >= 64 || bias64_ok)) {
++        if ((max_cols >= 64 || bias64) && !(amd_mfma_available(cc) && ncols2 == 1) && Q->ne[1] > 32/ncols2) {
+             constexpr int cols_per_block = 64;
+             const int nwarps    = ggml_cuda_fattn_tile_get_nthreads (DKQ, DV, cols_per_block, cc) / warp_size;
+             const int nbatch_fa = ggml_cuda_fattn_tile_get_nbatch_fa(DKQ, DV, cols_per_block, cc);
+-- 
+2.53.0
+

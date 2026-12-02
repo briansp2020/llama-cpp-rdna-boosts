@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Wed, 11 Nov 2026 22:34:06 +0000
-Subject: [PATCH 13/45] cuda: fuse decode MoE gate+up+GLU when the GLU output
+Subject: [PATCH 13/51] cuda: fuse decode MoE gate+up+GLU when the GLU output
  overlaps only the unfilled weight copy
 
 At decode the MoE expert cache takes the gate/up weight inputs over, so the
@@ -30,11 +30,11 @@ GGML_MOE_FUSE_COPY_ALIAS=0 disables it (default on).
  1 file changed, 55 insertions(+), 3 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index f98da0c40d..3ebca56ca2 100644
+index 45b048cc56..684f922a98 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -2306,6 +2306,50 @@ static int ggml_cuda_tq_try_fuse(ggml_backend_cuda_context * ctx, const ggml_cgr
-     return last - i;
+@@ -2946,6 +2946,50 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+     }
  }
  
 +// GGML_MOE_FUSE_COPY_ALIAS: the routed gate+up+GLU check of ggml_cuda_can_fuse, except that the GLU
@@ -84,7 +84,7 @@ index f98da0c40d..3ebca56ca2 100644
  int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
  
      if (ggml_cuda_fusion_disabled()) {
-@@ -2928,7 +2972,8 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3383,7 +3427,8 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                  fused_node_count  = 5;
                  break;
              }
@@ -94,7 +94,7 @@ index f98da0c40d..3ebca56ca2 100644
              ggml_tensor * glu  = cgraph->nodes[i + 2];
              ggml_tensor * gate = glu->src[0];
              ggml_tensor * up   = glu->src[1];
-@@ -2939,13 +2984,16 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3394,6 +3439,9 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
              if (!ok) {
                  continue;
              }
@@ -102,9 +102,10 @@ index f98da0c40d..3ebca56ca2 100644
 +                continue;   // copy-alias windows may only take the cache-redirected MMVQ kernel below
 +            }
  
-             const ggml_tensor * src0 = up->src[0];
-             const ggml_tensor * src1 = up->src[1];
-             const ggml_tensor * ids  = up->src[2];
+             // a scaled gate/up pair is NOT fused here (see the bias block above): the scale is a MUL_MAT
+             // operand and this path does not thread it into fusion_data.  TODO #405.
+@@ -3407,7 +3455,7 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+             const ggml_tensor * ids  = up->op == GGML_OP_MUL_MAT_ID ? up->src[2] : nullptr;
  
              // MMB fused MoE gate+up+swiglu (pwilkin port). Prefill-only by the shared predicate.
 -            if (op == GGML_OP_MUL_MAT_ID && ids != nullptr &&
@@ -112,7 +113,7 @@ index f98da0c40d..3ebca56ca2 100644
                      ggml_cuda_mmb_supported_glu(gate->src[0], up->src[0], src1, ids, glu)) {
                  // TODO #327: the in-place contract.  A cache-served (in-place identity) table lives ONLY in the
                  // arena -- the scheduler skipped its copy -- so the fused kernel must read the same arena base
-@@ -2973,7 +3021,7 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3435,7 +3483,7 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                  fused_node_count  = 3;
                  break;
              }
@@ -121,7 +122,7 @@ index f98da0c40d..3ebca56ca2 100644
                  ggml_cuda_mm_fusion_args_host fusion_data{};
                  fusion_data.gate      = gate->src[0];
                  fusion_data.glu_op    = ggml_get_glu_op(glu);
-@@ -3014,7 +3062,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3476,7 +3524,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                      moe_cache_fusion_launched(MOE_CACHE_SERVE_IN_PLACE, 5);
                      fusion_local.gate     = &gate_c;
                      fusion_local.gate_ids = &gate_ids_c;

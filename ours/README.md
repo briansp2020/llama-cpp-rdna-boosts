@@ -1,4 +1,4 @@
-# ours: our production stack on top of the current rdna-boosts release (r383)
+# ours: our production stack on top of the current rdna-boosts release (r400)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. Since r368 it also runs
@@ -6,15 +6,15 @@ Inkling-2-Mini (see *Inkling-2-Mini* below). It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v18-919794500-r383` (upstream llama.cpp `919794500` + this repo's release).
+**Base:** `v18-81a22ceb7-r400` (upstream llama.cpp `81a22ceb7` + this repo's release).
 
 ```
-git checkout 919794500
-bash <path-to-this-repo>/scripts/apply-all.sh .     # the r383 release, branch rdna-boosts
-git am <path-to-this-repo>/ours/*.patch              # 45 patches (0001-0045)
+git checkout 81a22ceb7
+bash <path-to-this-repo>/scripts/apply-all.sh .     # the r400 release, branch rdna-boosts
+git am <path-to-this-repo>/ours/*.patch              # 51 patches (0001-0051)
 ```
 
-Result: tree `362252ce7373`. This is our production build from 2026-12-01 (r383).
+Result: tree `6ede67c6b9b7`. This is our production build from 2026-12-02 (r400).
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/docker-compose.yaml` (our production
 compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
@@ -22,8 +22,8 @@ compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one ste
 ## Performance (r368 + 41, 2026-11-27)
 
 Everything below is one 2x R9700 box running the production configuration (see *Reproducing it*): 256K
-context, 4 slots, MTP speculative decoding (draft n-max 3), greedy requests. Measured on r368 + 41. r369-r383 and NVFP4 on MMB do not
-change these; 0029, 0033, 0037, 0038, 0041 and 0043 raise prefill (1-5 % each, not re-measured here); the r369 + 41 change to 0007 raises 2K-8K prefill by 7-9 % (not re-measured here, see *Validation*).
+context, 4 slots, MTP speculative decoding (draft n-max 3), greedy requests. Measured on r368 + 41. r369-r400 and NVFP4 on MMB do not
+change these; 0028, 0032, 0036, 0037, 0040 and 0042 raise prefill (1-5 % each, not re-measured here); 0044 lowers it 1.2-1.5 %; the r369 + 41 change to 0007 raises 2K-8K prefill by 7-9 % (not re-measured here, see *Validation*).
 
 **Coding-agent depth curve.** This is our replica of the local-llm-benchmarks.dev protocol
 "deterministic-prime-extend-completions-v1" (`bench/llbench.py`). At each depth D, the first D tokens of a
@@ -144,10 +144,8 @@ results for several engines on R9700 cards with its own runner.
   Our code lives in two included files, `moe-expert-tier.inc` and `moe-expert-tier-state.inc`, and runs only for
   sparse (mmap) tables. Pool and pinned tables run the release's own code. The tier code covers the RAM tier, the
   pin budget, KV lending, the fill fence, batched admissions and the device remap for sparse tables.
-- **0003-0026** and **0028-0045** are one feature each, in the order they were added. Since r383 a feature that
+- **0003-0051** are one feature each, in the order they were added. Since r383 a feature that
   grew over several patches is one patch (r382's 56 became 38), and the test-only verify switches are gone.
-- **0027** is the exception: Inkling-2 support, the upstream and Unsloth pieces it needs and our work on it, as one
-  patch. Its switches are listed per piece in the patch's commit message.
 - A fix to one of our patches goes into that patch, not into a new one. A later patch that touches an earlier
   one's code adds a feature of its own, with its own switch.
 - Every behaviour change has an environment switch. The table gives the value that turns it off (or the opt-in).
@@ -183,25 +181,31 @@ results for several engines on R9700 cards with its own runner.
 | 0024 | checkpoint and state copies: a checkpoint's state copy is queued before the next batch and finished after it, so the host-side copy overlaps GPU work (agent turns -11..-12 ms); a state copy larger than the pinned stage (`LLAMA_STATE_ASYNC_MAX_MIB`, 256) runs the batched copy in rounds of the stage size instead of tensor by tensor through pageable memory (350 MiB prompt-cache save 52-68 -> 20-37 ms, its load -26..-32 ms); a fresh large prompt-cache buffer (64 MiB or more) gets n/16 of extra capacity, so the next saves of a growing conversation reuse it (120-130K-token agent-turn saves 0.33-0.37 s -> 0.12-0.13 s). Same bytes | `LLAMA_CKPT_ASYNC=0`, `LLAMA_STATE_ASYNC_ROUNDS=0`, `LLAMA_SERVER_CACHE_SLACK=0` |
 | 0025 | cuda: queued (async) row-block reads without one copy per row. The device that allocated the pinned destination copies 2-D; another device gathers the rows on the device, copies each 16 MiB chunk once and scatters it from a stream callback. Since r364 these reads were one copy per row, which under `-sm tensor` made a ~2 GB agent prompt-cache save take 17-20 s; now 0.17-0.38 s | `GGML_CUDA_ROWS_ASYNC_GATHER=0` |
 | 0026 | cuda: GDN -- a prefill ubatch holding several sequences with snapshot slots (MTP) takes the chunked prefix + sequential tail per sequence, as a single sequence does, instead of the whole sequential kernel; two concurrent fresh prefills -2.5 to -3.5 % wall, single requests unchanged | `GGML_CUDA_GDN_MULTISEQ_TAIL=0` |
-| 0027 | Inkling-2 (`inkling2`, `inkling2_loop`) support and our work on it, as one patch. From upstream llama.cpp: #32694 (Inkling 2 Mini) with #32669, #32763, #32704, #32799, #32855, #32940, #32897, #32751 (tensor split, open), #32218 (DSpark drafter), #33073 (DFlash2). From Unsloth's llama.cpp fork: #385, #395, #396 and the fusions #401, #402, #411, #412, #414. Ours: a leaner Inkling graph, decode fusions (control gate, multi-GEMV, depth mix, conv chain, K/V store, sibling GEMVs), a per-tile skip bitmap and a GQA-3 fold in the flash-attention decode, NVFP4 MMB dequant with register tables and prefetch (as rdna-boosts PR #379), RDNA3-only GEMV changes (not active on RDNA4), and an opt-in KV type for the non-SWA cache. Inkling output differs from mainline llama.cpp at rounding level (KLD 0.0020). Flash-Next output is unchanged (*Validation*) | `LLAMA_INKLING_*`, `GGML_CUDA_FA_DERIVED_TILED=0`, `GGML_CUDA_FA_TILE_GQA3=0`, `GGML_CUDA_MMB_FP4_PERM=0`, more in the commit message; opt-in `LLAMA_KV_BASE_TYPE` |
-| 0028 | mmb: NVFP4 weights take MMB instead of MMQ on RDNA4, dense and routed (the release enables the routed path only with `GGML_CUDA_MMB_ROUTED=1`). Builds on the NVFP4 MMB dequant in 0027 (as rdna-boosts PR #379). Qwen3.8-27B NVFP4 prefill +30-37 %, Inkling-2-Mini +17-37 % (llama-bench pp512/pp2048), decode unchanged; output differs at rounding level (KLD 0.0005 / 0.0020). Other GPUs and other weight types are unchanged | `GGML_CUDA_MMB_NVFP4=0` |
-| 0029 | mmq: the RDNA4 routed compact kernel takes Q5_0 expert tables with the IQ4_NL bands, so prefill reads experts in place instead of gathering the whole table per layer, and skips work that is never written: warps whose rows are all past the tile's live rows, WMMA column groups with no live column (a copy of the loop per live count) and a second K half entirely past the row length (routed MMQ -27 % per launch, prefill +2-3.5 %); bit-identical | `GGML_MMQ_Q5_0_COMPACT=0`, `GGML_CUDA_MMQ_DEADSKIP=0` |
-| 0030 | mmb: MXFP4 dequant with the E2M1 table in registers (the NVFP4 recipe of 0027). An E8M0 x E2M1 product is exact in BF16, so bit-identical (as rdna-boosts PR #395) | `GGML_CUDA_MMB_FP4_PERM=0` |
-| 0031 | cuda: the gfx1201 grid stall pad (one extra block at multiples of 256) is applied on RDNA4 only by default; on gfx1100 the extra block can cost a whole tail round (gemma4 decode +2.2 % on a 7900 XTX). Launch shapes only, bit-identical (as PR #397) | `GGML_CUDA_GRID_STALL_PAD=1` (every arch, the old default), `=0` (nowhere) |
-| 0032 | cuda: three gemma4 decode fusions (as PR #396): at one token the MoE down + weighted-reduction fold reads a per-expert down scale (`ffn_down_exps_s`) through the expert ids, instead of REPEAT + GET_ROWS + an unfused reduction; the Q / K norm+rope pair looks past a plain RMS_NORM (the V norm) between the two chains, so it also forms on the sliding-window layers; the three chained RMS norms at the end of each layer, with the layer-scale MUL, run in one launch. gemma-4-26B-A4B MXFP4 decode +2.1 % and +3.7 % on a 7900 XTX; bit-identical | `GGML_CUDA_MWR_SCALE_IDS=0`, `GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN=0`, `GGML_CUDA_FUSE_NORM3=0` |
-| 0033 | moe cache: prefill staging -- the prefill prefetch's staging buffer is released right after its last reader, so the RAM-tier fill for the next layer starts a layer earlier (pre-MoE stalls 570 -> 83 ms per GPU at 26K, prefill 8K +2.4 %, the first cold request +20 %); at prefill widths one layer's routed host-expert tables share one graph split, so the gate and up run in one graph_compute and the MMQ gate/up pair fusion can fire in prefill; an unused successor expert is staged only up to the MMQ tail pad (512 bytes), not whole (8 x ~386-token prompts +5 %). Bit-identical | `GGML_MOE_PF_EARLY=0`, `GGML_SCHED_MOE_LAYER_SPLIT_PF=0`, `GGML_MOE_PF_TRIM_SUCC=0` |
-| 0034 | cuda: three more gemma4 decode fusions at one token (as PR #402): the attention tail (post-attention norm + residual, router input norm and the two FFN input norms with their Q8_1 rows) in one launch instead of five; the V path (the plain V RMS_NORM deferred behind the Q chain so V, K and Q run as one row-concat GEMV, the V norm in the Q / K norm+rope launch); the next layer's input norm (+ Q8_1) in the rms_norm3 launch of 0032; bit-identical | `GGML_CUDA_FUSE_NORM_HUB=0`, `GGML_CUDA_QK_DEFER_PLAIN=0`, `GGML_CUDA_QK_PAIR_VNORM=0`, `GGML_CUDA_FUSE_NORM4=0` |
-| 0035 | cuda: one-token GLU -> Q8_1 with the exact bytes of quantize_q8_1: the expert down input on RDNA3_0, the dense gate/up + GLU (gemma4's shared MLP) down input on RDNA3_0 and RDNA4, and gemma4's merged expert gate_up weight through the fused MoE gate/up + GLU kernel (two row views of the same weight); bit-identical. 0032, 0034 and 0035: gemma-4-26B-A4B decode +12 % on a 7900 XTX, +9.9 % on an R9700 | `GGML_CUDA_GLU_Q8_1_MOE_RDNA3=0`, `GGML_CUDA_DENSE_GLU_Q8_1TOK=0`, `GGML_CUDA_MOE_MERGED_GLU=0` |
-| 0036 | cuda: on gfx1100, dense mmvq at 2-8 columns uses several rows per block for MXFP4, Q3_K, IQ3_S, IQ3_XXS, IQ2_XXS / XS / S and Q2_K too (each row keeps its thread mapping, K order and reduction). Idea from achyudh/llama.cpp 31e75fe27f; bit-identical | (none; gfx1100 rows table) |
-| 0037 | mmq: on AMD WMMA (RDNA3 / RDNA4) the int32 accumulator starts at the bits of 1.5 * 2^23 and is read back as a float minus that bias, exact for these sums, replacing v_cvt_f32_i32 (which has no dual-issue form). From achyudh/llama.cpp 74404fd087; MoE prefill +1-2 %, bit-identical | (none) |
-| 0038 | mmq: RDNA4 routed MoE MMQ -- gate/up tile loaders pipelined (raw fetch one K step ahead, half-K x tile, y tile prefetched, 128-bit write-back), down at I = 64 with split J and a one-shot K tail. Found with AMD Hyperloom KernelForge (bit-exact campaigns on the Flash-Next per-GPU shapes), merged by hand and reviewed. Prefill +3.6 % (63K), +2.4 % (4K), decode unchanged; bit-identical | `GGML_CUDA_DISABLE_MMQ_ROUTED=1` (the whole routed compact path) |
-| 0039 | cuda: CUDA graph chunks of 1024 nodes on RDNA3_0 (gfx1100 gemma-4-26B-A4B decode tg128 +0.3 %, Qwen3-30B-A3B +1.2 %); other archs keep 512. Found with AMD Hyperloom KernelForge | `GGML_CUDA_GRAPH_CHUNK_SIZE=512` |
-| 0040 | cuda: on RDNA3_0 the 1-token dense Q8_0 gate/up + GLU and the down projection run in one launch (the down blocks wait for each 32-row group of the GLU Q8_1 they read); gemma-4-26B-A4B tg128 +0.6 % on gfx1100; bit-identical. Found with AMD Hyperloom KernelForge | `GGML_CUDA_GLU_DOWN_1TOK=0` |
-| 0041 | mmq: RDNA4 dense Q6_K -- the x tile one K half at a time, the next K step's raw words prefetched into registers, scales stored as float(sc) * d, a Q6_K tile config with 3 blocks per WGP. Production prefill +2.6 % at 63K, +1.6 % at 4K, decode unchanged; bit-identical. Found with AMD Hyperloom KernelForge | (none) |
-| 0042 | mmvq: RDNA4 dense Q6_K at verify widths (2-8 tokens) issues the next K step's weight loads before this step's dot products and runs two rows per block; bit-identical. Found with AMD Hyperloom KernelForge | (none) |
-| 0043 | mmq: RDNA4 Q8_0 -- the next K step's x words and y half held in registers across the WMMA work, one K half of the x tile in LDS, dense J=64 / J=112 tiles (with 0042: production prefill +2-2.6 %); bit-identical. Found with AMD Hyperloom KernelForge | (none) |
-| 0044 | mmb: RDNA4 NVFP4 MoE prefill -- E2M1 dequant through `v_cvt_pk_f32_fp8`, weights and activations prefetched two K steps ahead, a half-K LDS tile, big and small routed tiles in one launch, and three epilogue fusions on the Inkling MoE graph (per-expert weight scale, + the weighted reduction, gate_up + scale + SiTU writing the down GEMM's BF16 input); the fusions stand down when the MoE cache has routed tables. Inkling-2-Mini prefill +4-6 % up to 32K (2x R9700), decode unchanged; bit-identical. Found with AMD Hyperloom KernelForge | `GGML_CUDA_MMB_NVFP4=0` (the whole NVFP4 MMB path) |
-| 0045 | mmq: RDNA3_0 routed NVFP4 prefill -- compact tiles (one per expert and 128-column block), the next K tile prefetched into registers, a biased i32 WMMA accumulator, a half-K weight tile with 3 blocks per WGP; Inkling-2-Mini UD-IQ4_XS pp2048 +20.7 % on a 7900 XTX, tg unchanged; bit-identical. Found with AMD Hyperloom KernelForge | (none) |
+| 0027 | mmb: NVFP4 weights take MMB instead of MMQ on RDNA4, dense and routed (the release enables the routed path only with `GGML_CUDA_MMB_ROUTED=1`). Builds on the release's NVFP4 MMB dequant (rdna-boosts PR #379). Qwen3.8-27B NVFP4 prefill +30-37 %, Inkling-2-Mini +17-37 % (llama-bench pp512/pp2048), decode unchanged; output differs at rounding level (KLD 0.0005 / 0.0020). Other GPUs and other weight types are unchanged | `GGML_CUDA_MMB_NVFP4=0` |
+| 0028 | mmq: the RDNA4 routed compact kernel takes Q5_0 expert tables with the IQ4_NL bands, so prefill reads experts in place instead of gathering the whole table per layer, and skips work that is never written: warps whose rows are all past the tile's live rows, WMMA column groups with no live column (a copy of the loop per live count) and a second K half entirely past the row length (routed MMQ -27 % per launch, prefill +2-3.5 %); bit-identical | `GGML_MMQ_Q5_0_COMPACT=0`, `GGML_CUDA_MMQ_DEADSKIP=0` |
+| 0029 | mmb: MXFP4 dequant with the E2M1 table in registers (the NVFP4 recipe of 0027). An E8M0 x E2M1 product is exact in BF16, so bit-identical (as rdna-boosts PR #395) | `GGML_CUDA_MMB_FP4_PERM=0` |
+| 0030 | cuda: the gfx1201 grid stall pad (one extra block at multiples of 256) is applied on RDNA4 only by default; on gfx1100 the extra block can cost a whole tail round (gemma4 decode +2.2 % on a 7900 XTX). Launch shapes only, bit-identical (as PR #397) | `GGML_CUDA_GRID_STALL_PAD=1` (every arch, the old default), `=0` (nowhere) |
+| 0031 | cuda: three gemma4 decode fusions (as PR #396): at one token the MoE down + weighted-reduction fold reads a per-expert down scale (`ffn_down_exps_s`) through the expert ids, instead of REPEAT + GET_ROWS + an unfused reduction; the Q / K norm+rope pair looks past a plain RMS_NORM (the V norm) between the two chains, so it also forms on the sliding-window layers; the three chained RMS norms at the end of each layer, with the layer-scale MUL, run in one launch. gemma-4-26B-A4B MXFP4 decode +2.1 % and +3.7 % on a 7900 XTX; bit-identical | `GGML_CUDA_MWR_SCALE_IDS=0`, opt-in `GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN=1` (since r400), `GGML_CUDA_FUSE_NORM3=0` |
+| 0032 | moe cache: prefill staging -- the prefill prefetch's staging buffer is released right after its last reader, so the RAM-tier fill for the next layer starts a layer earlier (pre-MoE stalls 570 -> 83 ms per GPU at 26K, prefill 8K +2.4 %, the first cold request +20 %); at prefill widths one layer's routed host-expert tables share one graph split, so the gate and up run in one graph_compute and the MMQ gate/up pair fusion can fire in prefill; an unused successor expert is staged only up to the MMQ tail pad (512 bytes), not whole (8 x ~386-token prompts +5 %). Bit-identical | `GGML_MOE_PF_EARLY=0`, `GGML_SCHED_MOE_LAYER_SPLIT_PF=0`, `GGML_MOE_PF_TRIM_SUCC=0` |
+| 0033 | cuda: three more gemma4 decode fusions at one token (as PR #402): the attention tail (post-attention norm + residual, router input norm and the two FFN input norms with their Q8_1 rows) in one launch instead of five; the V path (the plain V RMS_NORM deferred behind the Q chain so V, K and Q run as one row-concat GEMV, the V norm in the Q / K norm+rope launch); the next layer's input norm (+ Q8_1) in the rms_norm3 launch of 0031; bit-identical | `GGML_CUDA_FUSE_NORM_HUB=0`, `GGML_CUDA_QK_DEFER_PLAIN=0`, `GGML_CUDA_QK_PAIR_VNORM=0`, `GGML_CUDA_FUSE_NORM4=0` |
+| 0034 | cuda: one-token GLU -> Q8_1 with the exact bytes of quantize_q8_1: the expert down input on RDNA3_0, the dense gate/up + GLU (gemma4's shared MLP) down input on RDNA3_0 and RDNA4, and gemma4's merged expert gate_up weight through the fused MoE gate/up + GLU kernel (two row views of the same weight); bit-identical. 0031, 0033 and 0034: gemma-4-26B-A4B decode +12 % on a 7900 XTX, +9.9 % on an R9700 | `GGML_CUDA_GLU_Q8_1_MOE_RDNA3=0`, `GGML_CUDA_DENSE_GLU_Q8_1TOK=0`, `GGML_CUDA_MOE_MERGED_GLU=0` |
+| 0035 | cuda: on gfx1100, dense mmvq at 2-8 columns uses several rows per block for MXFP4, Q3_K, IQ3_S, IQ3_XXS, IQ2_XXS / XS / S and Q2_K too (each row keeps its thread mapping, K order and reduction). Idea from achyudh/llama.cpp 31e75fe27f; bit-identical | (none; gfx1100 rows table) |
+| 0036 | mmq: on AMD WMMA (RDNA3 / RDNA4) the int32 accumulator starts at the bits of 1.5 * 2^23 and is read back as a float minus that bias, exact for these sums, replacing v_cvt_f32_i32 (which has no dual-issue form). From achyudh/llama.cpp 74404fd087; MoE prefill +1-2 %, bit-identical | (none) |
+| 0037 | mmq: RDNA4 routed MoE MMQ -- gate/up tile loaders pipelined (raw fetch one K step ahead, half-K x tile, y tile prefetched, 128-bit write-back), down at I = 64 with split J and a one-shot K tail. Found with AMD Hyperloom KernelForge (bit-exact campaigns on the Flash-Next per-GPU shapes), merged by hand and reviewed. Prefill +3.6 % (63K), +2.4 % (4K), decode unchanged; bit-identical | `GGML_CUDA_DISABLE_MMQ_ROUTED=1` (the whole routed compact path) |
+| 0038 | cuda: CUDA graph chunks of 1024 nodes on RDNA3_0 (gfx1100 gemma-4-26B-A4B decode tg128 +0.3 %, Qwen3-30B-A3B +1.2 %); other archs keep 512. Found with AMD Hyperloom KernelForge | `GGML_CUDA_GRAPH_CHUNK_SIZE=512` |
+| 0039 | cuda: on RDNA3_0 the 1-token dense Q8_0 gate/up + GLU and the down projection run in one launch (the down blocks wait for each 32-row group of the GLU Q8_1 they read); gemma-4-26B-A4B tg128 +0.6 % on gfx1100; bit-identical. Found with AMD Hyperloom KernelForge | `GGML_CUDA_GLU_DOWN_1TOK=0` |
+| 0040 | mmq: RDNA4 dense Q6_K -- the x tile one K half at a time, the next K step's raw words prefetched into registers, scales stored as float(sc) * d, a Q6_K tile config with 3 blocks per WGP. Production prefill +2.6 % at 63K, +1.6 % at 4K, decode unchanged; bit-identical. Found with AMD Hyperloom KernelForge | (none) |
+| 0041 | mmvq: RDNA4 dense Q6_K at verify widths (2-8 tokens) issues the next K step's weight loads before this step's dot products and runs two rows per block; bit-identical. Found with AMD Hyperloom KernelForge | (none) |
+| 0042 | mmq: RDNA4 Q8_0 -- the next K step's x words and y half held in registers across the WMMA work, one K half of the x tile in LDS, dense J=64 / J=112 tiles (with 0041: production prefill +2-2.6 %); bit-identical. Found with AMD Hyperloom KernelForge | (none) |
+| 0043 | mmq: RDNA3_0 routed NVFP4 prefill -- compact tiles (one per expert and 128-column block), the next K tile prefetched into registers, a biased i32 WMMA accumulator, a half-K weight tile with 3 blocks per WGP, the per-expert NVFP4 weight scale in the epilogue; Inkling-2-Mini UD-IQ4_XS pp2048 +20.7 % on a 7900 XTX, tg unchanged; bit-identical. Found with AMD Hyperloom KernelForge | (none) |
+| 0044 | cuda: the release's GDN direct conv declines when its output shares memory with x or the conv state, and the kernel's state pointer drops `__restrict__` (an in-place snapshot destination may alias it); the PLE conv gets the same guard. Under `-sm tensor` the conv output was placed over x, the 128-token tiles raced and two identical runs gave different logits (rdna-boosts issue #407). The plain chain runs instead, with the output of `GGML_CUDA_DISABLE_CONV_FUSION=1`; `-sm layer` keeps the fold. Prefill under `-sm tensor` -1.2 to -1.5 % | (none) |
+| 0045 | cuda: an FP8 (E4M3) weight GEMM without a native FP8 path (all of HIP) runs cuBLAS / hipBLAS at BF16 instead of F16: the per-tensor scale comes after the GEMM, and the unscaled E4M3 values overflowed F16 (Qwen3.8-27B-NVFP4-QAD, whose attention is E4M3: NaN logits on prompts past the MMVF band) | `GGML_CUDA_CUBLAS_COMPUTE_TYPE` overrides |
+| 0046 | cuda: the release's dense SWIGLU -> MMQ fold applies the NVFP4 per-tensor weight scale of the down projection in the MMQ epilogue (it was skipped: Qwen3.8-27B-NVFP4-QAD perplexity in the millions); any other scale form stands the fold down | (none) |
+| 0047 | Inkling 2: the short conv fusion reads the conv state in place (the release's graph reads the past from the cell the new state is stored over, so the fusion never formed); the convs with input-dependent taps keep the unfused ops; bit-identical | `GGML_CUDA_INKLING2_CONV_IN_PLACE=0` |
+| 0048 | Inkling 2: on RDNA3_0 each layer's relative-bias table (a MUL_MAT through MMVF, then the sinks subtraction) runs in one launch (MMVF took ~3 ms per prefill layer, 13.5 % of a 16K prefill); bit-identical | `GGML_CUDA_INKLING2_REL_TABLE=0` |
+| 0049 | llama: the Inkling 2 relative-position bias index is written in place, from cell positions read once per stream, over up to 8 threads (it was a fresh vector of ~70M entries per ubatch at 2048 tokens and 32K context); the same values; 7900 XTX pp2048 at 16K / 32K +12 % / +11 % | (none) |
+| 0050 | flash attention: on RDNA3_0 the D = 128 indexed-bias tile runs 64 columns instead of the 8-column HIP cap (upstream #33063), so each K/V tile serves 8x the queries; Inkling-2-Mini pp2048 at 16K / 32K +9 % / +49 % on a 7900 XTX. Not bit-identical (KLD 0.0020 against the 8-column tile); other archs keep the cap | `GGML_CUDA_FATTN_TILE_BIAS64=0` |
+| 0051 | mmvq-moe: on RDNA3_0 a row whose 2-row block leaves the last (row, K-block) pass partly idle takes 4 or 8 rows per block (Inkling NVFP4 gate/up -> 4, down -> 8); Inkling-2-Mini tg128 +4.7 % on a 7900 XTX; bit-identical | `GGML_CUDA_MOE_RPB_PACK=0` |
 
 ## Settings that matter for this series
 
@@ -231,7 +235,14 @@ With 57.6 GiB of host experts, the expert cache holds 68.2 % in VRAM.
 
 ## Inkling-2-Mini
 
-Same box and build (r368 + 42); `-sm tensor` over both GPUs, all weights in VRAM.
+Since r400 Inkling-2 support is the release's (upstream llama.cpp's Inkling 2). Our r383 Inkling patch (0027) and
+its RDNA4 NVFP4 MMB prefill (0044) are dropped; 0047-0051 carry part of that work over, measured on RDNA3_0. On a
+7900 XTX (one GPU) r400 + 51 against the plain r400 release: tg128 47.8 -> 64.4 t/s, pp2048 2021 -> 2537,
+pp2048 at 16K 1288 -> 1698, at 32K 765 -> 1295 (r383 + 45 in an earlier session on the same card: 90.1 / 3065 /
+2560 / 2229). The rest of this section was measured on r368 + 42 with the dropped patch and is not re-measured on
+r400.
+
+r368 + 42: same box; `-sm tensor` over both GPUs, all weights in VRAM.
 
 **Model.** Unsloth `unsloth/Inkling-2-Mini-GGUF`, unmodified: `Inkling-2-Mini-UD-Q8_K_XL.gguf` (sha256 `2da51788d43a17e1f033bec420fa83ba9cb87ac1f0130dc9135a4d2ed2678b68`)
 and, for speculative decoding, the DSpark drafter `dspark-Inkling-2-Mini-Q8_0.gguf` from the repository root
@@ -245,7 +256,7 @@ llama-server -m Inkling-2-Mini-UD-Q8_K_XL.gguf -c 135168 -ngl 99 -sm tensor -fa 
   -md dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2
 ```
 
-No environment variables are needed: the Inkling settings in 0027 are on by default. KV cache F16.
+No environment variables were needed: that patch's Inkling settings were on by default. KV cache F16.
 
 **Depth curve** (`bench/llbench.py`, same protocol as above, one slot):
 
@@ -263,7 +274,26 @@ Greedy text with DSpark is not byte-identical to greedy text without it: the dra
 which rounds differently from one token at a time (on a 7900 XTX: next-token KLD 0.0015, 98.6 % same top token), so
 compare the two by KLD, not by hashes.
 
-## Validation (r383 + 45, 2026-12-01)
+## Validation (r400 + 51, 2026-12-02)
+
+- Rebased from r383 onto r400 (upstream `81a22ceb7`). Upstream now has Inkling 2, so our Inkling patch (r383 0027)
+  and its RDNA4 NVFP4 MMB prefill (r383 0044) are dropped; the other 43 carry over in the same order, and 0043 now
+  applies the per-expert NVFP4 weight scale. New: 0044 (GDN direct conv overlap guard, rdna-boosts issue #407),
+  0045-0046 (Qwen3.8-27B-NVFP4-QAD: FP8 GEMMs at BF16, the NVFP4 scale in the dense SWIGLU -> MMQ fold), 0047-0051
+  (Inkling 2 on RDNA3_0).
+- gemma4: the release's MoE down + weighted-reduction fold is not bit-identical to the unfused chain and forms per
+  layer by an address test (rdna-boosts issue #408), so the r400 Q / K rotate order moved gemma output under 0031's
+  skip-plain pair; that pair is now opt-in (`GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN=1`, gemma decode -4.7 % without it).
+- The 7-model comparison with the release (Qwen3.8-27B-NVFP4-QAD in place of the NVFP4 GGUF the release no longer
+  loads): PASS (0 problems, 0 warnings); 0 GPU faults. Inkling-2-Mini on the R9700: the same output as the release
+  with `GGML_CUDA_MMB_NVFP4=0`.
+- Production configuration: greedy, the 512-token prompt set and the 4K prompt give the same text as r383 + 45;
+  0 GPU faults.
+- Overnight stress (four 30-minute sessions, including the production configuration with the 259.6K-token needle
+  every round): 0 greedy mismatches, the needle answered correctly every round, 0 GPU faults. Production
+  configuration: prefill 31.5K ~4,250-4,300 t/s, 159K ~4,045-4,060 t/s.
+
+### r383 + 45 (2026-12-01)
 
 - Cleanup on r382 first, same tree: each feature that had grown over several patches is now one patch (56 -> 38),
   test-only verify switches removed, commit messages without local notes. Then rebased onto r383, which moves the

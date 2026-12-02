@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 24 Nov 2026 18:48:48 +0000
-Subject: [PATCH 23/45] meta: cheaper split-state misses -- lean source states,
+Subject: [PATCH 23/51] meta: cheaper split-state misses -- lean source states,
  derived assume_sync=false states, walk pruned per buffer (GGML_META_SS_LEAN /
  _DERIVE / _PRUNE_XBUF=0: off)
 
@@ -29,14 +29,14 @@ median -20..-65 ms, 63k-token prefill -1.0 %, 4.2k first token -4..-19 ms; outpu
 agent turns with checkpoint-restore branches, 4.2k and short prompts, 512-token decode); GGML_META_SS_VERIFY=1 arms:
 no stale entry, no derived entry differing.
 ---
- ggml/src/ggml-backend-meta.cpp | 116 +++++++++++++++++++++++++++++++--
- 1 file changed, 110 insertions(+), 6 deletions(-)
+ ggml/src/ggml-backend-meta.cpp | 115 +++++++++++++++++++++++++++++++--
+ 1 file changed, 110 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index 7e24171c67..2a34cea213 100644
+index 90e315bac9..e949c33175 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -1179,6 +1179,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(co
+@@ -1184,6 +1184,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(co
  // dense layer under `-sm tensor`, i.e. a --fit that reduced n_gpu_layers): the split-state walk then
  // inspects the classic attention `ggml_view_4d` -> `ggml_permute` pair and aborted on the unallocated
  // intermediate view (issue #170).
@@ -49,11 +49,11 @@ index 7e24171c67..2a34cea213 100644
  static ggml_backend_buffer_t ggml_backend_meta_view_chain_buffer(const struct ggml_tensor * tensor) {
      while (tensor != nullptr && tensor->buffer == nullptr && tensor->view_src != nullptr) {
          tensor = tensor->view_src;
-@@ -1823,13 +1829,56 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1870,12 +1876,56 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
              return ret;
          }
  
--        std::vector<ggml_backend_meta_split_state> src_ss(GGML_MAX_SRC, {GGML_BACKEND_SPLIT_AXIS_NONE, {0}, {1}, 1});
+-        std::vector<ggml_backend_meta_split_state> src_ss(GGML_MAX_SRC, {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1});
 +        // GGML_META_SS_LEAN (on unless 0): a miss used to build its GGML_MAX_SRC source states as a
 +        // fresh heap vector of whole ~2.1 KiB states (each zero-filled, then overwritten by a whole-struct copy), and
 +        // those bulk fills were most of the miss path's time.  Every reader of a state indexes ne[s*n_bufs + j] with
@@ -75,14 +75,13 @@ index 7e24171c67..2a34cea213 100644
 +                src_ss_pool.emplace_back(new std::vector<ggml_backend_meta_split_state>(GGML_MAX_SRC));
 +            }
 +        } else {
-+            src_ss_own.assign(GGML_MAX_SRC, {GGML_BACKEND_SPLIT_AXIS_NONE, {0}, {1}, 1});
++            src_ss_own.assign(GGML_MAX_SRC, {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1});
 +        }
 +        std::vector<ggml_backend_meta_split_state> & src_ss = ss_lean ? *src_ss_pool[src_ss_depth] : src_ss_own;
 +        const src_ss_depth_guard src_ss_depth_hold(ss_lean);
 +        const size_t n_used_max = 16 * n_bufs <= sizeof(src_ss[0].ne) / sizeof(src_ss[0].ne[0]) ? 16 * n_bufs : sizeof(src_ss[0].ne) / sizeof(src_ss[0].ne[0]);
          for (size_t i = 0; i < GGML_MAX_SRC; i++) {
              if (tensor->src[i] == nullptr || tensor->src[i] == tensor) {
--                src_ss[i] = {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
 +                if (ss_lean) {
 +                    ggml_backend_meta_split_state & d = src_ss[i];
 +                    d.axis       = GGML_BACKEND_SPLIT_AXIS_UNKNOWN;
@@ -109,7 +108,7 @@ index 7e24171c67..2a34cea213 100644
              GGML_ASSERT(src_ss[i].axis != GGML_BACKEND_SPLIT_AXIS_UNKNOWN);
          }
  
-@@ -2204,9 +2253,26 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -2315,9 +2365,26 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
  
      // Current-version cache test, used only to prune the walk (a false negative just visits a node that
      // the nested lookup then resolves from another version, so pruning is always safe).
@@ -137,7 +136,7 @@ index 7e24171c67..2a34cea213 100644
          const auto itc = c.find(k);
          return itc != c.end() && memcmp(itc->second.bytes, (const char *) t, sizeof(itc->second.bytes)) == 0;
      };
-@@ -2305,8 +2371,46 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -2416,8 +2483,46 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
      const bool verify_hit = it != cache->end() && ss_verify && !ss_verify_active;
      if (it == cache->end() || verify_hit) {
          ss_verify_active = ss_verify_active || verify_hit;   // the recomputation's own source lookups are not verified

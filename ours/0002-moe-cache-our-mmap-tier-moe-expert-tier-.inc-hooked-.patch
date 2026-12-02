@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 03:54:06 +0000
-Subject: [PATCH 02/45] moe cache: our mmap tier (moe-expert-tier*.inc), hooked
+Subject: [PATCH 02/51] moe cache: our mmap tier (moe-expert-tier*.inc), hooked
  into Stew's moe-expert-cache.cu
 
 * moe cache: stage 0: our mmap code in moe-expert-tier*.inc, not yet hooked in
@@ -59,10 +59,10 @@ Folded in: moe cache: r299 merge fixes for the mmap tier (Stew TODO #327 / #335 
  create mode 100644 ggml/src/ggml-cuda/moe-expert-tier.inc
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index f7f81be3c1..33c58fcb0f 100644
+index 1173c9c008..e7e52b5e0b 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -7926,7 +7926,19 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -7909,7 +7909,19 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
          // TODO #335/#336: the cache declined this table.  If a take-over hook had told the scheduler to skip
          // `input_cpy` for it (and the slab then took its arena before this launch), that buffer holds stale or
          // uninitialised bytes; re-fill it from the host master.  No promise outstanding -> no work.

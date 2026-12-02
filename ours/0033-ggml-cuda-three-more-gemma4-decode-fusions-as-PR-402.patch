@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 06:20:02 -0800
-Subject: [PATCH 34/45] ggml-cuda: three more gemma4 decode fusions (as PR
+Subject: [PATCH 33/51] ggml-cuda: three more gemma4 decode fusions (as PR
  #402): attention-tail norm hub, V path with the Q / K launches, next layer's
  input norm in the rms_norm3 launch
 
@@ -56,19 +56,19 @@ gemma-4-26B-A4B MXFP4_MOE decode, 7900 XTX: 475 -> 446 launches per token.
 GGML_CUDA_FUSE_NORM4: unset = RDNA3_0 and RDNA4 (bit-compared there), 1 = every arch, 0 = off.
 ---
  ggml/src/ggml-cuda/common.cuh            |   2 +
- ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu |  84 +++++-
+ ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu |  84 ++++-
  ggml/src/ggml-cuda/ggml-cuda.cu          |  81 ++++-
- ggml/src/ggml-cuda/norm.cu               | 361 ++++++++++++++++++++++-
+ ggml/src/ggml-cuda/norm.cu               | 377 ++++++++++++++++++++++-
  ggml/src/ggml-cuda/norm.cuh              |   5 +
  ggml/src/ggml-cuda/rope.cu               |  49 ++-
  ggml/src/ggml-cuda/rope.cuh              |   3 +-
- 7 files changed, 569 insertions(+), 16 deletions(-)
+ 7 files changed, 581 insertions(+), 20 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index e4f0b116b6..4dc0c06cfb 100644
+index e1e9108b78..065851eb38 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1963,6 +1963,8 @@ struct ggml_backend_cuda_context {
+@@ -1996,6 +1996,8 @@ struct ggml_backend_cuda_context {
      const ggml_cgraph * qk_pend_graph = nullptr;
      int                 qk_pend_i     = -1;
      int                 qk_pend_j     = -1;
@@ -78,10 +78,10 @@ index e4f0b116b6..4dc0c06cfb 100644
      int * moe_red_counters() {
          if (moe_red_cnt == nullptr) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index d2a420ad74..4f939ea181 100644
+index 44e07c07af..3671179179 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -1249,6 +1249,66 @@ static bool ggml_cuda_rope_set_rows_v_ok(const ggml_cgraph * cgraph, const int i
+@@ -1260,6 +1260,66 @@ static bool ggml_cuda_rope_set_rows_v_ok(const ggml_cgraph * cgraph, const int i
      return true;
  }
  
@@ -148,7 +148,7 @@ index d2a420ad74..4f939ea181 100644
  // The K path's rms_norm_mul_rope + FWHT (above) followed by its KV-cache write, RESHAPE, VIEW, SET_ROWS (the cache's
  // quant type), and usually by the V write, VIEW, SET_ROWS of the V row rotated earlier: the fused kernel writes both
  // cache rows with the cache's own group quantizer, so the two set_rows launches go away.  Returns the number of fused
-@@ -2843,13 +2903,19 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3134,13 +3194,19 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return n_mwr;
      }
  
@@ -170,7 +170,7 @@ index d2a420ad74..4f939ea181 100644
      if (const int n_add_rms_q8 = ggml_cuda_add_rms_q8_1_try_fuse(*cuda_ctx, cgraph, i)) {
          return n_add_rms_q8;
      }
-@@ -3981,10 +4047,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -4075,10 +4141,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          if (cuda_ctx->qk_pend_graph == cgraph && cuda_ctx->qk_pend_j == i) {
              const int qi = cuda_ctx->qk_pend_i;
              const bool with_v = kv_allow_v && ggml_cuda_rope_set_rows_v_ok(cgraph, i);
@@ -189,7 +189,7 @@ index d2a420ad74..4f939ea181 100644
              return with_v ? 6 : 4;
          }
          if (kv_allow_v && ggml_cuda_rope_set_rows_v_ok(cgraph, i)) {
-@@ -4012,6 +4085,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -4106,6 +4179,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
              cuda_ctx->qk_pend_graph = cgraph;
              cuda_ctx->qk_pend_i     = i;
              cuda_ctx->qk_pend_j     = j;
@@ -202,12 +202,12 @@ index d2a420ad74..4f939ea181 100644
          }
          ggml_cuda_op_rms_norm_mul_rope_fused(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2], nullptr);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 30162ed0e9..1956d55045 100644
+index 7b471b009a..482a7a94cd 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -10857,6 +10857,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -10935,6 +10935,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
          // GGML_CUDA_QK_ROTATE_HADAMARD=0: off (the Q chain then ends at its ROPE, as before).
-         static const bool qk_skip_plain = [] { const char * e = getenv("GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN"); return e == nullptr || atoi(e) != 0; }();
+         static const bool qk_skip_plain = [] { const char * e = getenv("GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN"); return e != nullptr && atoi(e) != 0; }();
          static const bool qk_rotate_had = [] { const char * e = getenv("GGML_CUDA_QK_ROTATE_HADAMARD"); return e == nullptr || atoi(e) != 0; }();
 +        // gemma4: the plain V norm sits between the V and K projections, so the row concat takes K and Q but not V.  In
 +        // 1-token graphs defer it (and anything reading it) behind the Q chain like a Hadamard rotation: V, K and Q then
@@ -217,7 +217,7 @@ index 30162ed0e9..1956d55045 100644
          const auto is_had = [](const ggml_tensor * t) {
              return t->op == GGML_OP_MUL_MAT && ggml_get_op_params_i32(t, 1) == GGML_HINT_SRC0_IS_HADAMARD;
          };
-@@ -10912,9 +10917,21 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -10990,9 +10995,21 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
              // reads one of those are deferred behind the Q chain; the projections stay in front of it.
              bool late[16] = {};
              bool any_late = false;
@@ -240,7 +240,7 @@ index 30162ed0e9..1956d55045 100644
                      for (int s = 0; s < GGML_MAX_SRC && n[k]->src[s] && !l; ++s) {
                          for (int m = q_end + 1; m < k && !l; ++m) {
                              l = late[m - q_end - 1] && n[k]->src[s] == n[m];
-@@ -10972,6 +10989,68 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -11050,6 +11067,68 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
              i = j + 2;
          }
  
@@ -310,17 +310,16 @@ index 30162ed0e9..1956d55045 100644
          // its RESHAPE + ROPE before the V and K projections over the same input, so the decode fusion
          // (ggml_cuda_tq_try_fuse) could take only V and K.  Move the V / K projections (MUL_MAT + the RESHAPE / VIEW of
 diff --git a/ggml/src/ggml-cuda/norm.cu b/ggml/src/ggml-cuda/norm.cu
-index 3700aa6204..9131a9406d 100644
+index 4a4582008f..9d61f58706 100644
 --- a/ggml/src/ggml-cuda/norm.cu
 +++ b/ggml/src/ggml-cuda/norm.cu
-@@ -1543,20 +1543,41 @@ int ggml_cuda_add_rms_q8_1_try_fuse(ggml_backend_cuda_context & ctx, const ggml_
+@@ -1638,19 +1638,41 @@ int ggml_cuda_add_rms_q8_1_try_fuse(ggml_backend_cuda_context & ctx, const ggml_
      return 0;
  }
  
 -// rms_norm + norm-weight MUL whose output feeds an mmvq matmul: fold the Q8_1 quantize into the norm
 -// kernel and pre-fill the matmul quantize cache.  GGML_CUDA_DISABLE_NORM_Q8_1=1 turns it off.
--// RMS_NORM, MUL at node i with a quantized-GEMV consumer within 32 nodes (the condition of ggml_cuda_norm_q8_1_try_fuse)
--static bool norm_q8_1_match(const ggml_cgraph * cgraph, int i) {
+-int ggml_cuda_norm_q8_1_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
 +// RMS_NORM at node i is one of the two FFN input norms that graph_optimize moved behind gemma4's router norm
 +// (ggml-cuda.cu, the norm hub reorder): RMS_NORM(h) SCALE MUL [RMS_NORM(h) MUL] then this one, h = its input.
 +static bool norm_hub_moved_pair(const ggml_cgraph * cgraph, int i) {
@@ -342,15 +341,17 @@ index 3700aa6204..9131a9406d 100644
 +// ggml_cuda_norm_q8_1_try_fuse; 32, or GGML_CUDA_NORM_HUB_WINDOW for a pair the norm hub reorder moved)
 +static bool norm_q8_1_match(const ggml_cgraph * cgraph, int i, int window = 32) {
      static const bool disable_norm_q8_1 = [] { const char * e = getenv("GGML_CUDA_DISABLE_NORM_Q8_1"); return e != nullptr && std::atoi(e); }();
-     const ggml_tensor * node = cgraph->nodes[i];
+-    ggml_tensor * node = cgraph->nodes[i];
++    const ggml_tensor * node = cgraph->nodes[i];
      if (disable_norm_q8_1 || node->op != GGML_OP_RMS_NORM || i + 1 >= cgraph->n_nodes) {
-         return false;
-     }
+-        return 0;
++        return false;
++    }
 +    // the reorder moved this pair only if all its consumers sat within the 32 nodes behind its old place, so the
 +    // wider window sees the same consumers (and gives the same answer) as before the move
 +    if (norm_hub_moved_pair(cgraph, i)) {
 +        window = GGML_CUDA_NORM_HUB_WINDOW;
-+    }
+     }
      const ggml_tensor * mul = cgraph->nodes[i + 1];
      if (mul->op != GGML_OP_MUL || mul->src[0] != node) {
          return 0;
@@ -360,16 +361,31 @@ index 3700aa6204..9131a9406d 100644
      for (int j = i + 2; j < scan_end; ++j) {
          const ggml_tensor * n = cgraph->nodes[j];
          const ggml_tensor * n_src1 = n->src[1];
-@@ -1578,6 +1599,8 @@ static bool norm_q8_1_match(const ggml_cgraph * cgraph, int i) {
-     return false;
- }
- 
+@@ -1666,11 +1688,20 @@ int ggml_cuda_norm_q8_1_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgr
+                 node->ne[0] % QK8_1 == 0 &&
+                 ggml_cuda_should_fuse_mul_mat_vec_q(n, true) &&
+                 mmid_single) {
+-            ggml_cuda_op_rms_norm_q8_1(ctx, node, mul);
+-            return 1;
++            return true;
+         }
+     }
+-    return 0;
++    return false;
++}
++
 +// rms_norm + norm-weight MUL whose output feeds an mmvq matmul: fold the Q8_1 quantize into the norm
 +// kernel and pre-fill the matmul quantize cache.  GGML_CUDA_DISABLE_NORM_Q8_1=1 turns it off.
- int ggml_cuda_norm_q8_1_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
-     if (!norm_q8_1_match(cgraph, i)) {
-         return 0;
-@@ -1950,7 +1973,9 @@ template <int block_size>
++int ggml_cuda_norm_q8_1_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
++    if (!norm_q8_1_match(cgraph, i)) {
++        return 0;
++    }
++    ggml_cuda_op_rms_norm_q8_1(ctx, cgraph->nodes[i], cgraph->nodes[i + 1]);
++    return 1;
+ }
+ // Pair of L2 norms over two views of the same tensor (the SSM conv output q/k slices).  The view
+ // source is an external compute tensor, so the subgraph helper cannot express the pattern.
+@@ -1831,7 +1862,9 @@ template <int block_size>
  static __global__ void rms_norm3_f32(const float * a, const float * b, const float * r,
                                       const float * m1, const float * m2, const float * m3, const float * s, float * dst,
                                       const int ncols, const int64_t sa, const int64_t sb, const int64_t sr,
@@ -380,7 +396,7 @@ index 3700aa6204..9131a9406d 100644
      ggml_cuda_pdl_lc();
      const int row = blockIdx.x;
      const int tid = threadIdx.x;
-@@ -2009,7 +2034,50 @@ static __global__ void rms_norm3_f32(const float * a, const float * b, const flo
+@@ -1890,7 +1923,50 @@ static __global__ void rms_norm3_f32(const float * a, const float * b, const flo
                  asm volatile("" : "+v"(v));
                  v = v * s[0];
              }
@@ -431,7 +447,7 @@ index 3700aa6204..9131a9406d 100644
          }
      }
  }
-@@ -2113,11 +2181,288 @@ int ggml_cuda_rms_norm3_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgr
+@@ -1994,11 +2070,288 @@ int ggml_cuda_rms_norm3_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgr
      memcpy(&eps2, n[2]->op_params, sizeof(float));
      memcpy(&eps3, n[5]->op_params, sizeof(float));
      const auto row_stride = [](const ggml_tensor * t) { return (int64_t) (t->nb[1] / sizeof(float)); };
@@ -723,7 +739,7 @@ index 3700aa6204..9131a9406d 100644
 +    return 9;
  }
 diff --git a/ggml/src/ggml-cuda/norm.cuh b/ggml/src/ggml-cuda/norm.cuh
-index 17b2da7788..f4a4c96dbb 100644
+index 8cedb810e3..4f2d70b3d6 100644
 --- a/ggml/src/ggml-cuda/norm.cuh
 +++ b/ggml/src/ggml-cuda/norm.cuh
 @@ -22,6 +22,11 @@ void ggml_cuda_op_rms_norm_scale_pair_fused(ggml_backend_cuda_context & ctx, ggm
@@ -739,10 +755,10 @@ index 17b2da7788..f4a4c96dbb 100644
                                       ggml_tensor *               dst,
                                       ggml_tensor *               mul_tensor,
 diff --git a/ggml/src/ggml-cuda/rope.cu b/ggml/src/ggml-cuda/rope.cu
-index 9993aeb326..edd60fc572 100644
+index aeb75c0d59..082fd235c2 100644
 --- a/ggml/src/ggml-cuda/rope.cu
 +++ b/ggml/src/ggml-cuda/rope.cu
-@@ -859,6 +859,11 @@ struct rope_kv_cache {
+@@ -865,6 +865,11 @@ struct rope_kv_cache {
      void          * vp_dst;
      const int64_t * vp_idx;
      int64_t         vp_nb1;   // bytes per V cache row
@@ -754,7 +770,7 @@ index 9993aeb326..edd60fc572 100644
  };
  
  // fused RMS_NORM + MUL + ROPE (+ VIEW + SET_ROWS)
-@@ -944,8 +949,32 @@ static __device__ __forceinline__ void rms_norm_mul_rope_f32_dev(
+@@ -950,8 +955,32 @@ static __device__ __forceinline__ void rms_norm_mul_rope_f32_dev(
                  // V row slice of this head into the V cache, converted as k_set_rows does (same cast)
                  if (kv_args.vp_src != nullptr) {
                      D * vrow = (D *) ((char *) kv_args.vp_dst + kv_args.vp_idx[channel]*kv_args.vp_nb1);
@@ -789,7 +805,7 @@ index 9993aeb326..edd60fc572 100644
                      }
                  }
              }
-@@ -1462,8 +1491,20 @@ void ggml_cuda_op_rms_norm_mul_rope_qk_pair_fwht(ggml_backend_cuda_context & ctx
+@@ -1468,8 +1497,20 @@ void ggml_cuda_op_rms_norm_mul_rope_qk_pair_fwht(ggml_backend_cuda_context & ctx
  // Q norm+rope (F32 output) and the K norm+rope + cache SET_ROWS (+ V row) of the same layer in one launch.
  void ggml_cuda_op_rms_norm_mul_rope_qk_pair(ggml_backend_cuda_context & ctx,
          ggml_tensor * q_norm, ggml_tensor * q_mul, ggml_tensor * q_rope,
@@ -811,7 +827,7 @@ index 9993aeb326..edd60fc572 100644
      rmr_args<float> q;
      ggml_cuda_op_rms_norm_mul_rope_fused(ctx, q_norm, q_mul, q_rope, nullptr, nullptr, nullptr, nullptr, &q);
      const bool has_ff = q.freq_factors != nullptr;
-@@ -1481,10 +1522,12 @@ void ggml_cuda_op_rms_norm_mul_rope_qk_pair(ggml_backend_cuda_context & ctx,
+@@ -1487,10 +1528,12 @@ void ggml_cuda_op_rms_norm_mul_rope_qk_pair(ggml_backend_cuda_context & ctx,
      if (k_set_rows->type == GGML_TYPE_F16) {
          rmr_args<half> k;
          ggml_cuda_op_rms_norm_mul_rope_fused(ctx, k_norm, k_mul, k_rope, k_set_rows, nullptr, nullptr, v_set_rows, &k);
