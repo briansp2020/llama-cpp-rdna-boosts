@@ -434,6 +434,7 @@ Compile-time, because a device-side runtime gate does not work cleanly here.
 | `-DGGML_HIP_Q6K_DENSE_VDR1` | off (dense Q6_K VDR=2) | The dense Q6_K `mmvq` uses the **VDR=1** chunk on every arch, i.e. the association order a pre-chunked base produced.  This is a **reproducibility** escape, not a performance switch — VDR sets the fp32 reduction order, so greedy text moves by design.  One macro gates both sides, so the partition cannot disagree. |
 | `-DGGML_HIP_RDNA4_Q6K_DENSE_VDR4` | off | RDNA4 uses the 32-element dense **Q6_K** VDR-4 dot product (r378, issue #374's Q6_K counterpart — contributor PR #386).  The mirror of `-DGGML_HIP_RDNA4_Q5K_DENSE_VDR4`: the same K-partition contract (device selection and host K-split read one macro, so they cannot disagree), `GGML_HIP_Q6K_DENSE_VDR1` still wins over it, the **MoE** path keeps the 16-element chunk, and other arches are untouched.  It changes the K summation order, so greedy text moves once on a Q6_K model; widths 1..8 share the kernel, so the verify band stays pure.  **Measured on gfx1201 (Linux, ROCm 10.2), 27B shapes `m 4096 k 14336` µs/call: -19.4 % at n=1, -13.1 % at n=2, -28.0 % at n=3, -31.3 % at n=5, -36.2 % at n=8**, the k=5120 decode shapes -10.8..-15.2 %, the lm_head shape and every n >= 512 inert.  End to end the win is small because a Q6_K 27B decodes at the DRAM roof: `tg128` flat, MTP `draft-mtp` +1.6 %, `llama-batched-bench` +0.2/+0.3/**+6.9 %** at B = 1/4/8.  Off, for the same reason the Q4_K/Q5_K RDNA4 flags are: a default-on switch would move every Q6_K consumer's greedy text for a 1-2 % end-to-end gain.  Record: `archive/work/rdna4-q6k-dense-vdr4/`. |
 | `-DGGML_HIP_NO_DPP_XOR` | off (DPP on) | Restores `__shfl_xor` for the wave32 warp reductions on RDNA3/RDNA4.  The DPP path is bit-identical and speeds up the HC_MIX/band work.  **There is deliberately no runtime env var**: a device-side runtime gate was implemented and reproducibly wedged the FA prefill at ~4096 tokens with MTP. |
+| `-DGGML_HIP_WARP_REDUCE_UPSTREAM` | off (the delivery's DPP butterfly) | Selects **upstream's `ec3dac264` warp sum reduction** (`quad_perm` for the XOR offsets 1-2, `row_half_mirror` for 4, `row_ror:8` for 8, `ds_swizzle` swap16 for 16 on wave32, `row_bcast` + `wave_ror:1` on wave64) instead of the delivery's DPP XOR butterfly, **for every `warp_reduce_sum` call site at once** so no kernel can mix two reduction orders (`common.cuh`'s `warp_reduce_sum_impl` is the single selection point).  It is **the arm `DECISIONS.md` D107 left reachable and not promoted**: the two are the same butterfly with the offsets in the opposite order (16,8,4,2,1 for the delivery — `__shfl_xor`'s own order — against upstream's 1,2,4,8,16), so this flag changes the fp32 association.  **Measured on gfx1201 (Linux, ROCm 10.2) and not promoted:** the seven reduction-heavy ops read a median of 0.9985-1.0021 of the default at 2 and 3 GPUs, `MUL_MAT` q4_K 0.9982, `MUL_MAT_ID` q4_K 0.9881, the FA vec path 1.0001, end to end pp512 -0.03 %/+0.24 % and `tg128` **-0.86 %**/+0.08 % at 2/3 devices — no win, and a decode regression at two.  Greedy text is **identical** on both arms (4B Q8_0, 35B-A3B Q8_0, 27B UD-Q4_K_XL, 1-3 devices); the arm's prefill KLD is 0.000643 / same-top-p 98.980 % against a base taken on the delivery's order, which is what proves the arm is really compiled in.  `-DGGML_HIP_NO_DPP_XOR` wins over it (`__shfl_xor` is the third arm).  Build-time for the same reason as its neighbour above. |
 
 The `llama` C++ target compiles with `-Wshadow=local` under GCC and plain `-Wshadow` under clang.  GCC's
 `-Wshadow` additionally reports "declaration shadows a member" for the ubiquitous `Foo(int x) : x(x) {}`
@@ -726,13 +727,13 @@ decision and is not made.
 
 ---
 
-## 25. TQ1_0 / TQ2_0 (ternary) weights on the GPU (block 17)
+## 25. TQ1_0 / TQ2_0 (ternary) weights on the GPU (block `0009`)
 
 A ternary model had no CUDA/HIP path before r356: the two types were refused by `supports_op` and the CPU
 backend ran every matmul.  The block adds `MUL_MAT` (not `MUL_MAT_ID`), `GET_ROWS` and the dequantise rows for
 them, default-on, everything inside `ggml/src/ggml-cuda/`.  All three variables are read once on first use.
 The contract — bit-identity to the CPU backend's x86 AVX2 path, and why the accumulation must not be fused —
-is `patches/README.md` (block 17) and `GREEDY-PURITY.md` §109.  Gate `scripts/gate-tq.sh`.
+is `patches/README.md` (block `0009`, block 17 before the r383 restructure) and `GREEDY-PURITY.md` §109.  Gate `scripts/gate-tq.sh`.
 
 *The kill-switches, A/B arms and diagnostics for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §25.*
 
@@ -987,3 +988,25 @@ value-gated, and `*_FUSE_*` changed from opt-in to kill-switch.  Give each new v
 **class**, plus a line in the relevant block's `patches/README.md` note — and follow the repo's convention:
 default-on if it helps, with the variable as the kill-switch that restores the old behaviour; default-off only
 for a known-risky correctness workaround.
+
+## 35. The GDN rollback engine (`LLAMA_RS_REPLAY`) — a diagnostic arm, not an end-user variable
+
+`LLAMA_RS_REPLAY` is catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §35, **not here**: it selects upstream's
+replay engine over the delivery's default snapshot rollback for an A/B measurement, it is default-off, and
+nothing a user configures depends on it. This section exists only because the two catalogues share section
+numbers; it carries no end-user variable.
+
+## 36. The MoE amax rescaling (`LLAMA_MOE_AMAX_SKIP`) — a diagnostic arm, not an end-user variable
+
+`LLAMA_MOE_AMAX_SKIP` is catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §36, **not here**: it switches the routed
+down projection off the F16 amax rescale onto the BF16 activation path, which is a numerics change used to
+attribute a difference to that rescale. It is default-unset (the rescaling is ON) and nothing a user configures
+depends on it; it also changes which `-sm` modes an amax architecture can take. This section exists only because
+the two catalogues share section numbers; it carries no end-user variable.
+
+## 37. (pointer) `GGML_CUDA_MMQ_FEW_WMMA` — a diagnostic arm, not an end-user variable
+
+`GGML_CUDA_MMQ_FEW_WMMA` is catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §34 (and its §34.1): it selects the
+upstream few-row MMQ WMMA arm, which the delivery ships on RDNA3_5 only (`DECISIONS.md` D112), and it exists to bisect
+a decode/verify-band difference or to test the RDNA4 layout (`TODO` #406).  Never a deployment setting.  This section
+exists only because the two catalogues share section numbers; it carries no end-user variable.

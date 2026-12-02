@@ -3261,7 +3261,7 @@ it removed an abort (r374-wip) -- so the per-shape rule above stands, now on the
    and qwen4exp/Flash-Next.  For a "the same decision, cheaper" change this is cheaper than a KLD ladder and stronger
    than text alone, and it is how the SIGMOID arm (which no gate here can build at full size) gets covered.
 
-## r356 — TQ1_0 / TQ2_0 on the GPU: the bit-identity to the CPU is a property of the ACCUMULATION, and the arm that was supposed to prove it was a placement (block 17, contributor PR #358)
+## r356 — TQ1_0 / TQ2_0 on the GPU: the bit-identity to the CPU is a property of the ACCUMULATION, and the arm that was supposed to prove it was a placement (block `0009` since the r383 layer restructure; `0017` when this was learned, contributor PR #358)
 
 1. **A "bit-identical to the CPU" kernel must reproduce the CPU's arithmetic AS COMPILED, and that is not the
    arithmetic in the CPU's source.**  `ggml_vec_dot_tq{1,2}_0_q8_K` writes
@@ -3308,7 +3308,8 @@ it removed an abort (r374-wip) -- so the per-shape rule above stands, now on the
    **305/305 exactly 0**, so the two kernel families are separately exact against the same CPU oracle; its `mma`
    counter is 0 by construction and must not be read as a failure.  Rate there is 3.4x/4.0x over the CPU
    placement (633.8 vs 187.9 pp512, 84.3 vs 20.9 tg128) — the APU's bandwidth, not the kernel.
-8. **The CUDA (nvcc) build of `tq.cu` has never been compiled** (`TODO` #380).  The clang-only pragma is
+8. **The CUDA (nvcc) build of `tq.cu` has never been compiled, and it is out of scope** (`TODO` #380, CLOSED at
+   r400: this delivery is AMD-only and no box here has an NVIDIA device or a CUDA toolkit).  The clang-only pragma is
    `defined(__clang__)`-guarded and `TQ_FMUL`/`TQ_FADD` fall back to `__fmul_rn`/`__fadd_rn`, and
    `-use_fast_math` flushes subnormals — so the claim to test on an NVIDIA box is the **NMSE column**, not the
    text, which will be coherent either way.
@@ -4880,3 +4881,243 @@ state), an inline statement that became T5's extracted helper (`if (!parked.empt
 oracle arms (text `1c5d32ac537d`/`1c5d32ac537d`/`923e256a18a4`, KLD `0.000000`/`100.000 %`, `MUL_MAT_ID`
 1 077/1 077, `FLASH_ATTN_EXT` 7 581/7 581, width probe PASS, layer closure 66) — never source identity.  For a source
 diff the base is `919794500`, not the previous release's applied tree (`wip/patch-restructure/ACCEPTANCE.md` §1b).
+
+## r384-wip (2026-11-30, `wip/upstream-rebase-261130/LEDGER.md` B1) — the r383 patch chain splits multi-line constructs across blocks and those commits do not compile; a re-cut must give the whole construct to the earliest block that touches it
+
+**The fact.**  The r383 chain (a block is a LAYER, r332's "no per-block build contract") splits some multi-line
+constructs **across blocks**: block `0001` writes the *tail* of a declaration or statement and block `0003` writes
+its *first* line.  Measured instances: `static inline float kq_derived_mask_value(` (0003) over its parameter list
+(0001), `const float mv = mp ? slope*… :` (0003) over `(cell_pos ? … : 0.0f);` (0001),
+`static void ggml_compute_forward_flash_attn_qsa_f32(` (0003) over its parameter list (0001), `float scale = 1.0f;`
+/ `auto read_kv = [&](…)` (0003) over their bodies (0001) — the same shape in ~10 places.  So the intermediate
+commits of the r383 set are **not** compilable C++: only the applied set is (which is why the retired per-block
+build rule never saw it, `r332`/`r341`).
+
+**The rule for a re-cut.**  Do not restore the split.  Upstream's new text can land *inside* the construct —
+`239242322`'s compact bias puts `if (bias) { … } mv *= slope;` between exactly the two halves of the `mv`
+statement — and then the orphan half is meaningless.  Give the **complete construct to the earliest block that
+touches it**, and resolve the later block's re-expression (which the old chain needed) to the oracle tree: it is a
+no-op.  Consequence, measured at hop 1: block `0001` gains a few lines and `0003`/`0007` lose a few, the per-block
+diffstat moves by ≤ 4 lines and the applied tree is `T` byte-for-byte.
+
+**How to reproduce the attribution without re-deciding it.**  For a file the current block shares with LATER
+blocks, the block's content is `git show T:<file>` with `git diff <that block's old-chain commit> <old tip> --
+<file>` **reverse-applied** (a file only the current block touches reverses to nothing, i.e. "take it from `T`").
+The old-chain commit ids are `git log <old tip>`'s 19 rows, so the reversal *is* the attribution.  Then audit: diff
+the result against the block's own patch and classify every differing line — at hop 1 the only classes were D101's
+`src[]` renumbering and this orphan split.  The final check is the tree oracle plus a per-block diffstat comparison
+against the old chain (a block whose hunk was swallowed shows up as a diffstat far from its old one, and as an
+EMPTY commit in the worst case).
+
+**Reverse it with `git apply -R --3way`, never with `patch -R` (measured at hop 2, `gated_delta_net.cu`).**  A
+plain `patch -R` matches context fuzzily and accepts large offsets, so where `T`'s text has moved (the A079 union
+inserted lines inside every region `gated_delta_net.cu` cares about) it applied hunks **133-155 lines away from
+their context** and deleted unrelated delivery lines — including the first line of a two-line function signature
+and a `const bool` that a `return 0` then read.  No marker is left, so the damage is silent.  `git apply -R
+--3way` uses the old chain's blob ids from the diff's `index` line as the merge base, gives a **conflict block**
+where `T` really diverged, and the resolution of that block is "keep `ours`" — `T` is the oracle, so a carry
+resolution is never reverse-delta'd away (hop 2 had exactly two such conflicts, both A079's `n_rs_batch` → op param
+`[3]` line and its `if (chunked_on && src_pend == nullptr)` guard).  A hunk that is *legitimately* later-block
+content still reverses out — which is why the r383 chain's own orphan splits reappear in the re-cut's intermediate
+commits: that is the status quo (`r332`, no per-block build contract), not a defect, and only the constructs where
+upstream's new text landed *inside* the split are repaired.
+
+**Corollary — a carry's merge resolutions have no home in the patch set.**  Three pieces of `carry` content
+existed in no r383 patch at hop 1 (D101's slot policy, upstream's `MMVQ_PARAMETERS_RDNA1` row, the D101 named-slot
+readers), because they arrived as merge resolutions rather than as block edits.  A re-cut that only replays the
+patches loses them; the tree oracle catches it, and each must be re-homed into the block that owns the region it
+touches (`0000`, `0003`, `0004` respectively).
+
+## r385 (2026-11-30, `wip/upstream-rebase-261130/LEDGER.md` hop 2, "the climb's three findings") — two ways a resolved conflict is silently incomplete, and one way a merged struct silently shifts a positional initializer
+
+1. **"No markers left" is not "the conflict is resolved".**  A conflict hunk covers only the *differing* lines, so the
+   text **after** the `>>>>>>>` belongs to whichever side git picked for the shared tail — when upstream rewrote a
+   whole function and the delivery had restructured it, keeping `ours` for the hunk left **upstream's body** in place
+   after it.  Measured at hop 2, A106 `rope.cu`: the hunk said `ours`, the tail was upstream's, and the result
+   declared `sections` twice and referenced a `launch_block`/`supports_mrope` this tree does not have (16 compile
+   errors).  The rule: after resolving a region from `ours`, **read it to its closing brace**; for a function the
+   delivery restructured, take the whole function from `ours` and re-apply only the intended upstream additions
+   (A106's were one `__device__` helper plus its call site).
+2. **A union that appends one side's function after the other's must close the first one explicitly.**  A131's
+   `tests/test-alloc.cpp` kept the delivery's `test_glu_inplace` and upstream's `test_graph_optimize_scratch`; the
+   delivery function's last `}` was inside the shared tail, so upstream's `static void …` definitions landed *inside*
+   it (`function definition is not allowed here`, 10 errors).  Same class as (1), one level up.
+3. **T-6 is not hypothetical: a field inserted MID-struct shifts every positional initializer after it, and the
+   build catches it one commit later.**  A131 inserted `add_scratch` second in `ggml_backend_graph_optimize_params`;
+   the scheduler's initializer was unioned by hand, but the **Meta backend's** `mark_params` (the delivery's
+   two-pass, marks-only pass — upstream has no such site) shifted by one and failed with
+   `void* ← bool` / `bool ← nullptr` / `const ggml_cgraph* ← bool`.  A delivery-only positional initializer of a
+   struct upstream extends is invisible to upstream's own CI; grep the struct name across the tree, not just the
+   conflict.
+4. **Therefore: build the applied set after every union, not once per hop.**  All three defects were committed and
+   found only by the whole-set build at the end of the climb (they were fixed in one fixup commit,
+   `LEDGER.md`'s `fixups` row).  A hop's per-block build contract does not exist (`r332`) — but a *merge* that
+   unions a function the delivery owns is not a block boundary; it is a change to the set, and it owes the set build.
+
+## r385 (2026-11-30, hop 3, `wip/upstream-rebase-261130/LEDGER.md` `A219`) — a FOLD that removes a materialization turns "read the cache" into a read-after-write, and the fold's ELIGIBILITY is where that has to be decided
+
+**The fact.**  Upstream `7b74cb92d` (#28841) hands the recurrent readers a *view of the cache* instead of a gathered
+copy, and its `build_rs` documents the one obligation that comes with it: *expand every reader of the returned tensor
+before the store into `s`*.  A delivery **fold** can satisfy that by node order — or it can remove the materialization
+the rule depends on.  The delivery's GDN conv fold (`gdn-conv.cu`, block 03) does the second: it folds the CONCAT into
+the conv kernel, so the concat's state columns are never materialized (the kernel reads `state` itself), while its
+*snapshot* leg — the CPY that writes the new conv state back into that same row — was separately declined by
+`gdn_conv_snap_safe` because the destination then **overlaps** the state.  Half-folded is not a configuration either
+side was measured in: the store landed between the read and the conv, and the conv read the state the store had already
+replaced.  Measured on the 35B-A3B H0 arm: `627b2ebd7792` → `4299d0132d2d` ("Here" repeated), while the same hop is
+byte-identical on the 4B dense arm and on the *ssm* state in place (whose store is expanded after the read).
+
+**The rule.**  When carrying an in-place read against a delivery fold, decide it in the **fold's eligibility**, and
+ask of every fold arm that writes a tensor another arm reads: *does the fused kernel read it before it writes it?*
+The conv kernel does (each thread takes its channel's three taps into registers first, and its own comment names the
+write-back), so the correct predicate is "this destination IS the state row" (same `data`, same `nbytes`, both
+contiguous) — **accept**, not refuse — and every other overlap stays refused.  And when the fold cannot be taken, the
+whole match must decline, not just the snapshot leg: the chain materializes the CONCAT before the store, which is
+upstream's order.  Two predicates, no kernel change.
+
+**Do not trust a "restore the old reader" arm that leaves the new selector in place.**  The same session's earlier
+negative (`D111`, "restoring the pre-hop reader still moves the text") was a false negative: the restore kept
+`state_copy = s_copy_rows`, which is zero-length while `rs_in_place` is true, so it read a 0-row gather.  A reader
+restore has to restore the *index list* and the reader branch together, and the arm must be shown to differ from the
+default (mode 0 read `627b2ebd7792` and mode 2 `4299d0132d2d` — a 1-bit selector on `build_rs` was enough, and it is
+the cheap instrument for this class: nothing in the kernel switches sees it).
+
+**Bisect such a hop by TENSOR, then by FUSION, not by kernel.**  `GGML_CUDA_GDN_CHUNKED`, `_BF16`, `LLAMA_RS_REPLAY`,
+`GGML_CUDA_DISABLE_GDN_CPY`, the prescan, the conv-in epilogue and the cpy-batch fusion were all excluded; the arms that
+localised it were "in place for the conv state only" (broken) vs "for the ssm state only" (clean) and
+`GGML_CUDA_DISABLE_CONV_FUSION=1` / `FUSE_GDN_CONV_VERIFY=0` (both restored the reference).  This is `T-46`'s rule with
+its second half: the switch that fixes it names the *mechanism*, and the switch that does not must be written down.
+
+## r386-wip (2026-11-30, `wip/upstream-rebase-261130/DECISIONS.md` D112) — a green op matrix does not cover the shapes a real MODEL builds, and a kernel correct at every tested shape can still corrupt a run
+
+**The fact.** Upstream's WMMA few-row MMQ kernel (`8d19519d4`, #32224; carried and un-carried at `A239`) is correct
+and up to **2.4x** faster on the arch it was tuned for (gfx1151: `test-backend-ops perf` q4_K n=4..8 post/pre
+0.42-0.83, greedy text identical), and on gfx1201 it turns a delivery-validated Q4_K model's greedy text from
+`9d322259ff60` (91 chars, coherent) into degenerate output -- while **`test-backend-ops -o MUL_MAT` reads 2876/2876,
+0 FAIL, on that very box**.  The 144 q4_K cases pass too.  So the delivery's recorded op oracle for this area cannot
+see the defect at all.
+
+**Why.** The op matrix builds the shapes the *test file* names (`m`, `k`, `n` from `test-backend-ops.cpp`); a model
+builds `m = n_embd`, `k = n_embd` for its own architecture, at `n = n_tokens`.  A kernel can be right at every case
+the matrix has and wrong at a shape a model reaches -- and a wrong launch corrupts the *run*, not just the token it
+served: on gfx1201 a ~27-token prompt (n > 16, outside the kernel's own 3..16 window) was degenerate too.
+
+**The rule.** For a new or newly-reachable kernel, the **same-seed greedy text on a real model of the weight class
+the kernel claims** is the oracle, on the box that ships; the op matrix is a *supplementary* check, never the
+evidence that the path is right.  And when the text moves, a 1-bit selector on the new dispatch (`mmq_few_use_wmma`
+forced `false`, one line, rebuilt) settles the mechanism in one run -- `T-46`'s rule, applied to a dispatch rather
+than to a fold.  A `MUL_MAT`-green / text-red pair is exactly the shape `TRAPS.md` T-10 calls a vacuous pass.
+
+## r387-wip (2026-11-30, `wip/upstream-rebase-261130/DECISIONS.md` D107 / `LEDGER.md` `A242`) — a warp-reduction ORDER change is invisible to greedy text and visible to the prefill KLD point, and it is worth ~0 at op level
+
+**The fact.**  Two implementations of the same warp XOR butterfly exist in this tree: the delivery's DPP path
+(`ggml_cuda_xor_lane`, offsets applied **16,8,4,2,1** — `__shfl_xor`'s own order, so bit-identical to it) and upstream's
+`ec3dac264` ddp/`ds_swizzle` arm (offsets **1,2,4,8,16**).  Swapping to upstream's arm, on the same build of the same
+tree (`common.cuh`'s `warp_reduce_sum_impl` is the single selection point, so every call site moves together):
+
+| instrument | reading (arm vs default) |
+|---|---|
+| same-seed greedy text, 1/2/3 devices (`-sm layer` and `-sm tensor`) | **identical** — `1c5d32ac537d` (4B Q8_0), `627b2ebd7792` (35B-A3B), `9d322259ff60` (27B UD-Q4_K_XL) |
+| prefill KLD, 3 devices `-sm tensor`, base recorded on the delivery's order | **0.000643 / same-top-p 98.980 %** (the default reads `-0.000000` / 100.000 %) |
+| op level, `test-backend-ops perf`, post/pre median | 7 reduction-heavy ops **0.9985-1.0021** at 2 and 3 GPUs; `MUL_MAT` q4_K **0.9982**; `MUL_MAT_ID` q4_K **0.9881**; FA vec path **1.0001** |
+| end to end, 27B UD-Q4_K_XL `-sm tensor` | pp512 -0.03 %/+0.24 %, `tg128` **-0.86 %**/+0.08 % at 2/3 devices |
+
+**The rule.**  (1) A reduction-order change is **text-blind**: the ~1e-7 logit move does not flip a greedy argmax on
+these models, so a matching text hash is *not* evidence of neutrality and must never be the oracle for one.  The
+instrument is the **prefill KLD point** — and the same number doubles as the cheap proof that a device-side macro arm is
+really compiled in, which nothing else shows on this box.  (2) The op-level value of swapping one DPP butterfly for
+another is **inside noise** (a reduction is a few instructions in a kernel dominated by memory traffic), so such an arm is
+promoted only on an **end-to-end** read, per device count — here it was negative at two devices, so the delivery's order
+stayed (`D107`'s criterion unmet, nothing traded away).  (3) A lane-0-only reduction makes every unguarded publish of its
+result a write race on wave64 — apply the one-write-per-warp rule at every such site (`TRAPS.md` T-49).
+
+## r388-wip (2026-12-01, `wip/upstream-rebase-261130/DECISIONS.md` D109 / `LEDGER.md` `A255`) — an arch-gated arm is inert only if its DISPATCH is gated, and the proof is a missing symbol
+
+**The fact.**  Upstream's GCN sparse FA tile arm (`bb5aacd61`) arrives with two gates of its own: a runtime
+`GGML_CUDA_CC_IS_GCN(cc)` test in `ggml_cuda_flash_attn_ext_tile_shall_use_sparse`, and an `#ifndef GCN ->
+NO_DEVICE_CODE` guard in the kernel body.  Neither prevents the compiler from **instantiating**
+`flash_attn_tile<..., use_sparse = true>` into an RDNA binary: the arm would sit there, unreachable by today's predicate
+but reachable by tomorrow's edit, and no gate on this box could falsify it (an RDNA box cannot run a GCN-only kernel).
+Gating the **dispatch** itself (`#if defined(GGML_USE_HIP) && defined(GCN)` around the block that could pass
+`use_sparse = true`, and around the `may_use_sparse`/`shall_use_sparse` pair it calls) makes the arm uninstantiable
+instead.
+
+**The rule.**  (1) An arch-gated capability in a delivery-owned dispatch gets a **compile-time** gate, not only the
+runtime `cc` predicate and not only the kernel's `NO_DEVICE_CODE` body guard — the body guard is the loud failure mode
+for the day somebody widens the compile-time gate, and it is worthless while the case cannot be instantiated.  (2) Prove
+it with a symbol read, not a sentence: `nm -D` on the built `.so` must find the *sibling* capability that is allowed
+(here `..._mma_f16_shall_use_sparse`) and **not** the gated one (`..._tile_shall_use_sparse`) — that distinguishes
+"compiled out" from "compiled in and not selected", which a green build and a green op matrix both fail to distinguish.
+(3) A selection rule that is **width-dependent** inside an arm (here `DQK == 256 && gqa_ratio == 2` tests
+`Q->ne[1] == 1`) is `GREEDY-PURITY.md` invariant 1's shape even when the arm is unreachable on this box: record it as
+owed (`TODO` #409) with the instrument named, and never "fix" it blind on the arch where the arm does not exist.
+`TRAPS.md` T-50.
+
+## r400 — the shapes this box validates are not bit-reproducible run to run (and what that costs a text oracle)
+
+**The fact.**  Two identical fresh processes of the same build, same flags, produce **different** GPU results at
+the last-bit level.  Measured at r400 (`13bcd05d5`, build 12885) on the 27B: the prefill-logits dump
+(`llama-perplexity --kl-divergence-base` twice, compared with `--kl-divergence`) reads **Max KLD 4.9e-5, Mean
+0.000000, same-top-p 100.000 %** — no top-1 flip over 4096 positions — and at **text** level eight identical
+`-n 512` plain runs of the q8_0/reasoning arm landed in **four basins** (`9fde951db8b9` x4, `6239a6775064`,
+`000b437b135b`, `8ff2f65843a7`), the first difference at ~word 435 of 512.  At `-n 200` eight runs read one text.
+
+**It is not any delivery seam, and it is not r400's.**  The spread is present with `GGML_CUDA_ALLREDUCE=none` /
+`internal` / `ce` (5.6e-5 / 6.0e-5 / 4.9e-5), on **1 GPU `-sm layer` with no comm layer** (5.2e-5), with `-fa off`
+(6.4e-5), with `GGML_CUDA_GDN_CHUNKED=0` and `GDN_CHUNKED_BF16=0` (5.8e-5 / 5.9e-5), on **BF16 weights** (5.4e-5),
+and with `ROCBLAS_USE_HIPBLASLT=0` set throughout — and the **r385 build (`ca149fbe6`) reads 5.3e-5** on the same
+probe, so no r400 change caused it.  The mechanism is still unnamed (`TODO` #412: bisect by *op* on one device,
+since it needs neither a split nor a comm layer).
+
+**The rule.**  (1) A **single-run** text comparison is not evidence on these shapes at long generation lengths: 8
+plain runs produced 4 texts.  A purity claim is either an `-n 20` anchor (measured stable; the contract) or a
+**spread-aware** arm that re-runs until the two sets can be compared as basins — `scripts/gate-spec-purity.sh` is
+the first such gate (`--repeats`, its header carries these numbers).  (2) Never read a `plain != draft` (or
+`stock != new`) difference at `-n 512`+ as a regression before (a) of #412 is done; a *KLD* point is the
+instrument that is non-vacuous under the spread (it reads 0.000000 mean, and a real change does not).  (3) The
+`-n 20` coherence set is unaffected: it reproduced exactly at r400 on all six arms including the flint pair, which
+is why it stays the release contract.  Record: `benchmarks/2026-12-01-r400-mtp-4axis.md`.
+
+## r400 — `0300`'s arch gate relaxes exactly ONE row, and the `PER_DEVICE` boundary is measured, not assumed
+
+**The fact.**  `0300`'s relaxation used to test `== LLAMA_SPLIT_MODE_TENSOR`, so `-sm relaxed-tensor` skipped
+`llm_arch_supports_sm_tensor()` **wholesale** and admitted every refused arch.  It now gates both modes through
+`llm_split_mode_is_tensor_like()` and relaxes only the MoE amax rescale row (`llm_arch_mmid_down_bf16()`, the
+`[TAG_MOE_AMAX_SCALE]` architectures); every other refusal is kept and names the mode.  Controls (2 devices): flint
+loads under `-sm relaxed-tensor`, still refuses under `-sm tensor` with the amax hint, and `inkling2` (refused,
+non-amax) refuses under the relaxed mode.  The mode's mechanism is non-vacuous: on flint/2 devices **374
+`PER_DEVICE` tensors** are produced at their `POOL_1D` sites and **0** nodes mix a single-device (`NONE`) source
+with a `PER_DEVICE` one.  A speculative widening of the meta backend's `all_axes_none_or_mirrored` check was
+written, measured as never firing, and reverted.
+
+**The rule.**  A split-mode relaxation is an *enumerated exception*, never a blanket bypass — and when a
+compatibility check's premise is "these layouts never meet", measure the boundary (a count of productions and a
+count of mixtures) before widening it; the assert is the loud failure mode and stays.  `llama-bench`'s `-sm`
+parser and `split_mode_str()` must know a mode the delivery ships, or the delivery cannot measure it.
+
+## r400 — a block's commit is a set of added LINES, so a split DEFINITION across two blocks is the T-2 class
+
+**The fact.**  Five functions in `ggml/src/ggml.c` (`ggml_flash_attn_ext_add_kq_derived`,
+`ggml_flash_attn_qsa_set_packed`, `..._set_kv_idx`, `..._set_prec`, `ggml_kv_pool_set_page`) had their **body** in
+block `0000` and only their **signature line** in `0007`, so those five block-`0000` trees were not compilable
+translation units — and nothing noticed for two releases (there is no per-block build contract since r332, and
+`check-block-closure.py` asks about symbols, not about a definition's head).  All five moved whole into `0007` at
+the r400 re-cut; the final tree does not change.
+
+**The rule.**  When a re-cut attributes lines, a *definition* is atomic: attribute the signature, body and comment
+to the block that declares or calls it (`recut-tools/rebuild_chain.py`'s definition-symbol inheritance), and check
+the intermediate trees for a dangling parameter list.  `git merge-file` is not the tool for this (T-2: it drops
+definitions) — 27 of them, which is how this class got in.
+
+## r400 — the 0101 guard's `tile_type_op` F16 override is the trap in a mixed-K/V predicate
+
+**The fact.**  Optional artifact `0101` (mixed K/V) decides reachability in `ggml_cuda_fattn_tile_type_V()`, and the
+tile launcher computes the *op* type through `tile_type_op`, which **overrides to F16** on the arms where the kernel
+runs an f16 destination.  A predicate that asks the cache's `type_V` without asking `tile_type_op` therefore admits
+a mixed pair whose kernel is compiled as an f16 pair — it "works", stages both operands to f16, and silently loses
+the native read (the same trap `TODO` #404 records for a biased FA op).
+
+**The rule.**  In any mixed-type FA predicate, reachability is the **kernel's** type pair, not the cache's: read it
+after `tile_type_op`, and prove the arm non-vacuously (`gate-mixed-kv.sh` needs a build whose
+`GGML_CUDA_FA_QUANTS` actually contains the three mixed pairs — with the default nine diagonal pairs the gate stages
+both operands to f16 and can pass while exercising nothing).

@@ -174,8 +174,9 @@ do).  The debt is cleared at the next re-cut that touches the block, in one pass
 
 **The check.**  `scripts/check-credit.sh` (run by `scripts/validate-set.sh`) fails when a handle named in
 `patches/README.md` has no `CONTRIBUTORS.md` row, when a row's claimed credit form is not really in the named
-patch, or when a row names a block/artifact that does not exist.  It cannot judge *whether* a contribution is owed
-credit — that is the review's job and the maintainer's call.
+patch, or when a row names a block, an artifact or a delivery file (`.devops/`, `scripts/`, `.github/`) that does
+not exist -- a delivery-level change is not in any patch, so its row is `register`-only.  It cannot judge *whether*
+a contribution is owed credit — that is the review's job and the maintainer's call.
 
 ## Pushing policy (MANDATORY — read before any `git push`)
 
@@ -630,6 +631,13 @@ section numbers); `INVARIANTS.md` is the engineering facts (current state — co
 an entry in place, with the `rNN` of the change); `AGENTS.md` is **policy only** (no findings, no numbers of
 record, no release narrative).  **Release narrative belongs in the WORKLOG and nowhere else** — do not paste
 a release summary into `README.md`, `BASELINE.md` or `MANIFESTS.md`; point at `WORKLOG.md` instead.
+
+**Never quote the maintainer's decisions word for word.**  Record a decision's **substance**, who made it and the
+date (`DECISIONS.md` D103 reads "the maintainer's ruling, 2026-11-30: with no measured benefit, retire the arm",
+not a quotation).  No "verbatim" blocks, no `*"…"*` renderings of an instruction, in a record, a commit message or a
+`TODO` row.  Quoting *upstream's code*, a prompt or a third party's own published text is unaffected — this rule is
+about the maintainer's words.  The reason is practical: a quotation pins wording that a later session then treats
+as a specification, and it is not the maintainer's to have frozen in a document.
 
 **A new fact goes to `INVARIANTS.md`, appended** (its entries are ordered by when they were learned, so
 append; and keep the `(rNN)`/PR tag so a reader can find the narrative). A *policy* goes here; a *number of

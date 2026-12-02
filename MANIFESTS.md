@@ -10,6 +10,12 @@ current delivery.
 
 ## Current delivery
 
+**Current release: `v18-81a22ceb7-r400`** — base `81a22ceb7` (the 2026-11-30 upstream snapshot), canonical tip
+`release.json.tip`, tree `release.json.tree`.  It is the first release after the r383 **layer** restructure and the
+first re-base since r328, so both the block *shape* and the upstream base moved; the release record is the top of
+[`WORKLOG.md`](WORKLOG.md) and the MTP gate is
+[`benchmarks/2026-12-01-r400-mtp-4axis.md`](benchmarks/2026-12-01-r400-mtp-4axis.md).
+
 **18 official blocks (`0000`-`0017`) + the temporary block `0300` = 19 default patches** against
 `release.json.base`, canonical chain `release.json.tip` / `.tree` (`release.json.n_default` is the apply
 count; `release.json.n_blocks` is the **official** count that names the `v<N>` tag).  Block 17 is the
@@ -1118,7 +1124,7 @@ in CI.  The model-level gates are manual:
     (`GGML_CUDA_TQ_CENSUS=1`): the default arm must show `small>0 vec>0 vec_fused>0` (and `mma>0` on RDNA4),
     the fuse-off arm `vec_fused=0`, and `GGML_CUDA_TQ=0` **all five counters 0** -- a kill switch that leaves
     the path live is not a switch, and a fusion that never fires is a vacuous arm; (4) default-path neutrality
-    -- a non-TQ model's greedy text == the recorded reference, so block 17's new fusor and node reorder are
+    -- a non-TQ model's greedy text == the recorded reference, so block `0009`'s new fusor and node reorder are
     inert for the models the delivery validates; (5) `check-gpu-faults.sh` clean.  `--self-test` points arm 1
     at a pre-fix binary, which must FAIL.  Required for every release and for any change to `tq.cu`, the
     fusor, the `graph_optimize` reorder or the `supports_op` predicate.

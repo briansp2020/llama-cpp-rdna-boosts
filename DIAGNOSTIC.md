@@ -109,7 +109,7 @@ kernel.  **Do not re-add any of it** (§13, `benchmarks/2026-11-01-host-expert-d
 | variable | default | class | what it does |
 |---|---|---|---|
 | `GGML_SCHED_STAGE` | on | kill-switch (value) | Master switch for the whole-shard H2D staging path. |
-| `GGML_SCHED_EVENTS` | on | kill-switch | `0` drops the cross-device event ordering (the pre-r12 workaround for the `-sm layer` + host-expert garbage-prefill bug, which is fixed — leave it on). |
+| `GGML_SCHED_EVENTS` | **not read** | **retired (r385, 2026-11-30)** | No longer read: the scheduler creates its per-backend events only when it has more than one graph copy (upstream's own condition), so a single-copy configuration takes the full-synchronize fallback, which is **stronger** ordering than the event wait — this direction cannot break the pre-r12 `-sm layer` + host-expert ordering this switch existed for.  Retired on the measurement, not on taste: the arm was live only at `n_copies == 1`, where 35B-A3B Q8_0 `-ncmoe 48` on 1 device read **1707.06 ± 2.83** t/s at pp2048 with it and **1703.81 ± 3.02** without, and `-ncmoe 24 -sm tensor` on 2 devices read 4740.92 ± 131.05 / **4754.13 ± 175.14** / 4706.10 ± 250.66 (on / off / on) at pp512 — `−0.2 %` and inside the CI everywhere; on the `-sm layer` shape its 861 → 1072 t/s figure came from, `n_copies > 1` created the events regardless, so it was inert there.  A leftover export is ignored.  `DECISIONS.md` D103, `WORKLOG.md` 261130.014. |
 | `MOE_GATHER_MASK` | `1` | kill-switch | One used-expert **bitmap** pass instead of one routing scan per gather block, engaged when the scan volume it replaces is at least `1e8` (a decode routing is five orders below that, so the decode band keeps the scan).  It replaces a test, never a byte of a copy, so text and logits are identical.  A failed allocation or build falls back to the scan.  `0` restores the per-block scan.  Census `N by the used-expert bitmap` (`-lv 4`); `GREEDY-PURITY.md` §104. |
 | `GGML_SCHED_MOE_DUP_SPLIT` | **on** | kill-switch | A second `MUL_MAT_ID` consumer of the weights the current split stages starts a split of its own.  Required for correctness as well as throughput: merged, the second consumer reads the slots staged for the first one's routing.  `0` restores the merged split.  `GREEDY-PURITY.md` §43. |
 | `GGML_SCHED_SYNC_GRAPH_INPUTS` | on | kill-switch | A split input that is (a view of) a user graph input takes the **synchronous** copy instead of the async H2D (the recurrent-state copy is always consumed through such views).  `0` restores the older behaviour. |
@@ -425,7 +425,7 @@ both weight classes) and `LLAMA_HC_MIX_PLANAR` (the planar output, both ops).  G
 | `GGML_CUDA_GDN_TAIL` | on | kill-switch | Inside the chunked path, a single-sequence batch above the threshold runs the chunked kernel on its first `n_tokens - D` tokens and the **sequential** kernel on the last `D = max(K>16?K:16)` in the same launch, so the rollback snapshots exist for every batch.  `=0` restores whole-batch chunking.  Prefill-only. |
 | `GGML_CUDA_GDN_CHUNKED_BF16` | on | kill-switch | The BF16/WMMA chunked GDN variant (RDNA3/RDNA4).  Near-lossless, not bit-exact (bf16 operands, fp32 accumulation), so it is a prefill-logit-gated arm.  `=0` runs the fp32 chunked kernel. |
 | `GGML_CUDA_FUSE_GDN_STATE_GATHER` | on | kill-switch | In the one-sequence `<= 16`-token decode/verify band the graph skips the per-GDN-layer recurrent-state `GET_ROWS` and the sequential kernel reads `s0` from the cache row directly (`GET_ROWS` is a plain copy, so bit-identical).  Presence idiom: unset = on, `0` = gather as before. |
-| `GGML_CUDA_DISABLE_GDN_CONV_SNAP` | on | kill-switch | Where the direct GDN conv runs, its kernel also writes the 3-column recurrent snapshot tails, so the `CONCAT` and the snapshot `CPY`s launch nothing.  Only taken when a runtime byte-span check shows nothing between them writes over `state`/`x` or touches a snapshot destination and the destinations are disjoint.  `1` restores the plain `CONCAT` + `cpy_batch` path.  Bit-identical. |
+| `GGML_CUDA_DISABLE_GDN_CONV_SNAP` | on | kill-switch | Where the direct GDN conv runs, its kernel also writes the 3-column recurrent snapshot tails, so the `CONCAT` and the snapshot `CPY`s launch nothing.  Only taken when a runtime byte-span check shows nothing between them writes over `state`/`x` or touches a snapshot destination and the destinations are disjoint — **except a destination that IS the state row, which is the in-place recurrent-state read and which the kernel takes by design** (it reads this channel's three taps before it writes the write-back).  `1` restores the plain `CONCAT` + `cpy_batch` path.  Bit-identical. |
 | `GGML_CUDA_FUSE_GDN_CONV_GATHER` | on | kill-switch | In the band, the conv cache's `GET_ROWS` is deferred into the direct conv kernel, which reads the cache row itself and writes it back.  Requires the snapshot fold above and the CONCAT to be the gather's only reader.  `0` (or `GGML_CUDA_FUSE_GDN_STATE_GATHER=0`) restores the gather.  A `CONCAT` over a deferred gather the direct conv does not take **aborts** by design. |
 | `GGML_CUDA_FUSE_GDN_CONV_DECODE` | on | kill-switch | The 1-token direct GDN conv on RDNA4/RDNA3_0, and only where it also elides the q/k l2 norm pair and the decode-only `ssm_prescan` would not take the conv first.  It is the enabler for the two folds above at one token.  `0` turns off only the 1-token path; `GGML_CUDA_FUSE_GDN_CONV_VERIFY=0` turns off the whole band. |
 | `GGML_CUDA_FUSE_GDN_CONV_STORE` | on | kill-switch | The streamed-KV-era GDN conv step of a speculative graph (1..16 tokens a sequence, **1..8 sequences**, RDNA4) as one kernel: it reads the conv state (the cache row itself when the `GET_ROWS` is deferred), `x` and the taps, and writes the conv+silu row, the normalized q/k and the `Kw` snapshot windows straight into the rollback slots, so `CONCAT`, the window view, `SET_ROWS`, `SSM_CONV`, `SILU` and the norm pair all launch nothing.  Bit-identical (measured as prefill-logit KLD and width-probe maxdiff 0).  `=0` restores the chain; **`GGML_CUDA_DISABLE_CONV_FUSION=1` also stands this kernel down** — it replaces the same conv step, and disabling only the direct conv would leave the "chain" reference arm running this kernel.  `GGML_CUDA_CONV_DEBUG=1` prints a line per sequence count it fires at, which is what proves it ran. |
@@ -517,6 +517,14 @@ None of these change the computed result on the default path.
 ## 14. Build-time gates (not environment variables)
 
 *No kill-switch or diagnostic in this section: its variables are in [`ENVIRONMENT.md`](ENVIRONMENT.md) §14.*
+
+Two of those gates are **arms of the warp sum reduction** and are worth knowing from this side of the catalogue,
+because they exist to bisect a reduction rather than to ship a setting: `-DGGML_HIP_NO_DPP_XOR` (restores
+`__shfl_xor`) and `-DGGML_HIP_WARP_REDUCE_UPSTREAM` (upstream's `ec3dac264` ddp/`ds_swizzle` arm, carried unreachable by
+default at `A242`; `DECISIONS.md` D107).  Both are compile-time and neither is an end-user option.  A reduction-order
+change is **text-blind** — same-seed greedy text cannot see it — so judge such an arm with the prefill KLD point plus an
+op-level `test-backend-ops perf` A/B per device count, never with a text hash (`TRAPS.md` T-49's corollary,
+`INVARIANTS.md` `r387-wip`).
 
 ---
 
@@ -668,7 +676,7 @@ None of these change the computed result on the default path.
 
 ---
 
-## 25. TQ1_0 / TQ2_0 (ternary) weights on the GPU (block 17)
+## 25. TQ1_0 / TQ2_0 (ternary) weights on the GPU (block `0009`)
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -922,3 +930,99 @@ where a **kill-switch, A/B arm, test hook or diagnostic** goes.  A kill-switch i
 it (`unset = on`, `0` = off) and must say what turning it off restores, because that is the only thing an A/B
 comparison can be anchored on.  A diagnostic must say what it makes observable and why the observation matters —
 a diagnostic that only prints is not worth a row.
+
+### 34.1 Where the re-base landed it (`A239`, D112) and what the width probe says on RDNA3_5
+
+The re-base carried upstream's commit (`8d19519d4`) at `A239`; it also **moves a guard** (the few-row MMQ path was
+compiled out on HIP, and it is now live on RDNA), so the arm had to be re-decided rather than merely re-applied.
+`DECISIONS.md` **D112**: the maintainer took the safest option, so the delivery ships the arm **on RDNA3_5 only**
+(`mmq_few_use_wmma()`), with RDNA3_0 and RDNA4 keeping the pre-`A239` selection, because on RDNA4 the arm turns a
+delivery-validated Q4_K model's greedy text degenerate while every `MUL_MAT` case passes (`TODO` #406 owns that
+layout).  **This variable is the override in both directions**: `0` = off on every arch (the r383 policy above, and
+the arm to compare against), a nonzero value = on for the unvalidated arches too (the instrument `TODO` #406 needs),
+unset = the shipped RDNA3_5-only policy.
+
+**The band invariant, measured again on gfx1151** (`test-logits-width-probe`, 27B Q6_K, `P=4096`, `ubatch=512`,
+`GGML_CUDA_MMB=0`, so only the `MUL_MAT` band is under test -- the §34 question, on the arch that now ships the arm):
+
+| arm | `width_purity` | worst `maxdiff_vs_W8` |
+|---|---|---|
+| `GGML_CUDA_MMQ_FEW_WMMA` unset (= **arm on** for RDNA3_5) | **FAIL** | 0.190838 |
+| `GGML_CUDA_MMQ_FEW_WMMA=0` (arm off) | **FAIL** | 0.206625 |
+
+So on this tree the arm is **neither the cause nor a worsening** of the band impurity: both arms fail, and the
+arm-off worst is the larger of the two.  The residual impurity is the **pre-existing, unattributed** item §34 records
+for the re-based tree (`CAMPAIGNS.md`'s `upstream-rebase-261129` row: "still owed ... FAIL 0.176501 with the arm off"),
+it is not `A239`'s, and closing it is `TODO` #398's other half.  Consequence for a future session: do not read "the
+arm is on" as "the band is pure" -- and when the band does become pure, this probe is the gate that says whether the
+arm may stay on (the W=1..8 row-0 logits must stop moving with the width).
+
+## 35. The GDN rollback engine: snapshot (default) vs upstream's replay (`LLAMA_RS_REPLAY`), block 05 (re-base 261130, D102)
+
+**What it is.**  A delta-net/KDA model that rolls back (any speculative decode: `--spec-type draft-mtp`,
+`ngram-*`, a DFlash drafter) does it one of two ways.  **The delivery's SNAPSHOT engine is the default**: the
+`GGML_OP_GATED_DELTA_NET` op keeps `K = n_rs_seq + 1` per-token state snapshots and a rollback restores one,
+bounded by `n_rs_batch` and the cell's `rs_max`.  **Upstream's REPLAY engine** (upstream `d35dc4d9e`, *GDN: use
+replay instead of rollback*) keeps no snapshots: the op carries the previous ubatch's pending inputs
+(`pend_k`/`pend_v`/`pend_gb`/`n_rep`) and replays them, so a rollback only drops pending tokens.
+
+**Why the switch exists.**  The re-base carries **both** engines (decision D102 = option 1).  Moving the delivery
+onto replay is deliberately **out of scope for the re-base**: replay is the cleaner mechanism, but its cost on the
+delivery's own shapes (the chunked GDN prefill, `n_rs_batch`, the extra-state snapshots, the streamed-KV pool) is
+unmeasured.  So the replay engine ships **compiled and off**, and this variable is the only way to reach it.
+
+| variable | default | what it does |
+|---|---|---|
+| `LLAMA_RS_REPLAY` | **unset (off)** | `1` lets `cparams.rs_replay` take upstream's auto-enable rule for the delta-net/KDA architectures when `n_rs_seq > 0`, i.e. the A/B arm selectable per run.  `0` or unset keeps the delivery's snapshot engine.  It is **read once per context** (a cached `getenv()` pointer is unsafe on Windows) and it only *gates* upstream's architecture list — it cannot enable replay on an architecture upstream does not list |
+
+**This is an A/B arm, not an end-user option.**  Nothing measures replay as a win on this delivery yet, so it is
+never default-on and nothing in `ENVIRONMENT.md` depends on it.  Its one obligation is **non-vacuity**: an arm
+that reads `LLAMA_RS_REPLAY=1` must show the engine really engaged, which is visible at `-lv 4` as
+`llama_context: rs_replay = true` and the memory module's `rs seg` tag (`... 4 rs_seq replay), R (f32): ...`).
+A run that prints `rs_replay = false` and no ` replay` tag has not tested the replay path, whatever its text says
+(`MANIFESTS.md`'s "a gate that cannot fire is not a pass").
+
+**What it cannot tell you.**  The two engines give *different* greedy text on a rollback shape (different
+arithmetic order), so cross-arm text identity is **not** a validity check here and must never be used as one —
+each engine is judged against itself.  The purity rules that do apply are unchanged (`GREEDY-PURITY.md` invariant
+1): a W = 1..8 batch must hash the same within one engine, whichever one is selected.
+
+**Where it lands.**  The switch is read in `src/llama-context.cpp`'s cparams block (block `0012`'s layer); the
+engine itself is block `0005`'s (the gdn op, the CUDA kernel's dispatch and `delta-net-base.cpp`'s graph
+builder).  The campaign that decides the delivery's future engine — and owes the A/B above — is `TODO` **#401**
+(`wip/upstream-rebase-261130/DECISIONS.md` D102 has the full register entry).
+
+## 36. The MoE amax rescaling (`LLAMA_MOE_AMAX_SKIP`), upstream's arm carried by the re-base (blocks 06/09)
+
+**What it is.**  For the architectures `llm_arch_mmid_down_bf16()` names, the routed down projection
+(`ffn_down_exps`) is fed through an **amax rescale**: `build_amax_src1_f16()` takes the per-row max of the
+activation, divides by 1024 (the F16 headroom), runs the matmul and multiplies the result back
+(`llm_graph_amax_src1`, `src/llama-graph.cpp`).  It exists because those experts' down projection is consumed as
+F16 and a raw activation can overflow it.
+
+**Why it is a diagnostic and not an end-user variable.**  Setting the variable at all — **any value, presence is
+the switch** — switches `ffn_down_exps`'s src1 precision policy to `GGML_PREC_BF16`, which is what
+`use_amax` tests; the rescale then disappears from the graph and the matmul takes the BF16 activation path
+instead.  That is a **numerics** change (a different activation path, not a tuning knob), so it is a bisect/A-B
+arm: it exists to attribute a difference to the rescale, never to configure a deployment.
+
+| variable | default | what it does |
+|---|---|---|
+| `LLAMA_MOE_AMAX_SKIP` | **unset (rescaling ON)** | any value: logs `LLAMA_MOE_AMAX_SKIP is set - the MoE amax rescaling is disabled`, sets `GGML_PREC_BF16` on `ffn_down_exps` for the `llm_arch_mmid_down_bf16()` archs, and the graph then builds no amax passthrough |
+
+**Why it matters to the split rules.**  The amax op **cannot be split across devices**, which is why the
+flint/mellum/mistral4 architectures are denied `-sm tensor` (`[TAG_MOE_AMAX_SCALE]`, `llm_arch_supports_sm_tensor`)
+and why `0300`'s `-sm relaxed-tensor` exists — that mode admits the per-device scalar the rescale produces.  A run
+that sets this variable on one of those architectures is therefore **not** testing the relaxed-tensor path; say
+which arm a number was taken in.
+
+**Where it lands.**  `src/llama-model.cpp`'s `load_prec_policy()` (upstream `87f816e87`, carried by the re-base at
+`A071`) and `llm_graph_context`'s `build_amax_src1_f16`/`use_amax` site (block 06's MoE layer).  It is **not**
+covered by a release gate: reaching it needs an amax-arch model on a multi-device split, and the delivery
+validates none of those on this box — the arm is recorded here so a future measurement names it correctly.
+
+## 37. (pointer) `GGML_CUDA_MMQ_FEW_WMMA`
+
+`GGML_CUDA_MMQ_FEW_WMMA` is catalogued in **§34** (its §34.1 covers where the re-base landed it, `A239`/D112, and the
+gfx1151 width-probe control).  This section exists only because the two catalogues share section numbers and the
+delivery numbers its sections densely; it carries no variable of its own.

@@ -16,59 +16,506 @@ index below.  That is the whole roll-over: one move, one row.
 A reference written `WORKLOG.md` 261124.012 means entry `261124.012` — it is in this file if it is today's,
 otherwise look its day up in the index.
 
-## 261130.001 (r383) — the user-level check: `~/llama.cpp` is a consumer's r383 checkout and its `build-rocm` serves; the parked re-base ladder is deleted
+## 261201.008 (release `v18-81a22ceb7-r400`) -- issues #404 and #406 answered and closed, the credit register gained its delivery-file form, and `TODO` #380 retired as unvalidatable
 
-The maintainer asked to see the delivery the way a consumer does: `~/llama.cpp` at the reference base with the r383
-set applied, built with `~/bin/build-llama-rocm`, and `build-rocm/bin/llama-server` present for their own server
-checks.  Done, and it reproduces the record exactly:
+**Issues #404 and #406 both replied to and closed** (the maintainer's instruction, 2026-12-01).  Each was verified
+against the release tree first (`~/llama.cpp` HEAD `f25968831`, tree `ed8163a38` == `release.json.tree`), not
+against the docs.
 
-| step | result |
-|---|---|
-| checkout | `919794500`, base tree `91694166…` ✓ |
-| apply | `scripts/apply-all.sh .` → all 19 strict, **tip `f584ff670`**, **tree `585cce84…`** — both `release.json`'s |
-| build | `UI=1 ~/bin/build-llama-rocm clean` → **exit 0**, 940 MB build tree, 317 CXX objects (see the FOLLOW-UP below: the first attempt omitted `UI=1`) |
-| stamp | `llama-server --version` → `build 12616, commit f584ff670` (the r383 tip) |
-| server | starts, `GET /health` → `{"status":"ok"}` in 3 s, `POST /completion` → **HTTP 200** |
-| cli arm | 4B 1-GPU `-sm layer`, no `-lv` → **`100 chars sha=1c5d32ac537d`** (the r382 reference hash) |
+1. **#406 (`#include <stdexcept>`) is fixed in the tree and was closable outright.**  `src/llama-kv-region.cpp:18`
+   carries the include (block `0008`'s amendment, next to `<cstdlib>`/`<cstring>`), and block `0015`'s
+   `src/llama-expert-gtt.cpp` got the same one.  Independent checks, both run here: `scripts/check-windows-portability.sh`
+   reads **OK over 2118 added files** (its `<stdexcept>` clause is the class check), and a separate sweep of the
+   **1949 files the delivery adds** finds no file that names a `std::*_error` without the include.
+2. **#404 (the image arch matrix) is fixed in the tree, and the reply says what the registry actually carried.**  The
+   tag's `.devops/rdna-rocm.Dockerfile` reads 15 arches (`ROCM_DOCKER_ARCH`, was 6 through r374-r383) and passes them
+   as `-DAMDGPU_TARGETS`; every name was re-checked as a valid AMDGPU target in **both** lines' clang
+   (`--target=amdgcn-amd-amdhsa -mcpu=help`, 7.14.1 and 10.2), including `gfx1031`, which stays out only because it is
+   unvalidated here.  **The published images had NOT moved at the time of the reply**, and the reply says so rather
+   than implying they had: `:latest`, `:rocm-10.2` and `:server-rocm-10.2` all resolved to `sha256:15f7d3733177` whose
+   OCI label read `v18-919794500-r383`, and `build-containers.sh --verify-only` read **9/23 present, 14 missing**
+   (every `*-v18-81a22ceb7-r400` tag).  The closing comment names the check the reporter can run
+   (`podman inspect --format '{{index .Labels "org.opencontainers.image.version"}}'`) and the reopen criterion (the
+   label still reading r383 after the build finishes, or a `gfx1102` abort).  **Owed: re-run `--verify-only` when the
+   worker's r400 build reports, and if it fails, comment on the closed issue and reopen it** (AGENTS: a push's exit
+   status is not proof, issue #364).
+3. **The credit register gained the two #404 rows** (`@julianlam` for the diagnosis that was the whole defect,
+   `@slavap` for the `gfx1103` request), which exposed a gap in `scripts/check-credit.sh`: a `landed in` cell could
+   only name a block or an `optional/` artifact, and a delivery-level change (`.devops/`, `scripts/`, `.github/`) is
+   **not in any patch**, so a truthful row for it was impossible.  The check now accepts that form, **register-only**
+   (there is no commit to carry a trailer), and refuses any other credit form for it.  Self-tested both ways: a
+   `reported` form on a `.devops/` row fails, a nonexistent path fails, and the restored register reads
+   **46 rows, 0 debt**.
 
-**FOLLOW-UP (same session) — the web UI: `UI=1` is mandatory for THIS box's build, and a missing UI is not a delivery
-defect.**  The first build used the script's default (`UI=0`: `LLAMA_USE_PREBUILT_UI=OFF`, `LLAMA_BUILD_UI=OFF` — no
-embedded UI, chosen so every gate build is network-free and 13.5 MB lighter), so the maintainer's Flash-Next `runme`
-(the server on `:8133`, browsed at `/`) answered **`{"error":{"message":"File Not Found","type":"not_found_error"}}`
-(HTTP 404)** on `/` while `/health`, `/props`, `/v1/models` were all 200.  Diagnosed from the cache variable and
-reproduced on a spare port; nothing in the patch set is involved.  Rebuilt in place with **`UI=1`**
-(`LLAMA_USE_PREBUILT_UI=ON`, the prebuilt bundle fetched from `ggml-org/llama-ui` at `b12616`): `GET /` now returns
-**200 `text/html`**, the gzip static bundle (13 700 B → 1 514 B), and `curl` without `Accept-Encoding: gzip` gets the
-server's explanatory **415 "gzip is not supported by this browser"**, which is the UI's own answer, not an error.
-The inference side is untouched (`--version` still `build 12616, commit f584ff670`), so no gate number moves.
+**`TODO` #380 (block 17's unverified CUDA/nvcc build) is CLOSED and REMOVED** (the maintainer's decision, 2026-12-01).
+Two independent reasons, and either one is sufficient: this delivery is **AMD-only** and no box in the fleet has an
+NVIDIA device or a CUDA toolkit, so the item could never be validated here (it sat WAITING on hardware that does not
+exist, which is not the same as an open item); and the **r383 layer restructure moved the ternary path to block
+`0009`**, so the row's own pointer (`block 17's tq.cu`) was stale and the item would have had to be re-derived before
+it could even be acted on.  Per the repo rule it is a `WORKLOG.md` entry, not a TODO row: the open-list row and the
+`## 380.` section are gone, and the handle is annotated as CLOSED in the places that cite it (`INVARIANTS.md` r356
+item 8, `scripts/gate-tq.sh`'s NOT COVERED block, `scripts/README.md`, `wip/CAMPAIGNS.md`).
 
-**Seven real warnings, all pre-existing delivery nits** (not regressions; fixing any changes the tree, so they are
-owed to a future block amendment, not this release): 4 × `duplicate 'static' declaration specifier` at
-`ggml/src/ggml-cuda/fusion-predicates.cuh:16`, 1 × `-Wreorder-ctor` at `tests/test-backend-ops.cpp:9500`
-(`mask_hole` initialised after `mask_heads`), 2 × unused `const GiB` in `src/llama-expert-gtt.cpp:31` and
-`src/llama-expert-tier.cpp:36`.  The 9 712 `loop not unrolled` lines are a ROCm warning class, not our code.
+**The same pass corrected the pre-r383 block number wherever it still named the TQ path as block 17** -- it is block
+`0009` since r383, and the old number was a live trap for a reader chasing `#380`: `scripts/gate-tq.sh` (header, the
+run banner), `scripts/README.md` (both rows), `ENVIRONMENT.md` §25, `DIAGNOSTIC.md` §25, `MANIFESTS.md` gate 42,
+`INVARIANTS.md` r356 (heading, with the old number kept as a note so the record still reads), `BASELINE.md`'s delivery
+row (which named `0017` as the TQ block) and `wip/CAMPAIGNS.md`'s promotion note.
 
-**The parked re-base ladder was found wedged and is now DELETED (the maintainer's instruction: "utterly broken, and
-I do not want it to interfere with the rebase that will occur later today based upon the restructured patch set").**
-`~/llama.cpp` was on `rebase-r383` (`7a4213350`) with 77 index/worktree entries — 10 of them **unmerged** conflicting
-paths — an **empty `.git/MERGE_HEAD`** and a cherry-pick in progress: a conflict resolution abandoned mid-flight.
-The exact bytes of all 77 paths and the full git bookkeeping were captured to a salvage directory first
-(`~/.cache/rdna-boosts/salvage/rebase-r383-conflict-*`, 8.6 MB of sources) so that nothing was lost before I touched
-the tree; once the maintainer confirmed the ladder was worthless, that salvage was **removed too**, together with the
-branches: `rebase-r383` (`7a4213350`) and `wip-r05-port` (`cc2536fc4`) are gone, five dead
-`/tmp` worktree registrations pruned, and no `MERGE_HEAD`/`CHERRY_PICK_HEAD`/`rebase-*` state remains.  What is left
-in that checkout is the consumer state above (branch `rdna-boosts` at `f584ff670`) and `master` (upstream
-`db1165480`); the historical `opt*`/`recut*`/`promote*` branches and the `~/llama-pristine-r383`,
-`~/llama-optional-r382`, `~/llama-scratch` and `~/pr362-scratch` worktrees were **not** touched (they are other
-campaigns' references, and the rebase can ignore them).
+**Nothing in `patches/` moved**: no patch was re-cut, `release.json` is untouched, and the r400 artifacts, tip and tree
+are unchanged.
 
-Two records updated with it: this entry, and `wip/upstream-rebase-261129/PARKED.md` (its ladder's branches no longer
-exist, which is what makes the restructured set the only starting point for the rebase).
+## 261201.008 (release `v18-81a22ceb7-r400`) — the wave64 compile fix lands as block 0007, so the 15-arch image matrix builds (tree `5e04a73fc`, tip `58ba27f88`)
+
+**What changed and why.**  The first r400 image build died at `gfx908` on `mmvf.cu`'s
+`static_assert(vblock % warp_size == 0 && nv > 1)` — true on a 32-wide wave only, but evaluated for **every** arch the
+TU is compiled for, so the RDNA2 wide-block fast path failed to instantiate on CDNA even though its launcher already
+tests `GGML_CUDA_CC_IS_RDNA4(cc) && warp_size == 32` (an unreachable arm with a wave-width-dependent assert is exactly
+`TRAPS.md` T-50's shape).  **Block `0007` now asserts the invariant that holds everywhere** —
+`static_assert(vblock % 32 == 0, "bad vblock (a 32-multiple: the RDNA4 fast path's virtual-thread count)")` — and the
+wave32 requirement stays where it is enforced, in the launch predicate that reads the device.  No codegen change on
+any arch that can reach the path: the diff is one assert and its comment.
+
+**Verified before anything was re-tagged.**  The TU was compiled for `gfx908` on its own (`clang -x hip
+--offload-arch=gfx908 -c mmvf.cu`, rc 0) *before* the image matrix was re-run, then the whole set was rebuilt for
+`gfx1201`, `check-shlib-symbols.sh` read **29/29**, the coherence arm and the prefill-logit gate passed, and
+`validate-set.sh` came back green on the new tree.  `TODO` #416 records what is still owed: a **GCN behavioural** arm
+(no such box here), the five wave32 RDNA arches that are compiled but never *run* (`gfx1101-1103`, `gfx1152/1153`),
+and a sweep of `mmvf.cu`'s neighbour TUs for the same `warp_size`-dependent class.
+
+**The re-cut, and why every patch file moved.**  Amending block `0007` rewrote the 11 commits after it, so every
+patch's `From`/`index` line changed while only `0007`'s body did — verified mechanically (a `git diff` of each
+`.patch` filtered to real `+`/`-` lines leaves `0007` with the assert hunk and `0011`/`0012`/`0016` with hunk-offset
+`@@` lines only, because those blocks also carry `mmvf.cu` hunks whose line numbers shifted).  Both optional
+artifacts were re-cut onto the new default tree (`0100` tree `daf3c9939`, `0101` tree `0c6644069`, cumulative
+`97e6a870a`), all recorded by `make-release.sh`.  New state: tree **`5e04a73fc`**, canonical tip **`58ba27f88`**,
+19 commits from `81a22ceb7`, `validate-set.sh` green, `0 unexplained` in the file-set reconciliation.
+
+**The image matrix is the 15-arch set again** (`.devops/rdna-rocm.Dockerfile`, with the whole history in its comment:
+this is the second time that default moved today, and the reason is written down so it does not move a third time).
+
+## 261201.007 (release `v18-81a22ceb7-r400`) — published: canonical tip corrected to `f25968831`, fork branch refreshed and proven, the container web stage fixed for upstream's new UI packages
+
+**Publish mechanics, in the order they were done.**
+
+1. **`release.json.tip` was WRONG and is now `f25968831`.**  The handoff's `13bcd05d5` is the campaign's
+   *working-chain* commit for tree `ed8163a38` — AGENTS' `.tip` trap (a) — and `scripts/fork-refresh.sh`'s clean
+   re-cut from `81a22ceb7` (what `apply-all.sh` reproduces on any machine) is **`f25968831`** with the same tree.
+   Corrected with `scripts/make-release.sh --tip f25968831` (tree, both optional trees and every per-artifact
+   sha256 unchanged), then `validate-set.sh` green again.  The tag was re-pointed to the corrected commit.
+2. **Tag `v18-81a22ceb7-r400`** created, `main` fast-forwarded to the release commit, the remote's two README
+   commits merged (no delivery content), `main` + `rebase-261130` + the tag pushed; `release.yml` published
+   `rdna-boosts-all.patch`, `patches.tar.gz`, `release.json`, `SHA256SUMS` (the published `release.json` reads
+   tip `f25968831` / tree `ed8163a38`, checked by download).
+3. **Fork refresh: `scripts/fork-refresh.sh --build --gates`** (no `--push`, so the URL check is not bypassed; the
+   branch was then pushed with an explicit `--force-with-lease=<current-remote-sha>` to the personal fork only).
+   Result: re-cut tip **`f25968831`**, tree **`ed8163a38`** == `release.json.tree`, build green,
+   `check-shlib-symbols.sh` 29/29, coherence and prefill-logit gates PASS.  **Proven:**
+   `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` ==
+   `f2596883144be87ebd33e26d8471f52bc9298ef0` == `release.json.tip`.
+4. **The images failed on the first attempt and the failure was worth having.**  The `radiance` worker picked the
+   tag up and the **web stage** died 20 s in: `UNLOADABLE_DEPENDENCY: Could not load
+   ../../lib/harness/src/index.ts` (and `.../lib/huggingface/src/index.ts`) — r400's upstream added the
+   `@ggml-org/llama-harness` and `@ggml-org/llama-huggingface` UI workspace packages, and
+   `.devops/rdna-rocm.Dockerfile`'s explicit `COPY` list predates them.  Fixed by mirroring upstream's own
+   `.devops/cuda.Dockerfile` web stage exactly (two `COPY` lines + a comment saying the two lists must stay in
+   step); nothing in the delivery's tree is involved, and the failure is 20 s of web stage, not a ROCm build.
+   The tag was re-pointed to carry the fix (the worker builds the **tag's** tree) and attempt 2 got past the web
+   stage into the ROCm compile.
+5. **`~/llama-scratch`'s `stash@{0}` is still parked, deliberately.**  `git stash pop` on that checkout conflicts
+   (`ggml/src/ggml-backend-meta.cpp`, `src/llama-context.cpp` — it was parked from a different base), so the pop
+   was reverted and the tree returned to clean with the stash intact.  It needs its own base to restore.
+
+**Owed at the time of writing:** `scripts/build-containers.sh --verify-only` once the worker reports the tag
+pushed — a push's exit status is not proof (issue #364) — and the worker's log must print the 15-arch matrix.
+State of that build when this entry was written: a **third** tag generation is building cleanly with the six
+RDNA arches (past the web stage, 52 % of the first image, 0 errors at 12:57).  Three failures and two fixes got it
+there, and both are worth knowing:
+
+* **attempt 1** died in the web stage (the new UI packages, fixed above);
+* **attempt 2** died at 57 % on `mmvf.cu`'s `static_assert(96 % warp_size == 0)` / `160` / `224` / `nv > 1` for
+  `gfx908` — the **15-arch matrix is new for r400** (issue #404; r383's images were the six RDNA arches) and it
+  asked the delivery to compile for wave64 for the first time.  That is a pre-existing source defect, recorded as
+  `TODO` #416, **not** an r400 regression; the image default is back to r383's six RDNA arches
+  (`gfx1030;gfx1100;gfx1150;gfx1151;gfx1200;gfx1201`) with the reason in the Dockerfile, and re-widening waits on
+  the `mmvf` guard.
+
+The r400 base is a cold ccache for every arch, so this remains a multi-hour unattended job (the worker retries up
+to 3 times per tag, pushes on success and comments on state changes).  **Do not run it on the primary box.**
+
+**Verified after the push** (so a reader does not have to re-derive it): `validate-set.sh` green on the published
+tree (`0 unexplained`, tree `ed8163a38`); `release.json.tip` == the tag's `release.json.tip` == the fork branch's
+`gh api ... --jq .commit.sha` == `f25968831`; the published Release carries `release.json` reading tip
+`f25968831` / tree `ed8163a38`; `check-gpu-faults.sh --since "2026-12-01 09:30"` **clean** over every arm log of
+this session (`r400-mtp`, `r400-coherence`, `r400-phase5`).
+
+---
+
+## 261201.006 (release `v18-81a22ceb7-r400`) — the release gates on the re-cut tree: MTP four-axis PASS, coherence 9/9, prefill KLD 0.000000/100 %, op matrix exact; one pre-existing spread finding and two gate-49 debts recorded
+
+**Session 14.**  Phase 4/5 of the cut.  Nothing was re-cut: `rebase-261130/recut` = 19 commits from `81a22ceb7`,
+working-chain tip `13bcd05d5`, tree `ed8163a38` = the carry oracle exactly; `release.json` =
+`v18-81a22ceb7-r400`.  **The canonical tip is `f25968831`, not `13bcd05d5`** — the fork refresh's clean re-cut from
+`81a22ceb7` (i.e. what `apply-all.sh` reproduces on any machine) is `f25968831` with the *same* tree, and
+`13bcd05d5` is the campaign's working-chain commit for that tree (AGENTS' `.tip` trap (a)).  `release.json.tip` was
+corrected with `scripts/make-release.sh --tip f25968831`; the fork branch carries that commit and the tree is
+unchanged, so nothing else moved.
+
+**The build that was on disk was not the default tree.**  `~/llama.cpp/build-rocm` carried
+`LLAMA_PREFILL_LANES` — it had been built from an **optional-0100** tree at some point after the handoff's "build
+12885" claim.  Rebuilt from `rebase-261130/recut` (build **12885 (13bcd05d5)**, 0 occurrences of the optional
+variable); every number below is from that rebuild.  The trap is worth the line: a stale build dir keeps the previous
+tree's bytes and only a marker string tells you (`optional/two-lane-prefill/README.md` records the check).
+
+**MTP four-axis gate (Protocol A, 27B Q8_0, 3 devices `-sm tensor`, `-n 3000`, seed 42, temp 0, both cache types) —
+PASS.**  `draft-mtp` **1.89x-2.92x** plain on every axis; acceptance pos-1 **0.909 / 0.928 on prose** (floor ~0.45);
+`none == draft-mtp` byte-identical **8/8**.  The build's default draft depth is **`n_max=3`** (census), so these
+rates are *not* comparable with the r328 table's `n_max 7`.  Table and protocol:
+[`benchmarks/2026-12-01-r400-mtp-4axis.md`](benchmarks/2026-12-01-r400-mtp-4axis.md).  The `-lv` discipline was
+honoured: text arms with **no `-lv`**, the acceptance census a **separate `-lv 4`** run per draft arm.
+
+**A real finding, and it is not r400's: the shape is not bit-reproducible run to run.**  Triggered by
+`gate-spec-purity.sh` failing on the q8_0/reasoning axis.  Two identical fresh processes differ at the last bit —
+prefill dump: **Max KLD 4.9e-5, Mean 0.000000, same-top-p 100.000 %** — and eight identical `-n 512` plain runs landed
+in **four text basins** (at `-n 200`, eight runs, one text).  It survives `GGML_CUDA_ALLREDUCE=none|internal|ce`, **1
+GPU `-sm layer` with no comm layer**, `-fa off`, `GGML_CUDA_GDN_CHUNKED=0`, `GDN_CHUNKED_BF16=0`, Q8_0 **and** BF16
+weights, with `ROCBLAS_USE_HIPBLASLT=0`; and **the r385 build (`ca149fbe6`) reads 5.3e-5** on the same probe, so it
+is pre-existing.  It is **not** any of the seams that were suspected, and the mechanism is still unnamed — `TODO`
+#412 (bisect by *op* on one device).  Consequence recorded in `INVARIANTS.md` (r400): a single-run text comparison at
+long length is not evidence; the `-n 20` anchors are (and they all hold), and a KLD point is the spread-proof
+instrument.
+
+**`scripts/gate-spec-purity.sh` was fixed twice, and the second fix is the real one.**  (1) A plain/draft mismatch
+now re-runs the **plain** arm up to `--repeats N` (default 3) and passes when the draft text is a basin the plain arm
+also produces; it fails only when the plain arm never produces it.  (2) The **negative control was using the wrong
+instrument**: a 512-token text diff needs a greedy near-tie to fall exactly at the boundary step, so it read "inert" on
+r400 while the mechanism was fully live.  The control is now an **op-level assertion** — the pre-fix split
+(`GGML_CUDA_FA_SPLIT_CONST=0`) must make `test-logits-width-probe`'s `boundary` arm **diverge**, and it does:
+**worst maxdiff 0.18154** (W=1..4 against W=8 at the `256*ceil(P/256)-4` prefix) where the default reads **0** —
+deterministic, no near-tie, immune to the spread.  The mechanism, for the record: the fix pins the decode/verify
+band's KV split to `pick_parallel_blocks(blocks_per_wave)` (a device constant) where the pre-fix search used
+`pick_parallel_blocks(ntiles_KV)` (depth-dependent, so a W-row verify and the same row's W=1 decode re-group their
+partial sums).  Final verdict: **PASS** — manifests A/B equal with draft at 2.4x, all eight axes equal (the
+q8_0/reasoning axis now passing via the repeat orientation), `width_purity PASS` (maxdiff 0) on both caches flat and
+at the boundary, and the pre-fix arm failing at op level; `TODO` #413 retired.
+
+**The rest of the H2 ladder, all green on the re-cut tree.**  Coherence **9/9 exactly** (`1c5d32ac537d` 4B 1 GPU and
+3-GPU tensor, `9d322259ff60` 27B UD-Q4_K_XL 2 GPU, `627b2ebd7792` 35B-A3B `-ncmoe 24` 2 GPU *and* 3-GPU tensor *and*
+the pinned `MOE_EXPERT_HEATMAP=load,ROCBLAS_USE_HIPBLASLT=0` arm, flint `8ec5510e801e` under `-sm layer`,
+`-sm relaxed-tensor` and `-sm relaxed-tensor LLAMA_MOE_AMAX_SKIP=1`).  Prefill-logit KLD **0.000000 / 100.000 %**
+canonical point.  Op matrix on **one** device with `-j 8`: `FLASH_ATTN_EXT` **7721/7721**, `MUL_MAT` **2876/2876**,
+`MUL_MAT_ID` **1097/1097** (all three exactly the recorded counts), `GATED_DELTA_NET` 112/112, `FLASH_ATTN_QSA` 26/26,
+`TOP_K_MASK` 38/38, `HC_MIX` 30/30, `HC_COMBINE` 20/20, `HC_COMBINE_MIX` 13/13, `MEAN` 18/18, `SOFT_MAX` 215/215,
+`SUM_ROWS` 11/11.  `check-shlib-symbols.sh` **29/29**; T-50's `nm -D` **PASS** (no `..._tile_shall_use_sparse`, the
+mma sibling present); `check-gen-docs.sh` **ok**; `check-windows-paths.sh` ok (5399 paths); `check-windows-portability.sh
+--diff-from 81a22ceb7` ok (2118 files); `check-credit.sh` ok (21 handles, 44 rows, 0 debt); `check-tree-hygiene.sh` ok;
+`check-block-closure.py` **0**.  `llama-batched-bench -npl 1,4,8` (27B UD-Q4_K_XL, q8_0 KV): TG **24.5 / 89.7 / 144.2**
+t/s at B=1/4/8 — no width regression.  `preserve.py --before d35dc4d9e aa463c85b --after 81a22ceb7 13bcd05d5` reads
+only the two **T-44 phantom env names** (`GGML_CUDA_ALLREDUCE`, `GGML_CUDA_GRAPH_CHUNK_SIZE` — both have their
+`getenv` lines in the tree at the same place and both are present in the base itself, i.e. upstream's own), plus the
+known `TODO` #411 unreachable-instance note (864 tile instances): 0 real losses.
+
+**Gate 49 (`check-offline-tests.sh`) is RED, and the two debts are real** (the four environment-exempt tests are
+unchanged): `test-quant-type-selection` reads `Qwen3.6-27B 13/33 ftype sections`, `[MXFP4_MOE] override count
+mismatch: listed 402, matched 306`, and per-tensor `expected mxfp4, got q8_0` on `attn_qkv`/`attn_gate`/`ssm_alpha`/
+`ssm_beta` — block 03's quantize selection vs upstream's snapshot (`TODO` #414: decide policy-vs-override first,
+then either regenerate the snapshot *and* document the rule or fix the dispatch); and both
+`test-recurrent-state-depth` variants fail **Phase C** (`arm did not run (ok_plain=1 ok_moved=0)`, every arm) while
+Phases A and B pass (`TODO` #415).  Neither is new arithmetic — neither test runs a delivery kernel — and neither
+is a coherence or MTP signal; they are policy/test-alignment debts carried into this cut by decision.
+
+**Delivered with the cut:** `benchmarks/2026-12-01-r400-mtp-4axis.md` (new), `TODO` #412-#415 (new), `INVARIANTS.md`
+(4 r400 entries: the spread; `0300`'s one-row relaxation + the `PER_DEVICE` boundary measurement; the five split
+definitions as the T-2 class; the `0101` `tile_type_op` F16-override trap), `patches/README.md` (the 0004 typed
+instance set + the 12 retired per-head names, the 0007 five definitions, the 0001 `A242` carry-only arm, the 0300
+one-row relaxation), `README.md`/`MANIFESTS.md`/`BASELINE.md` current-state headers (base `81a22ceb7`), both
+`optional/*/README.md` re-cut records (`0100` re-derived, `0101` re-derived + the `FA_QUANTS` build config its gate
+needs).
+
+---
+
+## 261201.005 (no release) — the r400 re-cut LANDS: tree == oracle, closure 0, `validate-set.sh` green, both optional artifacts re-derived (and one real NaN caught); MTP + the gate ladder are the handoff
+
+**Session 13.**  The re-cut is finished and every Phase-3 gate is green; nothing is committed, tagged or pushed
+(the findings report comes first, `AGENTS.md`).  State: `rebase-261130/recut` = 19 commits from `81a22ceb7`, tip
+**`13bcd05d5`**, tree **`ed8163a38`** = the carry oracle, **exactly**.  `release.json` =
+`v18-81a22ceb7-r400`, base `81a22ceb7`, `n_default` 19, both optional trees recorded.
+
+**The method had to change, and the change is the session's real result.**  The owner table alone did not reach the
+closure ratchet's target: line-subtraction leaves *fragments* (a call in block 0000, its definition in 0001) and read
+**13** inversions.  A `git merge-file` (diff3) revert of later layers was tried and **silently dropped whole
+definitions** — `topk_moe_make_config` vanished from blocks 0006-0010, 123 inversions — which is `TRAPS.md` T-2
+verbatim; it was abandoned.  `recut-tools/rebuild_chain.py` now computes per-line **introducer attribution** along the
+old chain (a forward walk seeded from the old BASE, move-aware, with definition-symbol inheritance for lines the port
+rewrote, and a carry-only placement rule: a definition takes its file's earliest layer, a use the latest definer it
+names).  Every state is then a **line filter of the oracle's own text**, so a re-cut cannot lose content, and the
+tree never moved.  Two tooling bugs found and fixed on the way: the walk had seeded every file's base content as
+block 0000's, and its blame map compared 9-char SHAs with 40-char ones.  Closure went 13 -> 27 -> 11 -> **0**; one
+explicit `FLOOR` row remains (two IDENTICAL `ggml_cuda_fattn_band_wmma_applies` call lines in `fattn.cu`, which
+difflib cannot tell apart).
+
+**Block 0000/0007's split definition is FIVE functions, not one.**  `ggml_flash_attn_ext_add_kq_derived`,
+`ggml_flash_attn_qsa_set_packed`, `..._set_kv_idx`, `..._set_prec` and `ggml_kv_pool_set_page` all had their BODY in
+block 0000 and only their signature line in 0007 — five uncompilable-intermediate TUs, shipped since r385.  All five
+moved whole into 0007 (their `ggml.h` declarations and every call site were already 0007's); verified 0 dangling
+parameter lines across all 19 block trees + the oracle.  The brief's "13 stale instance TUs" is **12**.
+
+**`check-rung-file-sets.py` needed a decision register, and its transition label was the trap.**  `validate-set.sh`
+runs it with no `--old`, so it compares against the newest **tag** — and r385 was an untagged hop (D110), so the
+transition it computes is `v18-919794500-r383 -> r400`.  Rows written against the *r385* label expire there.  284
+rows were recorded for that window: 270 per-(head)/per-(head,type) instance names retired by the typed per-pair set
+(D104/D114.1), 2 `T-44` PHANTOM env names (`GGML_CUDA_ALLREDUCE`, `GGML_CUDA_GRAPH_CHUNK_SIZE` — both are upstream's
+own, present in the base and in the tree on the same `getenv` lines), `src/models/kimi-linear.cpp` (the delivery's
+local `d_inner -> d_inner_qkv` `-Wshadow` rename, absent from the carry tree, which builds green), the FA instance
+plumbing moving from block 0001 to the FA layer, and 5 rows for 0101's now-subsumed macro/TUs.  Now: **0
+unexplained**.
+
+**Both optional artifacts re-derived, and 0101's re-derivation found a NaN.**  `0100`'s cut predated **D103**, so its
+own hunk *reverted* `bool ggml_backend_sched_copy_input(...)` to `void`/`input_id`/`copy_state`; it was re-expressed
+inside the delivery's contract (the eager-copy early return now finds its slot by TENSOR and returns `false`), plus
+the zero initialisers the new `event_elapsed_time` iface hook needs in three backends' tables.  `0101`'s kernel side
+is **subsumed** by the typed per-pair instance set — the generator already emits every (K,V) pair at every head size
+— so its own macro and three head-256 TUs are retired and what remains is the acceptance predicate, the launcher's
+mixed dispatch and `llama-context`'s validation exception.  **The NaN**: the first dispatch guard compared the two
+*selected* types, but `ggml_cuda_fattn_tile_type_op()` returns F16 for every indexed-bias case, so a DIAGONAL
+q4_0/q4_0 case with a bias dispatched the q8_0/q4_0 instance — `NaN at index 1` on
+`FLASH_ATTN_EXT(hs=128,...,sinks=1,type_KV=q4_0)` as soon as the pair was compiled (deterministic, 6/6 runs;
+`GGML_CUDA_FA_KV_MIXED=0` did not hide it, which is what pointed at the guard rather than the predicate).  The gate
+is now `ggml_cuda_fattn_tile_kv_mixed_ok(K,V)` itself — a q8_0 K with 256-wide K and V — and a build without the
+pair stages both operands to f16 instead of falling through to the diagonal instance.  `scripts/gate-mixed-kv.sh`:
+**14/14 PASS** on a build with `GGML_CUDA_FA_QUANTS` extended by `q8_0-q4_0;q8_0-q5_0;q8_0-q5_1` (the artifact's
+documented build requirement); `gate-optional-build.sh` PASS on the cumulative tree.
+
+**Gates green this session**: tree oracle exact; `check-block-closure.py` **0**; `validate-set.sh` **OK** (incl.
+check 8's strict optional apply + both optional trees, check 9's reconciliation, check 11's hygiene, and the
+`<stdexcept>` clause); whole-set `all` build at the tip (build **12885**, commit `13bcd05d5`);
+`check-shlib-symbols.sh` **29/29**; `check-windows-paths.sh` / `--portability --diff-from 81a22ceb7`;
+`check-credit.sh`; `check-system-headers.py`; `gate-optional-build.sh` (gate 47); `gate-mixed-kv.sh` (0101's gate).
+**Not run** (the handoff): the MTP four-axis protocol, `gate-spec-purity.sh`, `llama-batched-bench -npl 1,4,8`, the
+four coherence text arms, `gate-prefill-logits.sh`, the full op matrix, `check-gpu-faults.sh`, `check-gen-docs.sh`,
+`check-offline-tests.sh`, `preserve.py`, T-50's `nm -D` check.  `TODO` #411 records the deferred KV-pair pruning
+(31 of 81 pairs; a packaging/re-base-surface win, **not** a build-time win — the default build compiles only the 9
+diagonal pairs).
+
+## 261201.004 (no release) — issue #406 fixed (and gated), the container arch matrix widened to 15 arches, and the re-cut's first probe (two findings)
+
+Session 12, second batch.  `patches/` and `release.json` untouched; `carry` moved to **`34a97ca2f`** (tree
+`3f8f8aa25`), which is now the re-cut's tree oracle.
+
+**Issue #406 ([@Nyshone](https://github.com/Nyshone)) — a missing `#include <stdexcept>`, and the class behind it.**
+Block 0014's `src/llama-kv-region.cpp` throws `std::runtime_error` without the include: libstdc++/libc++ reach it
+transitively, the MSVC STL does not, so a Windows HIP build stops with `no member named 'runtime_error' in namespace
+'std'`.  The audit the report prompted is decidable — *a file the delivery ADDS that names a `std::*_error` without the
+include* — and found exactly one more, block 0015's `src/llama-expert-gtt.cpp`.  Both fixed, and
+**`scripts/check-windows-portability.sh` now fails on the class** (added files only), self-tested both ways: the gate
+fails when the include is removed and passes with it.  `CONTRIBUTORS.md` row + `patches/README.md` notes on 0014/0015.
+Build green, shlib 29/29, 4B text `1c5d32ac537d` unchanged.
+
+**Issue #404 — the container images now carry 15 architectures** (`.devops/rdna-rocm.Dockerfile`): Instinct
+`gfx908/90a/942/950`, RDNA2 `gfx1030`, RDNA3 `gfx1100-1103`, RDNA3.5 `gfx1150-1153`, RDNA4 `gfx1200/1201`.  Every name
+is in BOTH ROCm lines' LLVM target lists (7.14.1 and 10.2, checked with `-mcpu=help`), so one list serves both; the
+reason each row is there is the issue's own (a device with no code object aborts on its first kernel launch — #404's
+Phoenix `gfx1102` iGPU, #158's RDNA2), and `GCN` stays defined only for GCN4/GCN5, so the CDNA rows do **not** switch
+block `0300`'s neighbour (the `A255` sparse tile arm) on.  `build-containers.sh` now logs the matrix it really built
+(an arch-less build used to print no arch at all, which is what made "does this image carry gfx1102?" unanswerable),
+and `README.md`/`CONTAINERS.md` carry the matrix with each row's validation status.  Cost: 15 ISA variants instead of 6,
+~1.5-2x a cold fat build — one more reason the build stays off-host.
+
+**The re-cut was started and stopped cleanly (nothing half-applied).**  `rebase-261130/recut` is back at `81a22ceb7`;
+tooling is in `wip/upstream-rebase-261130/recut-tools/`.  Two findings, both `LEDGER.md` §"Phase 3":
+
+1. **A split definition across two blocks that no gate can see.**  `ggml/src/ggml.c`: block `0000` adds the BODY of
+   `ggml_flash_attn_ext_add_kq_derived` and block `0007` adds its signature line — so block `0000`'s own tree is not a
+   compilable TU, and nothing noticed (no per-block build since r332; the closure checker asks about symbols, not about a
+   definition's head).  It is the `T-2` class, in a shipped patch.  The cut must put the whole function in `0007`; no byte
+   of the final tree changes.
+2. **Block `0000` alone meets 8 conflicted files** (105 of the set's 563 files moved upstream in the 190-commit delta).
+   The probe's mechanics are recorded: diff3 conflicts make the delivery delta replayable, a single-block file can be
+   taken from the oracle whole, and an "upstream added the equivalent" conflict is decided by the oracle (e.g.
+   `server_prompt_cache::load` already exists at the new base, so block `0000` must not add a copy).
+
+**The re-cut's second pass (same session) found three more things, and they are why it is not finished.**
+`recut-tools/rebuild_chain.py` now builds the 19 commits from the oracle's per-layer states (state after block N =
+oracle minus the later blocks' additions), and the chain reaches **only 19 files** away from the oracle.  Findings:
+**(1)** the carry tree carried **four `gpucore.*.gpu` dumps (1.78 GB)** that the `A204` fixup staged with
+`git add -A` -- removed on `carry` (`de6e56f62`, new tree `ed8163a38`), and they would have shipped (`preserve.py`
+counts them as files the delivery adds); **(2)** **1845 FA instance TUs** are in the carry tree but in no patch and
+not in the base -- `generate_cu_files.py` run in the carry tree reproduces them **exactly** (0 changes), so the carry
+set is the current code's intended set and the r385 patches predate it: they are block `0004`'s layer and the re-cut
+must carry them; **(3)** the 19 residual files are exactly "carry-only content no patch carries" -- `mmq_few_use_wmma()`
+(D112), the `A242` arm (which the state machine absorbs into block `0000` instead of `0001`),
+upstream's `fusion.cu`/`fusion.cuh` deletion (T-45), the `A262` metrics union, one line in two `.cu` files and 13
+stale `fattn-tile-instance-f16-f16-*` TUs the chain must not create.  The list is in
+`wip/upstream-rebase-261130/recut-tools/BLOCK-0000-NOTES.md`.
+
+**Still owed before the tag:** the 19-block re-cut + attribution (incl. the `0007` repair above, and the `A242` arm into
+block `0001`), the two optional artifacts re-cut (both currently FAIL to apply — verified), `make-patches`/`make-release`
+(`v18-81a22ceb7-r400`, D113), `validate-set.sh`, the H2 gate ladder, the fork refresh and the off-host images.
+
+---
+
+## 261201.003 (no release) — the last seven hops (`A263`-`A269`) reach the snapshot tip, and `D108`'s `0300` refresh is done; the `B` re-cut is next and is NOT authorised yet
+
+Session 12.  No release artifact touched: `patches/` and `release.json` are still `v18-d35dc4d9e-r385` (D110 -- an
+`A`-only section moves no patch, and the `0300` refresh is a carry-chain change that the re-cut will attribute).
+
+**The ladder is at the tip.**  Seven hops carried: `A263` = `9fde456d3` (Metal short-row soft_max/sum_rows -- CLEAN, its
+one overlap file `tests/test-backend-ops.cpp` taking upstream's single `test_mean {4,37,2,3}` row, **read against the
+delivery's constructor rather than upstream's**, which is T-51's rule applied where it bit last session);
+`A264`/`A265`/`A266`/`A267` CLEAN (vendored stb-image, the jinja `count=0` fix, BERT dense projections, Qwen3-ASR
+context placement -- the last two read hunk by hunk, and `common/chat.{h,cpp}` read a delta of **zero** against
+upstream, so nothing of the delivery's moved); `A268` = `a346a49f8` (`get_yarn_attn_factor`) a **UNION** -- one
+conflict region in `src/llama-model.cpp` that is pure adjacency misalignment (the delivery's `mtp_draft_vocab` block
+sits exactly where upstream inserts the new virtual), both kept, and `src/llama-context.cpp` carries no delivery delta
+in the yarn block so upstream's refactor lands verbatim with identical arithmetic for every arch; `A269` = `81a22ceb7`
+(WebGPU) CLEAN.  `carry` = **`e6411480e`**, tree `02f6bc237`, and `git rev-list --count --no-merges master ^carry` = **0**.
+
+**`D108`'s `0300` refresh (Phase 2) found a real defect and closed it.**  `0300`'s arch gate tested
+`== LLAMA_SPLIT_MODE_TENSOR`, so `-sm relaxed-tensor` skipped `llm_arch_supports_sm_tensor()` **wholesale** -- every
+refused arch (ALiBi models, a state tensor with no split state, an unsupported fused op) was admitted under the relaxed
+mode for reasons it does not relax.  It now gates both modes through `llm_split_mode_is_tensor_like()` and relaxes
+exactly one row, the MoE amax rescale's (`llm_arch_mmid_down_bf16()`); controls: flint loads under relaxed-tensor, flint
+still refuses under `-sm tensor` *with* the amax hint, and `inkling2` (refused, non-amax) now refuses under
+relaxed-tensor with the mode named.  `llama-bench`'s own `-sm` parser and `split_mode_str()` (which `GGML_ABORT`ed on an
+unknown mode) never knew the mode, so the relaxation could not be measured with the delivery's own instrument; both do
+now.  A temporary probe then **proved the mode's mechanism non-vacuous**: on flint, 2 devices, 374 `PER_DEVICE` tensors
+are produced at their `POOL_1D` sites, and 0 nodes mix a single-device (`NONE`) source with a `PER_DEVICE` one -- so a
+speculative widening of the meta backend's compatibility check was **measured as never firing and reverted**, with the
+boundary recorded in the enum comment and the assert left as the loud failure mode (T-50's shape).  `0300` stays
+**TEMPORARY** and is not renumbered.
+
+**Gate (at `83e57a260`, tree `0407e1800`):** whole-set build green (`build 13067`), `check-shlib-symbols.sh` **29/29**,
+`preserve.py` PASS on every hop **and** on the refresh, all six text arms reproduce -- `1c5d32ac537d` (4B Q8_0, 1 GPU
+`-sm layer` **and** 3 GPU `-sm tensor`), `9d322259ff60` (27B UD-Q4_K_XL, 2 GPU), `627b2ebd7792` (35B-A3B `-ncmoe 24`,
+2 GPU `-sm layer` **and** 3 GPU `-sm tensor`), flint `8ec5510e801e` under `-sm layer`, `-sm relaxed-tensor` and
+`-sm relaxed-tensor LLAMA_MOE_AMAX_SKIP=1` -- prefill KLD **0.000000 / 100.000 %**, `FLASH_ATTN_EXT` **7721/7721**,
+`MUL_MAT` **2876/2876**, `MUL_MAT_ID` **1097/1097**, `MEAN`/`SOFT_MAX`/`SUM_ROWS` green, GPU faults clean.  T-50's symbol
+check still holds at the tip (no `..._tile_shall_use_sparse`, the mma one present); no `fusion.cu` in the tree.
+
+**One finding left to the maintainer (`TODO` #410).**  `src/models/qwen4exp.cpp`'s `LLAMA_SEQPAR` gate tests
+`split_mode() != LLAMA_SPLIT_MODE_TENSOR`, so the delivery's sequence-parallel prefill declines under
+`-sm relaxed-tensor` although the two modes place weights identically.  Converting it is mechanically right by the
+helper's own rule but would **engage an unvalidated delivery feature** on a mode it was never measured on, so it keeps
+its declines-with-a-census default.
+
+**Release naming closed (`DECISIONS.md` D113, the maintainer, 2026-12-01): this release is
+`v18-81a22ceb7-r400`** -- not the tag rule's `r384` and not the per-hop `r386`; the revision is set explicitly and
+`r386`-`r399` are never issued.
+
+**Where it stopped: Phase 3, the `B` re-cut (D110) -- NOT started, and it is a release action.**  It owes: `patches/`
+re-cut onto the new baseline with the tree oracle equal to `02f6bc237` (well, to the re-cut's own `T`) and
+`check-block-closure.py` 0; the `FILE-SET-RETIREMENTS.tsv` rows carried from the previous handovers (the 261 old
+per-(head,type) instance names, upstream's 21 typed f16-f16 mma files, the retired `GGML_SCHED_EVENTS`, the 512-head
+build-order hoist); placing the two delivery predicates that now live only in the carry chain into the blocks that own
+their files (`mmq_few_use_wmma()`, D112, block 07's `mmq-few.cu`; and the `A242` warp-reduction arm's selection in
+`common.cuh` if it is kept); `make-release.sh` + `validate-set.sh` green, `preserve.py` and `check-shlib-symbols.sh` green
+on the re-cut tree; then the fork branch refresh and the off-host images verified with `--verify-only`.  The `main`
+branch's two `README.md` edits are **already in** the campaign branch (`git log HEAD..main` is empty, `README.md`
+byte-identical), re-checked for the cut.
+
+---
+
+## 261201.002 (no release) — `A256`-`A262` carried (two unions, one rename port, four clean): the ladder is at `A262`, seven hops from the snapshot tip
+
+Session 11 continued.  No release artifact touched: `patches/` and `release.json` are still `v18-d35dc4d9e-r385` (D110 —
+an `A`-only section moves no patch).
+
+**Carried, all `PASS`:** `A256` = `57577675a` (server `--json-schema`, a UNION on `server_chat_params`);
+`A257`/`A258`/`A259`/`A261` clean (kv arg parser, Anthropic timings, Metal pipeline lookup, SYCL f8 device code);
+`A260` = `2f94007cc` (Vulkan FA row tile, a UNION in the test fixture); `A262` = `aa631e031` (the FA bias API rename, a
+PORT).  `carry` = **`1acb17eb1`**, tree `a9d4c44da`, build `13052`, `preserve.py` PASS on every hop, shlib 29/29, GPU
+faults clean.
+
+**Two things earned their own trap (`TRAPS.md` T-51).**  (1) `A260` added a trailing `mask_padded` to
+`test_flash_attn_ext` and upstream's nine new rows passed their positional arguments in *upstream's* order, which the
+delivery's longer constructor reads as a **mask hole** plus a padded head — a different test that still passes.  All nine
+were rewritten to the delivery's order; that is T-6's first real instance in this campaign and it bit in the *fixture*,
+where no gate can see it.  (2) `A262`'s rename moved the delivery's
+`ggml_validate_flash_attn_ext_indexed_bias` body into upstream's `set_bias_validate` — same predicate, generalised — so
+the delivery helper is gone and its three call sites read upstream's `has_bias`/`bias_is_indexed` pair.  The port itself
+was done by taking the delivery's CUDA files whole and applying upstream's rename in one scripted pass with the
+must-not-rename identifiers protected: **33 conflict markers became 4 hand edits**, and the compile found the two real
+drifts (`bias_table` in `llama-graph.cpp`, `build_attn_mha`'s new arity).
+
+**A harness finding worth more than a hop's wall-clock.**  `test-backend-ops -o FLASH_ATTN_EXT` was being run with
+`HIP_VISIBLE_DEVICES=0,1,2`, which re-runs the **whole** case set once per visible backend for nothing — the matrix is
+per-device and identical on the same arch.  One device plus `-j 8` (correctness mode accepts parallel workers) turns
+~20 minutes into ~2 (`2066` cases in `34 s` on a `hsk=128` filter; the full `7721` in ~2 min).  Ops gating should pin
+**one** device; only the text/KLD arms need the real device count.
+
+**Gate:** `FLASH_ATTN_EXT` **7721/7721** (0 FAIL), H0 `1c5d32ac537d` / `627b2ebd7792`, 27B UD-Q4_K_XL
+`9d322259ff60`, prefill KLD `-0.000000` / 100.000 %, whole-set build green.
+
+**Where it stopped: `A262`, seven hops from the snapshot tip** — `9fde456d3`, `f6621d0ad`, `89bfabaf8`, `808d1fed5`,
+`2924a0e26`, `a346a49f8`, `81a22ceb7`.  Two are expected to collide (`263` Metal soft_max, one file; `268`
+`get_yarn_attn_factor`, four files).  Then the last hop owes `D108`'s refresh of `0300` (it stays TEMPORARY) and the
+`B` re-cut (D110), which is the next release-side work.  Handed off in `wip/upstream-rebase-261130/COLD-START.md`.
+
+---
+
+## 261201.001 (no release) — `D109` answered: `A243`-`A254` carried clean, and `A255` = `bb5aacd61` lands as a PORT with the GCN sparse tile arm INERT on RDNA
+
+Session 11 continued, after the maintainer took `D109`.  No release artifact touched: `patches/` and `release.json` are
+still `v18-d35dc4d9e-r385`.
+
+**`D109` is DECIDED — carry it as a port, and make the arm inert on RDNA** (the maintainer's ruling, recorded in
+substance in `DECISIONS.md` D109).  The reasoning is the scope policy's own shape: the arm is a **GCN** capability
+(upstream's host predicate already requires `GGML_CUDA_CC_IS_GCN(cc)` and its kernel body is `#ifndef GCN ->
+NO_DEVICE_CODE`), this repo validates RDNA only, and the hazard is not a wrong arm but an **unselected yet instantiated**
+one that a later predicate edit could reach unmeasured — the `A239`/`D112` state, one dispatch over.
+
+**`A243`-`A254` are carried, all twelve CLEAN** (one ledger block): Metal ADD-chain fusion, two vendored `cpp-httplib`
+bumps, the tokenizer UTF-8 speedup, `--chunks` in the KLD tool, a Gemma4 label, two WebGPU commits, MiniCPM5 MoE, a
+Python FP8 converter warning and an `mtmd` fix.  Four of them touch a file the delivery also owns and were read hunk by
+hunk (T-3): `918fe468d` (the KLD tool — a no-op for the gate, proven by the gate reading `-0.000000` at the tip),
+`e18d1b215` (`llama-model.cpp`, an additive arch row), `84250b88e` (`vendors/hip.h`, the `CU_CHECK` shadowing fix, and
+it is **live here** because VMM is ON in the primary build) and `f6d944f6d`.  Twelve `preserve.py` PASS, build
+`13036`, shlib 29/29.
+
+**`A255` = `bb5aacd61` (`ggml-cuda: Add GCN HIP sparse fattn`, #30370) is CARRIED as `215ad121c`, tree `14c6072b2`, a
+PORT.**  The delivery already owned the sparse machinery on the shared side — `fattn-common.cuh`'s
+`use_sparse`/`KV_indirection` tile loader and the mma-f16 sparse path — so the hop threads upstream's `use_sparse`
+through the **delivery's** tile stack (`flash_attn_tile`/`_iter`/`_iter_KQ`, the kernel's `rows`/`list`/`k_VKQ_max`, and
+the oob-check branch) instead of taking upstream's shape of that code.  Two deviations from upstream's literal hunks,
+both recorded: the K tile's `KV_indirection` is `use_kv_rows || use_sparse` (the delivery drives that slot from the row
+list, not from `indexed_bias`), and a **sparse load diverts to the indirection-capable staged loader** — the delivery's
+native (V4) arm has no indirect form — with `need_f16_K/V` and `kv_native_cap = FATTN_KV_NATIVE_NONE` forced to match,
+because a staging buffer the native branch fills but the staged branch reads is the Issue #30 item 2 trap.
+
+**Inert on RDNA is now a compile-time property, and it is proved by a symbol.**  Three gates: the **dispatch** and the
+`may_use_sparse`/`shall_use_sparse` pair are compiled only under `defined(GGML_USE_HIP) && defined(GCN)`, so an RDNA
+build never instantiates `flash_attn_tile<..., use_sparse = true>` at all; upstream's `#ifndef GCN` `NO_DEVICE_CODE`
+guard stays as the loud failure if that gate is ever widened; and the runtime `GGML_CUDA_CC_IS_GCN(cc)` test stays for a
+multi-arch binary.  `nm -D` on the gfx1201 `libggml-hip.so` finds the pre-existing
+`ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse` and **no** `..._tile_shall_use_sparse` — the arm's only entry point
+is compiled out.  That check is the general rule now (`TRAPS.md` **T-50**).
+
+**Gate ladder:** whole-set build green (`build 13038`), `FLASH_ATTN_EXT` **7703/7703** (7681 + upstream's 22 new rows,
+0 FAIL on 3 devices), H0 `1c5d32ac537d` / `627b2ebd7792` on `-sm layer` **and** the 3-GPU `-sm tensor` arms, 27B
+UD-Q4_K_XL `9d322259ff60`, `gate-prefill-logits.sh` `-0.000000` / 100.000 %, `preserve.py` PASS,
+`check-shlib-symbols.sh` 29/29, `check-gpu-faults.sh` clean.
+
+**Owed, parked rather than fixed blind (`TODO` #409):** the arm has no GCN box here to validate it on, and one of its
+selection rules is width-dependent (`DQK == 256 && gqa_ratio == 2` tests `Q->ne[1] == 1`), which is `GREEDY-PURITY.md`
+invariant 1's shape — a purity question **only on GCN**, and the instrument that would settle it cannot reach the arm on
+RDNA because the arm does not exist there.
+
+**Also answered for the record (the all-reduce default, asked while this hop was queued):** an unset
+`GGML_CUDA_ALLREDUCE` (or `auto`) on Linux/HIP is **not** either butterfly — it is the r165 dual-arm chain: the
+**internal** host-staged pipeline for decode/verify-sized tensors (below 131072 elements at 2 and 3 ranks, 262144 at
+>= 4) and, for large (prefill) tensors, **the copy-engine arm** when the model keeps experts on the device, or the
+**RCCL ring** when it offloads them to host memory.  The device count does not change the algorithm, only that
+crossover constant.  Measured on this box with `-lv 4`: dense 4B `-sm tensor` reads *"no host-resident experts -- large
+tensors use the copy-engine arm"* at 2 **and** 3 GPUs; 35B-A3B `-ncmoe 24` reads *"host-resident experts -- large
+tensors use the RCCL ring"* at 2 **and** 3.  `ENVIRONMENT.md` §6 already documents it this way.
+
+---
 
 ## Archive index — days before today
 
 | day | entries | ids | file |
 |---:|---:|---|---|
+| 2026-11-30 | 27 | `261130.001-261130.040` | [`WORKLOG-20261130.md`](archive/worklog/WORKLOG-20261130.md) |
 | 2026-11-29 | 41 | `261129.001-261129.040` | [`WORKLOG-20261129.md`](archive/worklog/WORKLOG-20261129.md) |
 | 2026-11-28 | 23 | `261128.001-261128.023` | [`WORKLOG-20261128.md`](archive/worklog/WORKLOG-20261128.md) |
 | 2026-11-27 | 27 | `261127.001-261127.027` | [`WORKLOG-20261127.md`](archive/worklog/WORKLOG-20261127.md) |

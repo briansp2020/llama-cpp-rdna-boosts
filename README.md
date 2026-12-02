@@ -36,8 +36,18 @@ support, and an attention-memory campaign that frees several GiB of VRAM.
 the tuning values and the options, with their defaults — and [`DIAGNOSTIC.md`](DIAGNOSTIC.md) holds the
 kill-switches, A/B arms and diagnostics, which you only reach for when something is wrong or you are bisecting.
 
-It ships as **19 default patches** for a clean llama.cpp checkout at the fork point **`919794500`**
-(upstream master, the 2026-11-20 re-base).
+It ships as **19 default patches** for a clean llama.cpp checkout at the fork point **`81a22ceb7`**
+(upstream master, the 2026-12-01 re-base; release `v18-81a22ceb7-r400`).
+
+> **r400 is the break release.** Two things changed at once and no earlier number describes them: the block set was
+> **restructured into layers** at r383 (a block now names the highest feature it carries and may hand hunks from one
+> file to several blocks, so per-block notes are layer notes), and r400 re-bases the whole set onto upstream's
+> `81a22ceb7` — 190 commits, taking the delivery from `d35dc4d9e` to a snapshot five weeks newer.  Files, block
+> numbering (18 official + the temporary `0300`) and the optional artifacts are unchanged, and every `-n 20`
+> coherence anchor still reproduces exactly; the release record is the top of [`WORKLOG.md`](WORKLOG.md), the MTP gate
+> is [`benchmarks/2026-12-01-r400-mtp-4axis.md`](benchmarks/2026-12-01-r400-mtp-4axis.md), and the two obligations the
+> cut carries are `TODO` #414/#415 (upstream's `test-quant-type-selection` snapshot and the recurrent-state-depth
+> Phase C arm) plus #411 (the FA instance-set prune, deferred to r401).
 
 - **18 official supported blocks `0000`-`0017`**
 - **2 optional blocks** that are NOT in the default set and are applied only with `--include-optional`
@@ -53,7 +63,7 @@ is applied whole.
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
-git checkout 919794500
+git checkout 81a22ceb7
 bash <path-to-this-repo>/scripts/apply-all.sh .   # creates branch rdna-boosts (19 commits)
 
 # OPT-IN, not part of the delivery: optional artifacts on top (NOT the release tree)
@@ -87,14 +97,23 @@ re-base of the set onto that fork point and every later `rN` is a dated change r
 
 ### Supported architectures
 
-The set targets the **RDNA3 / RDNA3.5 / RDNA4** GPU families, with RDNA2 as best-effort:
+The set targets the **RDNA3 / RDNA3.5 / RDNA4** GPU families, with RDNA2 and Instinct (CDNA) compiled in:
 
 | family | arches | example parts | status |
 |--------|--------|---------------|--------|
-| RDNA 4 | `gfx1200`/`gfx1201` | RX 9060 XT, RX 9070 / 9070 XT, Radeon AI Pro R9700 | supported |
-| RDNA 3.5 | `gfx1150`/`gfx1151` | Strix Point / Strix Halo APUs | supported |
-| RDNA 3 | `gfx1100` | RX 7900 XTX/XT, RX 7800 XT, ... | supported |
+| RDNA 4 | `gfx1200`/`gfx1201` | RX 9060 XT, RX 9070 / 9070 XT, Radeon AI Pro R9700 | supported (primary validation arch) |
+| RDNA 3.5 | `gfx1150`-`gfx1153` | Strix Point / Strix Halo APUs, Krackan | `gfx1150`/`gfx1151` supported; `gfx1152`/`gfx1153` compiled, unvalidated |
+| RDNA 3 | `gfx1100`-`gfx1103` | RX 7900 XTX/XT, RX 7800/7700 XT, RX 7600, Ryzen Z1 / 780M APUs | `gfx1100` supported; `gfx1101`-`gfx1103` compiled, unvalidated |
 | RDNA 2 | `gfx1030` | RX 6800/6800 XT/6900 XT, Radeon Pro V620 | best-effort; externally validated (V620), not run in our fleet |
+| Instinct (CDNA) | `gfx908`, `gfx90a`, `gfx942`, `gfx950` | MI100, MI210/MI250, MI300X, MI350 | compiled only -- the RDNA-only paths fall back, and none is validated here |
+
+**"Compiled" is the point of the matrix, not a performance claim:** a code object for the family means the
+first kernel launch cannot fail with `ROCm error: invalid kernel file` on that device (issue #404 added the
+APU rows after a Phoenix `gfx1102` iGPU aborted a multimodal projection; issue #158 was the RDNA2 equivalent).
+Everything compiled but not validated runs the runtime-dispatched fallbacks, and a report from it is
+informational -- never a delivery gate.  The published container images carry all of these
+(`.devops/rdna-rocm.Dockerfile`), so a mixed pair such as a discrete RDNA4 card plus an APU iGPU works out
+of the box; a source build sets its own `-DAMDGPU_TARGETS`.
 
 > **RDNA4 (gfx120x) sees the most benefit** — the WMMA flash-attn path, the chunked-GDN kernel, the k-quant
 > VDR boosts and block 12's internal all-reduce were all first built and validated there. As much of that work
@@ -172,6 +191,7 @@ translation units, knobs, invariants and gate); the long-form per-feature notes 
 under the r382 numbering, are in
 [`archive/docs/patch-notes-history.md`](archive/docs/patch-notes-history.md).
 
+| patch | layer | what the layer carries |
 |-------|-------|------------------------|
 | [`0000`](patches/README.md#0000--f0--the-foundational-iface) | **F0** | the foundational iface: op/subtype slots, the split-axis vocabulary, the shared `#define`s, `graph_optimize`'s parameters, the Meta split-state, the allocator's dependency surface (a GLU may take its gate's memory) and the cross-backend consistency rules. |
 | [`0001`](patches/README.md#0001--f1--the-cuda-backend-scaffolding) | **F1** | the CUDA backend's scaffolding: context/pool/slab/arena/VMM, the KV-pool surface, graph capture+replay, the staging transport, the q8_1 cache, `common.cuh` helpers, the dispatcher (`ggml-cuda.cu`) and the CPU-side wins. |
@@ -212,7 +232,6 @@ This oragnizational property is what makes each block independently applicable a
 | **F6** | the runtime features: streamed KV, the UMA GTT expert store / `-lme`, the server, the speculator, the CLI/args surface | `0013`-`0017` |
 | **F7** | docs and the env catalogues, incl. the three generated tool docs | `0017` (`F6/F7`) |
 
-| patch | layer | what the layer carries |
 ### Consumer workflow
 
 ```

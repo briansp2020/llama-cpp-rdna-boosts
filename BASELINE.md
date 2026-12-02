@@ -12,7 +12,7 @@ upstream moves.  It is not a changelog — the current release, tip/tree and per
 | item | value |
 |---|---|
 | fork point (upstream `ggml-org/llama.cpp` master) | **`release.json .base`** |
-| delivery | **19 default patches**: 18 official blocks `0000`-`0016` plus `0017` (the TQ1_0 / TQ2_0 ternary GPU path, r356) + the temporary `0300` (`release.json .n_default`; `v<N>` names `.n_blocks` = 18).  Block 14 is the streamed KV window/pool, block 15 the UMA GTT expert store, block 16 the server's prompt admission policy (split out of block 12 at r301, `TODO` #339), **block `0300` is temporary**.  The optional blocks `0100` (two-lane prefill) and `0101` (mixed K/V cache types — block 17 of r287 until the r288 re-org) are under `optional/`, never in the default tree (`release.json .n_optional` / `.optional`) |
+| delivery | **19 default patches**: 18 official blocks `0000`-`0017` + the temporary `0300` (`release.json .n_default`; `v<N>` names `.n_blocks` = 18).  Block `0009` is the TQ1_0 / TQ2_0 ternary GPU path (r356 as block 17; the r383 layer restructure renumbered it), block 14 the streamed KV window/pool, block 15 the UMA GTT expert store, block 16 the server's prompt admission policy (split out of block 12 at r301, `TODO` #339), and **block `0300` is temporary**.  The optional blocks `0100` (two-lane prefill) and `0101` (mixed K/V cache types — block 17 of r287 until the r288 re-org) are under `optional/`, never in the default tree (`release.json .n_optional` / `.optional`) |
 | canonical chain | `release.json .tip` / `.tree` |
 | release identity | `release.json .release` (`v<blocks>-<base>-r<N>`) |
 
@@ -35,7 +35,11 @@ census + dispatch census + candidate-list census, one verdict per line); it is a
 it is expected to read differently per line.  Only the AMD devices the maintainer runs are validated: gfx1201
 (RDNA4) primarily, plus gfx1151 (RDNA3_5) and gfx1100 (RDNA3_0).
 
-**The base is fixed by a re-base.**  The last re-base is **`v17-919794500-r328`** (2026-11-21);
+**The base is fixed by a re-base.**  The last re-base is **`v18-81a22ceb7-r400`** (2026-12-01): the delivery moved
+from upstream `d35dc4d9e` to **`81a22ceb7`** (190 commits, the 2026-11-30 snapshot tip), re-cut as 19 default
+patches with the tree oracle equal to the carry tree (`ed8163a38`) exactly, block closure 0 and `validate-set.sh`
+green.  It is also the first release after the r383 **layer restructure**, so a block's note describes a layer, not
+a file set.  The previous base was **`v17-919794500-r328`** (2026-11-21);
 `v17-919794500-r329` amends three blocks on that same base and moves no fork point, and
 `v17-919794500-r331` amends blocks 00 and 10 on it — block 00's `ggml-alloc.c` half (the GLU-in-place rule,
 W4's unused-view release and the issue-#183 `layout_fp` guard) is **restored** after the re-base dropped it
