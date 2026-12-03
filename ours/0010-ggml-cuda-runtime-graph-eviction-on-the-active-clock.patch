@@ -1,9 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
-Date: Thu, 26 Nov 2026 17:54:02 +0000
-Subject: [PATCH 25/51] cuda: queued row-block reads without one copy per row
- -- the destination's owner copies 2-D, any other device gathers on the device
- and scatters from a stream callback (GGML_CUDA_ROWS_ASYNC_GATHER=0: off)
+Date: Mon, 9 Nov 2026 06:08:29 +0000
+Subject: [PATCH 10/17] ggml-cuda runtime: graph eviction on the active clock,
+ queued row-block reads without per-row copies, grid stall pad on RDNA4 only,
+ graph chunks of 1024 nodes on RDNA3_0
+
+* cuda: graph eviction on the active clock again, on top of r236; keep upstream never-evicting the looked-up key
+
+* cuda: queued row-block reads without one copy per row -- the destination's owner copies 2-D, any other device gathers on the device and scatters from a stream callback (GGML_CUDA_ROWS_ASYNC_GATHER=0: off)
 
 Since r364 the ASYNC device->host row-block read (ggml_cuda_rows_to_host,
 sync == false) issues one 1-D copy per row, so a -sm tensor prompt-cache save
@@ -30,15 +34,104 @@ Prod config, two ~120-134K agents: saves 17.2-19.9 s -> 172-377 ms; greedy
 and the 512-token prompt set unchanged.  HIP probe (both gfx1201): work queued
 after a host callback, hipEventSynchronize and hipStreamSynchronize all wait
 for the callback to return.
----
- ggml/src/ggml-cuda/ggml-cuda.cu | 118 ++++++++++++++++++++++++++++++++
- 1 file changed, 118 insertions(+)
 
+* ggml-cuda: grid stall pad on RDNA4 only by default
+
+ggml_cuda_grid_stall_pad works around the gfx1201 dispatch stall at block counts that are multiples of 256. On gfx1100 that stall does not show and the extra block can cost a whole tail round: the gemma4 Q + V row-concat mmvq (6144 single-warp blocks, 64 per CU on the 96-CU 7900 XTX) ran 23.5 us unpadded and 32.0 us with the 6145th block. Unset now pads on RDNA4 only; GGML_CUDA_GRID_STALL_PAD=1 pads on every arch (the old default), =0 nowhere. Launch shapes only: bit-identical. gfx1100 tg128, old -> new: gemma-4-26B-A4B MXFP4_MOE 120.1 -> 122.8 (+2.2 %), Qwen3.8-27B NVFP4 42.18 -> 42.40, Llama-3.2-1B / Qwen3-30B-A3B / Qwen3.6-35B-A3B within noise; greedy hashes identical on all five.
+
+* ggml-cuda: CUDA graph chunks of 1024 nodes on RDNA3_0
+
+On gfx1100 gemma-4-26B-A4B decode (~2600 nodes per token) 1024-node chunks are faster than 512
+(tg128 +0.3 %, Qwen3-30B-A3B +1.2 %); other archs keep 512. GGML_CUDA_GRAPH_CHUNK_SIZE still overrides.
+Found by a Hyperloom KernelForge campaign on rdna3.
+---
+ ggml/src/ggml-cuda/common.cuh   |  18 ++--
+ ggml/src/ggml-cuda/ggml-cuda.cu | 158 ++++++++++++++++++++++++++++----
+ 2 files changed, 153 insertions(+), 23 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
+index f138f56cc6..4474169a9f 100644
+--- a/ggml/src/ggml-cuda/common.cuh
++++ b/ggml/src/ggml-cuda/common.cuh
+@@ -1785,11 +1785,13 @@ static inline size_t ggml_cuda_fattn_stage_max_bytes() {
+ static inline bool ggml_cuda_grid_stall_pad(const dim3 & grid, const dim3 & block,
+                                             const char * site = nullptr, const int64_t pad_blocks = 1) {
+ #if defined(GGML_USE_HIP)
+-    static const bool on = [] {
++    // unset: RDNA4 only (the stall was measured on gfx1201; on gfx1100 the extra block is a tail round: a 6144-block
++    // single-warp mmvq on the 96-CU 7900 XTX ran 23.5 -> 32.0 us); 1: every arch (the old default); 0: off
++    static const int mode = [] {
+         const char * e = getenv("GGML_CUDA_GRID_STALL_PAD");
+-        return e == nullptr || atoi(e) != 0;
++        return e == nullptr ? -1 : atoi(e);
+     }();
+-    if (!on) {
++    if (mode == 0) {
+         return false;
+     }
+     const int64_t nblk = (int64_t) grid.x * grid.y * grid.z;
+@@ -1797,6 +1799,9 @@ static inline bool ggml_cuda_grid_stall_pad(const dim3 & grid, const dim3 & bloc
+     if (nblk <= 0 || (nblk % 256 != 0 && (nblk * nthr) % 65536 != 0)) {
+         return false;
+     }
++    if (mode < 0 && !GGML_CUDA_CC_IS_RDNA4(ggml_cuda_info().devices[ggml_cuda_get_device()].cc)) {
++        return false;
++    }
+     static const bool debug = [] {
+         const char * e = getenv("GGML_CUDA_GRID_STALL_PAD_DEBUG");
+         return e != nullptr && atoi(e) != 0;
+@@ -1887,12 +1892,13 @@ struct ggml_backend_cuda_context {
+     // graph per decode/verify width.
+     std::unordered_map<ggml_cuda_graph_key, std::unique_ptr<ggml_cuda_graph>, ggml_cuda_graph_key_hash> cuda_graphs;
+ 
+-    int64_t next_graph_eviction_time = 0;
+-    int64_t last_graph_use_time = 0;
++    int64_t last_graph_eviction_sweep = 0;
++    int64_t graph_active_us  = 0;   // graph age clock: advances by at most 1 s per lookup, so idle gaps do not age graphs
++    int64_t graph_lookup_us  = 0;   // wall time of the previous lookup
+ 
+     // Keyed by (first node, token width, weight identity, structural signature); see ggml_cuda_graph_key.
+     // Defined in ggml-cuda.cu, which includes graph.cuh: the body needs the complete ggml_cuda_graph.
+-    ggml_cuda_graph * cuda_graph(const ggml_cuda_graph_key & key, int64_t time_now = ggml_time_us());
++    ggml_cuda_graph * cuda_graph(const ggml_cuda_graph_key & key);
+ 
+     // Check if any CUDA graph is enabled for this context (used by kernels that need to know
+     // if graphs are in use without having access to the specific graph key)
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 16f07dfc82..dc4877f47a 100644
+index b3c756438f..774e256229 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -4001,6 +4001,94 @@ static void ggml_cuda_d2h_census(const char * name, const char * arm, int device
+@@ -1847,16 +1847,19 @@ ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
+ // bare first_node_ptr -- so decode, the speculative verify widths and per-layer subgraphs each keep their own
+ // captured graph.  Out of line here because the eviction/insert path needs the complete `ggml_cuda_graph`,
+ // which lives in graph.cuh.
+-ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const ggml_cuda_graph_key & key, int64_t time_now) {
+-    // Give all cached graphs 10s to be reused after an idle period, without updating each graph.
+-    if (!cuda_graphs.empty() && time_now - last_graph_use_time >= 10'000'000) {
+-        next_graph_eviction_time = time_now + 10'000'000;
+-    }
+-    last_graph_use_time = time_now;
+-
+-    // Sweep every 5s during active use, evicting graphs unused for at least 10s.
+-    if (time_now >= next_graph_eviction_time) {
+-        next_graph_eviction_time = time_now + 5'000'000;
++ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const ggml_cuda_graph_key & key) {
++    const int64_t wall_now = ggml_time_us();
++    if (graph_lookup_us != 0) {
++        graph_active_us += std::min<int64_t>(wall_now - graph_lookup_us, 1'000'000);
++    }
++    graph_lookup_us = wall_now;
++    const int64_t time_now = graph_active_us;
++
++    // sweep every 5s, evicting cuda graphs unused for >=10s, both on the active clock: a pause between requests
++    // keeps the decode graphs (no re-instantiate on the next turn), while a long prefill still ages them out.
++    // The graph being looked up is never evicted (upstream).
++    if (time_now - last_graph_eviction_sweep >= 5'000'000) {
++        last_graph_eviction_sweep = time_now;
+         for (auto it = cuda_graphs.begin(); it != cuda_graphs.end(); ) {
+             if (!(it->first == key) && time_now - it->second->last_used_time >= 10'000'000) {
+                 it = cuda_graphs.erase(it);
+@@ -4118,6 +4121,94 @@ static void ggml_cuda_d2h_census(const char * name, const char * arm, int device
              (double) span / 1048576.0, (int) sync);
  }
  
@@ -133,7 +226,7 @@ index 16f07dfc82..dc4877f47a 100644
  static void ggml_cuda_rows_to_host(int device, const char * name, const char * src, void * data, size_t size,
          size_t n_copies, size_t stride_tensor, size_t stride_data, cudaStream_t stream, bool sync) {
      if (n_copies == 0 || size == 0) {
-@@ -4050,6 +4138,36 @@ static void ggml_cuda_rows_to_host(int device, const char * name, const char * s
+@@ -4167,6 +4258,36 @@ static void ggml_cuda_rows_to_host(int device, const char * name, const char * s
              return;
          }
      }
@@ -170,6 +263,37 @@ index 16f07dfc82..dc4877f47a 100644
      for (size_t e = 0; e < n_copies; ++e) {
          check(cudaMemcpyAsync((char *) data + e * stride_data, src + e * stride_tensor, size, cudaMemcpyDeviceToHost, stream));
      }
+@@ -9765,12 +9886,15 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
+ }
+ 
+ // number of ggml nodes per CUDA graph chunk, 0 captures the whole ggml graph as one CUDA graph
+-static int ggml_cuda_graph_chunk_size() {
+-    static const int chunk_size = [] {
+-        const char * env = getenv("GGML_CUDA_GRAPH_CHUNK_SIZE");
+-        return env != nullptr ? atoi(env) : 512;
+-    }();
+-    return chunk_size;
++// gfx1100 (RDNA3_0): 1024 by default; on gemma-4-26B-A4B decode (~2600 nodes per token) 512-node chunks were measured
++// ~0.3 % slower than 1024 (768: -0.2 %, 1536 / 2048 / whole graph: -0.1 %, 64 / 128: -1.5 / -0.6 %).  Elsewhere 512.
++static int ggml_cuda_graph_chunk_size(int device) {
++    static const char * env = getenv("GGML_CUDA_GRAPH_CHUNK_SIZE");
++    if (env != nullptr) {
++        static const int env_chunk_size = atoi(env);
++        return env_chunk_size;
++    }
++    return GGML_CUDA_CC_IS_RDNA3_0(ggml_cuda_info().devices[device].cc) ? 1024 : 512;
+ }
+ 
+ // end the capture of chunk `idx`, update or create its executable and launch it
+@@ -9836,7 +9960,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+     // resolved by the caller from the graph key it already computed; null in a build without graph support
+     // or when this call runs the node loop directly
+     graph = use_cuda_graph ? graph : nullptr;
+-    const int         chunk_size = ggml_cuda_graph_chunk_size();
++    const int         chunk_size = ggml_cuda_graph_chunk_size(cuda_ctx->device);
+     int               chunk_end  = chunk_size;
+     size_t            n_chunks   = 0;
+ #endif // USE_CUDA_GRAPH
 -- 
 2.53.0
 

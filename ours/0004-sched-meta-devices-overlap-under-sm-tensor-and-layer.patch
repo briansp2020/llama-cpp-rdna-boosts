@@ -1,0 +1,1023 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Sat, 7 Nov 2026 23:32:10 +0000
+Subject: [PATCH 04/17] sched / meta: devices overlap under -sm tensor and
+ layer pipelining -- ROCm pipeline parallelism, no alloc drain when nothing
+ grows, pinned async graph inputs, ubatch overlap, split-input sizing, cheaper
+ split-state misses
+
+* sched: let layer-split pipeline parallelism overlap the devices on ROCm
+
+Layer split with pipeline parallelism (several devices, no -ot) ran the GPUs
+strictly in turn: every ubatch drained both devices on the host.
+
+- llama-context: with pipeline parallelism, prompt ubatches (> 64 tokens)
+  rebuild their graph instead of reusing it; reuse forces a full scheduler
+  sync. Decode keeps reuse. LLAMA_PP_PREFILL_NO_REUSE=0 restores reuse.
+- ggml-backend: with n_copies > 1, host inputs (user inputs and host-resident
+  split inputs) are copied into a pinned per-(backend, copy) ring and uploaded
+  with set_tensor_async on the split backend stream; a ring is reused only
+  after its own last upload event. The plain path waited on the per-copy
+  event and did a synchronous pageable H2D copy, which on ROCm waits for the
+  queued compute. GGML_SCHED_INPUT_STAGE=0 restores it.
+- ggml-alloc: GGML_GALLOC_FP_SHAPES=0 (opt-in) leaves shapes out of the
+  layout fingerprint, so a same-topology graph keeps the reserved layout when
+  every tensor fits (the upstream size check).
+- llama-kv-cache: LLAMA_KV_N_PAD_PREFILL_POW2=1 (opt-in) rounds prompt-ubatch
+  n_kv up to a power of two, so a long prompt re-reserves log2 times.
+
+Only pipelined configurations change: 1 GPU, tensor split and layer split
+with -ot keep n_copies == 1 and behave as before.
+
+Half-depth Flash-Next (24 layers), 2x R9700 Gen5 x8: llama-bench pp98304
+layer 6099 -> 7820 t/s (one GPU 4987); server prefill 31.5k 7030 -> 7779,
+159k 6265 -> 6923; greedy text identical; full-logit KLD vs non-pipelined
+layer split identical to the base-vs-base control at 8k and 32k. Full
+48-layer model: llama-bench pp98304 50/50 split 3026 -> 3273; with MTP at
+128K the pipelined server runs out of memory on device 1 (extra copies).
+
+* sched: on multi-device backends, skip the alloc_splits drain when no buffer grows (GGML_SCHED_DEFER_ALLOC_SYNC)
+
+Every prompt ubatch re-reserves its graph (the KV views grow), and with more than one device (or a META
+backend) alloc_splits drained every backend first, even when no buffer grew.  Without growth the re-point only
+rewrites host-side tensor pointers, and the first input upload of the new graph still waits for the backend,
+so the drain only serialized the host preparation of ubatch N+1 behind the GPUs finishing N.
+Prod config (-sm tensor): prefill +0.3-0.6 %; -sm layer: +15 % (31.5k), +16 % (155k), device 0 starts N+1
+while device 1 finishes N; with pipeline parallelism +11 % / +4 %.  Outputs identical, 0 faults.
+With a META backend (-sm tensor) the default is 2: drain right AFTER the re-point (the re-point still overlaps the
+devices; the next ubatch starts from drained devices): prod 8K prefill +7 % and 34K without its slow mode vs 1, decode
+equal; 1 there costs 8K prefill, 0 costs decode 4-7 %.  GGML_SCHED_DEFER_ALLOC_SYNC=0 restores the
+upstream drain, =1 skips it, =2 drains after the re-point.
+
+* sched/llama: pinned graph inputs under -sm tensor, uploaded asynchronously per device; keep host compute buffers across the drop
+
+- llama-context: a tensor-split (meta) device has no single host buffer type when its GPUs report per-device
+  ones (ROCm/CUDA here: one per device, same device-agnostic pinned memory), so the graph inputs fell back to a
+  PAGEABLE CPU buffer and every input upload went through a host bounce copy, per GPU, serially.  Use the meta
+  device first child host buffer type, as a single-GPU context does (LLAMA_META_HOST_BUFT=0: as before).
+- sched: a user input (GGML_TENSOR_FLAG_INPUT) in a pinned host buffer ("*_Host") is uploaded with
+  set_tensor_async on the split backend stream, ordered by stream order, instead of a host wait for the
+  whole backend plus a synchronous copy; its completion is recorded per backend and
+  ggml_backend_sched_wait_input_uploads() (top of alloc_graph; llama calls it before set_inputs on a reused graph)
+  keeps the host from rewriting the inputs before the copy has read them.  CPU-split outputs keep the
+  synchronous copy (r235).  GGML_SCHED_ASYNC_USER_INPUT=0: as before.  Meta: its synchronous splice fallback
+  drains the device streams first.
+- gallocr: ggml_gallocr_drop_buffers keeps host buffers (no VRAM; re-pinning 200 MB cost the first ubatch after
+  every decode).  GGML_GALLOC_DROP_HOST=1: as before.
+Prod config (-sm tensor -ub 4096), x2: 31.5k 3452/3485, 3456/3489 vs 3363/3433, 3370/3431 (+1.6-2.6 %), midpf
++2.2 %, 101k 3274/3274 vs 3187/3197 (+2.5 %); outputs identical, 0 faults.  -sm layer unchanged.  Fable: design
+review (M1-M4 applied), code reviews no must-fix.
+
+* meta: size the split-input copy of a split weight at the largest device slice
+
+Under -sm tensor the scheduler copy of a host-resident split weight
+(<backend>#<weight>#<n>) sits at the same offset in every device compute
+buffer, but each device holds only its slice. get_alloc_size returned
+the whole-tensor size, so every device reserved the full expert table
+per copy. Return the largest per-device slice size instead (same
+geometry as init_tensor_impl), memoised per buffer type, name and
+geometry since galloc asks again on every graph. Slice tensors, data
+offsets and kernels are unchanged. GGML_META_SLICE_ALLOC=0 restores the
+whole-tensor size.
+
+* sched: overlap ubatches under -sm tensor -- async graph-input views, async CPU-split output, deferred input wait
+
+The host waited on every split for a view of a graph input (96 waits, ~1 s per 4096-token prefill ubatch:
+the GPU queue emptied before each split) and copied the CPU-split token embeddings synchronously at the head
+of every ubatch.
+
+- GGML_SCHED_ASYNC_INPUT_VIEWS (default 1): a contiguous view of a pinned graph input takes the async upload
+  with the recorded upload event, unless a non-view node writes its root (written_inputs, per split_graph).
+- GGML_SCHED_ASYNC_CPU_OUT (default 1): a large pinned CPU-split output is uploaded asynchronously with the
+  upload event; every host-backend split waits for pending uploads first and no prefetch runs while one is
+  pending.
+- ggml_backend_sched_defer_input_wait (one-shot) + LLAMA_DEFER_INPUT_WAIT (default 1): process_ubatch builds
+  and allocates the next graph without waiting for the uploads and waits just before set_inputs. Other
+  alloc_graph callers keep the wait.
+- GGML_META_STAGE_HOST_WAIT (default 1): the meta stage ring host-waits a slot's free event before reuse.
+- GGML_MOE_ORDER_EV_RING (default 1): the MoE staging order event is a host-synced ring of 16 per device.
+
+The view, CPU-output and deferred-wait paths run only on a scheduler with a META (-sm tensor) backend; a
+plain device (1 GPU, -sm layer) keeps the old ordering. sched_free waits for pending uploads.
+
+Same bytes, ordering only.
+
+* meta: cheaper split-state misses -- lean source states, derived assume_sync=false states, walk pruned per buffer (GGML_META_SS_LEAN / _DERIVE / _PRUNE_XBUF=0: off)
+
+Every agent turn brings a new prompt length, so the graph allocation of each new ubatch shape misses the split-state
+cache on nearly every tensor, and the server thread spent 60-110 ms per second of turn activity in
+ggml_backend_meta_get_split_state while the GPUs waited (counters: up to 1.3M lookups, 20-66k misses and ~1M walk
+visits a second).  Three independent changes, each with its own switch, none changing any state:
+
+- GGML_META_SS_LEAN: a miss built its source states as a fresh heap vector of whole ~2.1 KiB states, zero-filled and
+  then overwritten by whole-struct copies -- most of the miss path's time.  Readers only ever touch the header and
+  the first max(n_segments, 1) x n_bufs entries (the rule the cache entries already follow), so the states now come
+  from a per-recursion-depth thread-local pool, an absent source fills its header and n_bufs entries, a looked-up
+  one copies its used part, and the miss branch no longer zero-fills a verify copy it does not use.
+- GGML_META_SS_DERIVE: allocation looks tensors up with assume_sync = true, graph_compute with false, so each new
+  shape was computed twice.  The flag only matters in handle_mul_mat (MUL_MAT / MUL_MAT_ID) and for a full-tensor
+  view (op NONE with a view source); for every other tensor a byte-identical true entry is copied.  Under
+  GGML_META_SS_VERIFY the copy is compared with a recomputation at once.
+- GGML_META_SS_PRUNE_XBUF: the pre-warm walk tested every source against the outer tensor's buffer cache, so sources
+  in other buffers (weights, KV cache) were walked again on every walk.  The source's own buffer decides now (for an
+  alias not yet given its buffer, the buffer at the end of its view chain): a non-meta one is a leaf, a meta one is
+  tested against its own current version.
+
+Production config, two on/off A/B pairs each in two runs: agent-turn prompt time 438-441 vs 486-495 ms (-10 %), turn
+median -20..-65 ms, 63k-token prefill -1.0 %, 4.2k first token -4..-19 ms; outputs identical in every arm (greedy,
+agent turns with checkpoint-restore branches, 4.2k and short prompts, 512-token decode); GGML_META_SS_VERIFY=1 arms:
+no stale entry, no derived entry differing.
+---
+ ggml/include/ggml-backend.h                   |   6 +
+ ggml/src/ggml-alloc.c                         |  13 +
+ ggml/src/ggml-backend-meta.cpp                | 200 +++++++++++-
+ ggml/src/ggml-backend.cpp                     | 288 +++++++++++++++++-
+ .../ggml-cuda/ggml-cuda-moe-cache-hooks.cu    |  21 +-
+ src/llama-context.cpp                         |  28 +-
+ src/llama-kv-cache.cpp                        |  13 +
+ 7 files changed, 554 insertions(+), 15 deletions(-)
+
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index 23237a115f..40a870416f 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -592,6 +592,12 @@ extern "C" {
+     GGML_API enum ggml_status     ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
+     GGML_API enum ggml_status     ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
+     GGML_API void                 ggml_backend_sched_synchronize(ggml_backend_sched_t sched);
++    // wait until no asynchronous upload still reads a user input buffer (GGML_SCHED_ASYNC_USER_INPUT); call before
++    // writing the inputs of a reused graph (alloc_graph does it for a new one)
++    GGML_API void                 ggml_backend_sched_wait_input_uploads(ggml_backend_sched_t sched);
++    // the next ggml_backend_sched_alloc_graph skips its input-upload wait (once); the caller must call
++    // ggml_backend_sched_wait_input_uploads before it writes any graph input
++    GGML_API void                 ggml_backend_sched_defer_input_wait(ggml_backend_sched_t sched);
+ 
+     // Reset all assignments and allocators - must be called before changing the node backends or allocating a new graph.
+     // This in effect deallocates all tensors that were previously allocated and leaves them with dangling pointers.
+diff --git a/ggml/src/ggml-alloc.c b/ggml/src/ggml-alloc.c
+index 1db37f0bc5..a61eae3298 100644
+--- a/ggml/src/ggml-alloc.c
++++ b/ggml/src/ggml-alloc.c
+@@ -1167,10 +1167,23 @@ void ggml_gallocr_drop_buffers(ggml_gallocr_t galloc) {
+     if (galloc == NULL || galloc->buffers == NULL) {
+         return;
+     }
++    // A host compute buffer (the graph inputs, pinned when a GPU backend provides the host buffer type) holds no VRAM,
++    // which is what the drop exists to release; freeing it only means re-pinning it on the next prefill (~200 MB at
++    // -ub 4096 on qwen4exp).  The buffers are grow-only, so a kept host buffer is simply reused by the next reserve.
++    // So a drop (llama_context_drop_compute_buffers) now returns VRAM but keeps this host RAM.
++    // GGML_GALLOC_DROP_HOST=1: drop it too, as before.
++    static int drop_host = -1;
++    if (drop_host < 0) {
++        const char * e = getenv("GGML_GALLOC_DROP_HOST");
++        drop_host = e != NULL && atoi(e) != 0;
++    }
+     for (int i = 0; i < galloc->n_buffers; i++) {
+         if (galloc->buffers[i] == NULL) {
+             continue;
+         }
++        if (!drop_host && ggml_backend_buft_is_host(galloc->bufts[i])) {
++            continue;
++        }
+         for (int j = i + 1; j < galloc->n_buffers; j++) {
+             if (galloc->buffers[j] == galloc->buffers[i]) {
+                 galloc->buffers[j] = NULL;
+diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
+index a0867e25e4..da6b9746c3 100644
+--- a/ggml/src/ggml-backend-meta.cpp
++++ b/ggml/src/ggml-backend-meta.cpp
+@@ -605,8 +605,69 @@ static size_t ggml_backend_meta_buffer_type_get_compute_chunk_bytes(ggml_backend
+     return chunk;
+ }
+ 
++// GGML_META_SLICE_ALLOC=0: size a split weight copy at the whole tensor on every device (the previous behaviour).
++static bool ggml_backend_meta_slice_alloc() {
++    static const bool v = [] { const char * e = getenv("GGML_META_SLICE_ALLOC"); return e == nullptr || atoi(e) != 0; }();
++    return v;
++}
++
+ static size_t ggml_backend_meta_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
+     const size_t n_simple_bufts = ggml_backend_meta_buft_n_bufts(buft);
++    // The scheduler's split-input copy of a split weight (`<backend>#<weight>#<n>`, op NONE, no view source; see
++    // `ggml_backend_sched_alloc_splits`) lives at the same offset in every device's compute buffer, but each device
++    // only holds its slice of it (`ggml_backend_meta_buffer_init_tensor_impl`).  Sizing it at the whole tensor
++    // reserved the full expert table on every device; size it at the largest device slice instead.  The slice
++    // tensors, their data offsets and the kernels are unchanged.
++    if (ggml_backend_meta_slice_alloc() && tensor->op == GGML_OP_NONE && tensor->view_src == nullptr &&
++            strchr(tensor->name, '#') != nullptr) {
++        // galloc asks again for every split copy on every graph (`ggml_gallocr_needs_realloc`), and the policy is
++        // a chain of regex matches, so memoise the answer.  It depends only on the buffer type, the name and the
++        // geometry; 0 = not a split weight (use the whole-tensor size below).
++        static std::mutex memo_mutex;
++        static std::unordered_map<std::string, size_t> memo;
++        std::string key = std::to_string((uintptr_t) buft) + '|' + tensor->name + '|' + std::to_string((int) tensor->type);
++        for (int k = 0; k < GGML_MAX_DIMS; k++) {
++            key += '|' + std::to_string(tensor->ne[k]) + ',' + std::to_string(tensor->nb[k]);
++        }
++        size_t slice_size = 0;
++        bool known = false;
++        {
++            std::lock_guard<std::mutex> lock(memo_mutex);
++            const auto it = memo.find(key);
++            if (it != memo.end()) {
++                known = true;
++                slice_size = it->second;
++            }
++        }
++        if (!known) {
++            ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
++            const ggml_backend_meta_device_context * dev_ctx = (const ggml_backend_meta_device_context *) dev->context;
++            const ggml_backend_meta_split_state ss = dev_ctx->get_split_state(tensor, dev_ctx->get_split_state_ud);
++            if (ss.axis >= 0 && ss.axis < GGML_MAX_DIMS && tensor->ne[ss.axis] > 0) {
++                const int split_dim = ss.axis;
++                for (size_t i = 0; i < n_simple_bufts; i++) {
++                    ggml_tensor t_i = *tensor;   // same geometry as init_tensor_impl builds for device i
++                    int64_t ne_i = 0;
++                    for (size_t seg = 0; seg < ss.n_segments; seg++) {
++                        ne_i += ss.ne[seg*n_simple_bufts + i] * ss.nr[seg];
++                    }
++                    t_i.ne[split_dim] = ne_i;
++                    for (int k = 0; k < GGML_MAX_DIMS; k++) {
++                        if (tensor->nb[k] > tensor->nb[split_dim]) {
++                            t_i.nb[k] = tensor->nb[k] * ne_i/tensor->ne[split_dim];
++                        }
++                    }
++                    const size_t alloc_size = ggml_backend_buft_get_alloc_size(ggml_backend_meta_buft_simple_buft(buft, i), &t_i);
++                    slice_size = std::max(slice_size, alloc_size);
++                }
++            }
++            std::lock_guard<std::mutex> lock(memo_mutex);
++            memo.emplace(std::move(key), slice_size);
++        }
++        if (slice_size > 0) {
++            return slice_size;
++        }
++    }
+     size_t max_alloc_size = 0;
+     for (size_t i = 0; i < n_simple_bufts; i++) {
+         const size_t alloc_size = ggml_backend_buft_get_alloc_size(ggml_backend_meta_buft_simple_buft(buft, i), tensor);
+@@ -1115,6 +1176,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(co
+ // dense layer under `-sm tensor`, i.e. a --fit that reduced n_gpu_layers): the split-state walk then
+ // inspects the classic attention `ggml_view_4d` -> `ggml_permute` pair and aborted on the unallocated
+ // intermediate view (issue #170).
++// GGML_META_SS_LEAN (on unless 0), see the source states in calculate_split_state
++static bool ggml_backend_meta_ss_lean() {
++    static const bool on = [] { const char * e = getenv("GGML_META_SS_LEAN"); return e == nullptr || atoi(e) != 0; }();
++    return on;
++}
++
+ static ggml_backend_buffer_t ggml_backend_meta_view_chain_buffer(const struct ggml_tensor * tensor) {
+     while (tensor != nullptr && tensor->buffer == nullptr && tensor->view_src != nullptr) {
+         tensor = tensor->view_src;
+@@ -1801,12 +1868,56 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+             return ret;
+         }
+ 
+-        std::vector<ggml_backend_meta_split_state> src_ss(GGML_MAX_SRC, {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1});
++        // GGML_META_SS_LEAN (on unless 0): a miss used to build its GGML_MAX_SRC source states as a
++        // fresh heap vector of whole ~2.1 KiB states (each zero-filled, then overwritten by a whole-struct copy), and
++        // those bulk fills were most of the miss path's time.  Every reader of a state indexes ne[s*n_bufs + j] with
++        // s < n_segments (and nr[s] alike), so only the header and the first max(n_segments, 1) x n_bufs entries are
++        // ever read -- the same rule the cache entries already follow (split_state_entry::get).  The lean path keeps
++        // one vector of states per recursion depth for the thread (a nested miss gets its own), fills an absent
++        // source's header and its first n_bufs entries only, and copies a looked-up state's used part only.
++        const bool ss_lean = ggml_backend_meta_ss_lean();
++        static thread_local std::vector<std::unique_ptr<std::vector<ggml_backend_meta_split_state>>> src_ss_pool;
++        static thread_local size_t src_ss_depth = 0;
++        struct src_ss_depth_guard {
++            bool on;
++            explicit src_ss_depth_guard(bool on) : on(on) { if (on) { src_ss_depth++; } }
++            ~src_ss_depth_guard() { if (on) { src_ss_depth--; } }
++        };
++        std::vector<ggml_backend_meta_split_state> src_ss_own;
++        if (ss_lean) {
++            while (src_ss_pool.size() <= src_ss_depth) {
++                src_ss_pool.emplace_back(new std::vector<ggml_backend_meta_split_state>(GGML_MAX_SRC));
++            }
++        } else {
++            src_ss_own.assign(GGML_MAX_SRC, {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1});
++        }
++        std::vector<ggml_backend_meta_split_state> & src_ss = ss_lean ? *src_ss_pool[src_ss_depth] : src_ss_own;
++        const src_ss_depth_guard src_ss_depth_hold(ss_lean);
++        const size_t n_used_max = 16 * n_bufs <= sizeof(src_ss[0].ne) / sizeof(src_ss[0].ne[0]) ? 16 * n_bufs : sizeof(src_ss[0].ne) / sizeof(src_ss[0].ne[0]);
+         for (size_t i = 0; i < GGML_MAX_SRC; i++) {
+             if (tensor->src[i] == nullptr || tensor->src[i] == tensor) {
++                if (ss_lean) {
++                    ggml_backend_meta_split_state & d = src_ss[i];
++                    d.axis       = GGML_BACKEND_SPLIT_AXIS_UNKNOWN;
++                    d.n_segments = 1;
++                    d.nr[0]      = 1;
++                    std::fill(d.ne, d.ne + n_bufs, (int64_t) 0);
++                } else {
++                    src_ss[i] = {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
++                }
+                 continue;
+             }
+-            src_ss[i] = ggml_backend_meta_get_split_state(stc, tensor->src[i], /*assume_sync =*/ true);
++            if (ss_lean) {
++                const ggml_backend_meta_split_state r = ggml_backend_meta_get_split_state(stc, tensor->src[i], /*assume_sync =*/ true);
++                ggml_backend_meta_split_state & d = src_ss[i];
++                d.axis       = r.axis;
++                d.n_segments = r.n_segments;
++                memcpy(d.nr, r.nr, sizeof(d.nr));
++                const size_t n_used = std::min(n_used_max, (size_t) std::max<uint32_t>(r.n_segments, 1) * n_bufs);
++                std::copy(r.ne, r.ne + n_used, d.ne);
++            } else {
++                src_ss[i] = ggml_backend_meta_get_split_state(stc, tensor->src[i], /*assume_sync =*/ true);
++            }
+             GGML_ASSERT(src_ss[i].axis != GGML_BACKEND_SPLIT_AXIS_UNKNOWN);
+         }
+ 
+@@ -2246,9 +2357,26 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+ 
+     // Current-version cache test, used only to prune the walk (a false negative just visits a node that
+     // the nested lookup then resolves from another version, so pruning is always safe).
++    // GGML_META_SS_PRUNE_XBUF (on unless 0): the test used this tensor's buffer cache for every node,
++    // so a source in ANOTHER buffer (the weights, the KV cache) never counted as cached and the walk visited it -- and
++    // its sources -- on every walk (~1M visits a second in agent turns against ~30k misses).  The source's own buffer
++    // decides instead -- for an alias not yet given its buffer, the buffer at the end of its view chain, as in the
++    // lookup itself ([TAG_META_UNALLOC_ALIAS]).  When that is not a meta buffer the lookup returns a constant without
++    // reading any source, so the node is a leaf here; otherwise it is tested against that buffer's own current
++    // version, which is where its lookup will go.  Pruning only decides what the walk pre-computes (and so how deep
++    // the C++ recursion can get); every state is still computed by the same code.
++    static const bool ss_prune_xbuf = [] { const char * e = getenv("GGML_META_SS_PRUNE_XBUF"); return e == nullptr || atoi(e) != 0; }();
+     auto ss_cached = [&](const ggml_tensor * t) -> bool {
+         const std::pair k = std::make_pair(t, true);
+-        const auto & c = buf_ctx->split_state_cache[buf_ctx->split_state_cache_cur];
++        const ggml_backend_meta_buffer_context * bc = buf_ctx;
++        if (ss_prune_xbuf) {
++            const ggml_backend_buffer_t tb = t->buffer != nullptr ? t->buffer : ggml_backend_meta_view_chain_buffer(t);
++            if (tb == nullptr || !ggml_backend_buffer_is_meta(tb)) {
++                return true;
++            }
++            bc = (const ggml_backend_meta_buffer_context *) tb->context;
++        }
++        const auto & c = bc->split_state_cache[bc->split_state_cache_cur];
+         const auto itc = c.find(k);
+         return itc != c.end() && memcmp(itc->second.bytes, (const char *) t, sizeof(itc->second.bytes)) == 0;
+     };
+@@ -2347,8 +2475,46 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+     const bool verify_hit = it != cache->end() && ss_verify && !ss_verify_active;
+     if (it == cache->end() || verify_hit) {
+         ss_verify_active = ss_verify_active || verify_hit;   // the recomputation's own source lookups are not verified
+-        const ggml_backend_meta_split_state c = verify_hit ? it->second.get() : ggml_backend_meta_split_state{};   // copy: the recursion may recycle this version
+-        const ggml_backend_meta_split_state ss = calculate_split_state();
++        const bool ss_lean_miss = ggml_backend_meta_ss_lean();
++        ggml_backend_meta_split_state c;   // copy: the recursion may recycle this version (only read when verifying)
++        if (verify_hit) {
++            c = it->second.get();
++        } else if (!ss_lean_miss) {
++            c = ggml_backend_meta_split_state{};
++        }
++        // GGML_META_SS_DERIVE (on unless 0): allocation looks every tensor up with assume_sync = true
++        // and graph_compute with false, so a new graph shape was computed twice.  The flag changes a result in two
++        // places only: handle_mul_mat (MUL_MAT / MUL_MAT_ID: MIRRORED vs PARTIAL when both sources are split on axis 0)
++        // and a full-tensor view (op NONE with a view source), which passes it on to that source.  Sources are always
++        // looked up with true.  For every other tensor the false state is the true state, so a byte-identical true
++        // entry in this version is copied instead of recomputed.  GGML_META_SS_VERIFY recomputes such entries on a hit.
++        static const bool ss_derive = [] { const char * e = getenv("GGML_META_SS_DERIVE"); return e == nullptr || atoi(e) != 0; }();
++        auto it_true = cache->end();
++        if (ss_derive && !verify_hit && !assume_sync &&
++                tensor->op != GGML_OP_MUL_MAT && tensor->op != GGML_OP_MUL_MAT_ID &&
++                !(tensor->op == GGML_OP_NONE && tensor->view_src != nullptr)) {
++            it_true = cache->find(std::make_pair(tensor, true));
++            if (it_true != cache->end() && memcmp(it_true->second.bytes, (const char *) tensor, sizeof(it_true->second.bytes)) != 0) {
++                it_true = cache->end();
++            }
++        }
++        const bool derived = it_true != cache->end();
++        const ggml_backend_meta_split_state ss = derived ? it_true->second.get() : calculate_split_state();
++        if (derived && ss_verify && !ss_verify_active) {
++            ss_verify_active = true;
++            const ggml_backend_meta_split_state r = calculate_split_state();
++            bool same = r.axis == ss.axis && r.n_segments == ss.n_segments;
++            for (uint32_t sg = 0; same && sg < ss.n_segments; sg++) {
++                same = ss.nr[sg] == r.nr[sg];
++                for (size_t j = 0; same && j < n_bufs; j++) {
++                    same = ss.ne[sg*n_bufs + j] == r.ne[sg*n_bufs + j];
++                }
++            }
++            if (!same) {
++                GGML_ABORT("GGML_META_SS_VERIFY: derived split state differs for %s (op %s)", tensor->name, ggml_op_name(tensor->op));
++            }
++            ss_verify_active = false;
++        }
+         if (verify_hit) {
+             bool same = ss.axis == c.axis && ss.n_segments == c.n_segments;
+             for (uint32_t sg = 0; same && sg < ss.n_segments; sg++) {
+@@ -3536,6 +3702,7 @@ struct ggml_backend_meta_context {
+     int   stage_n_slots   = 3;              // the transport's buffer count, read from the devices (see the ctor)
+     std::vector<std::vector<ggml_backend_event_t>> stage_done_ev; // [device][slot], upload complete
+     std::vector<std::vector<ggml_backend_event_t>> stage_free_ev; // [device][slot], slot reusable
++    std::vector<std::vector<char>>                 stage_free_rec; // [device][slot], free_ev recorded at least once
+ 
+     void *                               comm_ctx       = nullptr;
+     ggml_backend_comm_allreduce_tensor_t comm_allreduce = nullptr;
+@@ -3594,6 +3761,8 @@ struct ggml_backend_meta_context {
+             for (size_t j = 0; j < n_devs; j++) {
+                 stage_done_ev[j].resize(stage_n_slots, nullptr);
+                 stage_free_ev[j].resize(stage_n_slots, nullptr);
++                stage_free_rec.resize(n_devs);
++                stage_free_rec[j].resize(stage_n_slots, 0);
+             }
+         }
+ 
+@@ -3829,6 +3998,13 @@ static void ggml_backend_meta_set_tensor_async(ggml_backend_t backend, ggml_tens
+             }
+             backend_ctx->seg_upload_async_pending = false;
+         }
++        // synchronous splice on another stream: callers order this write in-stream (scheduler async inputs), so drain
++        // the device streams first or the copy could overwrite data a queued kernel still reads
++        // (compute buffers only: a weight upload at load time has no queued readers, and draining there would
++        // serialize the loader for every partial chunk)
++        if (tensor->buffer != nullptr && ggml_backend_buffer_get_usage(tensor->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE) {
++            ggml_backend_meta_synchronize(backend);
++        }
+         ggml_backend_tensor_set(tensor, data, offset, size);
+         return;
+     }
+@@ -4058,6 +4234,19 @@ static bool ggml_backend_meta_stage_input(ggml_backend_t backend, ggml_tensor *
+ 
+     const int slot = backend_ctx->stage_slot_next;
+     backend_ctx->stage_slot_next = (backend_ctx->stage_slot_next + 1) % backend_ctx->stage_n_slots;
++    {
++        // GGML_META_STAGE_HOST_WAIT (=0 off): with the host queuing a whole ubatch ahead, a slot can be
++        // reused (or grown, which frees it at issue time) while its last reader is still queued; wait for its free
++        // event on the host first.  A queued HIP wait may bind to the latest record, so no in-stream re-use.
++        static const bool hw = [] { const char * e = getenv("GGML_META_STAGE_HOST_WAIT"); return e == nullptr || atoi(e) != 0; }();
++        if (hw) {
++            for (size_t j = 0; j < backend_ctx->stage_free_ev.size(); j++) {
++                if (backend_ctx->stage_free_ev[j][slot] != nullptr && backend_ctx->stage_free_rec[j][slot]) {
++                    ggml_backend_event_synchronize(backend_ctx->stage_free_ev[j][slot]);
++                }
++            }
++        }
++    }
+ 
+     // Reserve every device's ring slot before anything is uploaded: a ring that cannot hold its chunk
+     // aborts the whole attempt, because staging only part of an upload would leave the rest on the
+@@ -4241,6 +4430,7 @@ struct ggml_backend_meta_stage_guard {
+                     simple_tensor->data = chunk.orig;
+                 }
+                 ggml_backend_event_record(ctx->stage_free_ev[chunk.device][entry.slot], chunk.backend);
++                ctx->stage_free_rec[chunk.device][entry.slot] = 1;
+             }
+         }
+         ctx->stage_pending.clear();
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 9484441d4e..9e08996af7 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -1574,6 +1574,15 @@ struct ggml_backend_sched_split {
+ // indexed by it), and the pipeline occupies backend stage slots 0..n-1 of the backend's stage array.
+ #define GGML_SCHED_PIPE_MAX_BUFS 4
+ 
++// Pinned staging of host user inputs under pipeline parallelism (sched_input_stage): one ring per (backend, copy).
++struct ggml_backend_sched_in_stage {
++    ggml_backend_buffer_t buf;
++    size_t                used;
++    ggml_backend_event_t  done;      // recorded after the last upload from this ring
++    bool                  pending;
++    int                   gen;       // graph generation that last used the ring
++};
++
+ struct ggml_backend_sched {
+     bool upfront_on; // GGML_SCHED_UPFRONT_INPUTS for the graphs allocated from now on (ggml_backend_sched_set_upfront_inputs)
+     bool is_reset; // true if the scheduler has been reset since the last graph split
+@@ -1626,6 +1635,8 @@ struct ggml_backend_sched {
+     // the scheduler drives more than one device (a Meta backend or more than one non-CPU backend).
+     // GGML_SCHED_LAZY_EVENTS=0 / =1 forces them off / on.
+     bool events_pending[GGML_SCHED_MAX_BACKENDS][GGML_SCHED_MAX_COPIES];
++    struct ggml_backend_sched_in_stage in_stage[GGML_SCHED_MAX_BACKENDS][GGML_SCHED_MAX_COPIES];
++    int in_stage_gen;
+     bool lazy_events;
+     struct ggml_tensor ** graph_inputs;
+     int n_graph_inputs;
+@@ -1698,6 +1709,19 @@ struct ggml_backend_sched {
+ 
+     // inputs of the next split read from the backend of the current split before it computes, see ggml_backend_sched_prefetch_inputs
+     ggml_backend_event_t prefetch_events[GGML_SCHED_MAX_BACKENDS]; // created on first use, NULL if the backend has no events
++    // GGML_SCHED_ASYNC_USER_INPUT: completion of the last asynchronous upload of a large (live-pointer) user input per
++    // backend; the host must not rewrite those input buffers until it has completed (ggml_backend_sched_wait_input_uploads)
++    ggml_backend_event_t input_up_ev[GGML_SCHED_MAX_BACKENDS];
++    bool                 input_up_pending[GGML_SCHED_MAX_BACKENDS];
++    // ubatch overlap: the next alloc_graph skips its input-upload wait once; the caller waits
++    // before its first host write (ggml_backend_sched_defer_input_wait).  Graph inputs some node writes
++    // (follows view chains; recomputed by every split_graph) never take the asynchronous view upload.
++    bool                 defer_input_wait_once;
++    // the ubatch-overlap paths (async input views, async CPU-split output, deferred input wait) run only on a scheduler with a
++    // META (-sm tensor) backend, whose stage ring host-waits slot reuse; a plain device's sched_stage_issue ring and
++    // -sm layer are not made safe for a host a whole ubatch ahead
++    bool                 overlap_meta;
++    std::unordered_set<const ggml_tensor *> * written_inputs;   // calloc'd struct: owned pointer, freed in sched_free
+     bool                 prefetch_tried [GGML_SCHED_MAX_BACKENDS];
+ 
+     // backends that take host inputs with set_tensor_async, see ggml_backend_dev_caps
+@@ -2876,6 +2900,22 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+     for (int i = 0; i < sched->n_splits; ++i) {
+         sched->splits[i].graph.uid = ggml_graph_next_uid();
+     }
++
++    // graph inputs some node writes (a non-view op on the input or on a view of it: CPY, SET_ROWS, in-place ops)
++    if (sched->written_inputs == nullptr) {
++        sched->written_inputs = new std::unordered_set<const ggml_tensor *>();
++    }
++    sched->written_inputs->clear();
++    for (int i = 0; i < graph->n_nodes; i++) {
++        const struct ggml_tensor * node = graph->nodes[i];
++        if (ggml_is_view_op(node->op)) {
++            continue;
++        }
++        const struct ggml_tensor * r = ggml_backend_sched_graph_input(const_cast<struct ggml_tensor *>(node));
++        if (r != nullptr) {
++            sched->written_inputs->insert(r);
++        }
++    }
+ }
+ 
+ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+@@ -2930,7 +2970,8 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+         // split) a previous graph's kernels may still be in flight on other devices when the
+         // re-point happens, which races cross-device (in-kernel spin / memory faults at multi-ubatch
+         // prefill, reproduced on 3x R9700 gfx1201) - so the multi-device path keeps the full
+-        // synchronization (upstream behavior).  Count the non-CPU (async-capable) devices rather than
++        // synchronization (upstream behavior) whenever a buffer grows; without growth see
++        // GGML_SCHED_DEFER_ALLOC_SYNC below.  Count the non-CPU (async-capable) devices rather than
+         // the raw backend count, so a single GPU plus a CPU backend keeps the fast path.
+         // A Meta backend (tensor split) presents as a single META device here, but it wraps
+         // multiple real devices and drives them on separate device streams.  Counting it as one
+@@ -2953,11 +2994,27 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+         // be using.
+         const bool buffers_grown = ggml_gallocr_reserve_n_probe(
+                 sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids);
+-        if (buffers_grown || n_async_devices > 1 || multi_device) {
++        // GGML_SCHED_DEFER_ALLOC_SYNC: on more than one device, when no buffer grows, do not drain BEFORE the re-point,
++        // as the single-device path does.  With no growth the re-point only rewrites host-side tensor->data; device
++        // memory a running graph reads is not touched, and the first input upload of the new graph still waits for the
++        // backend (copy_input), so the host re-points for ubatch N+1 while the devices finish N.
++        //   1 (default without a META backend): no drain at all; under -sm layer device 0 can then start N+1 while
++        //     device 1 finishes N.
++        //   2 (default with a META backend, -sm tensor): drain right AFTER the re-point.  The re-point still overlaps
++        //     the devices, and the next ubatch starts from drained devices: prefill 8K +7 %, 34K without the slow mode,
++        //     decode = 1; 1 there costs 8K prefill 7 %, 0 costs decode 4-7 %.
++        //   0: drain before the re-point, as upstream.
++        static const int defer_alloc_sync_env = [] { const char * e = getenv("GGML_SCHED_DEFER_ALLOC_SYNC"); return e ? atoi(e) : -1; }();
++        const int  defer_alloc_sync = defer_alloc_sync_env >= 0 ? defer_alloc_sync_env : multi_device ? 2 : 1;
++        const bool multi = n_async_devices > 1 || multi_device;
++        const bool drain_now = buffers_grown || (multi && defer_alloc_sync == 0);
++        if (buffers_grown || multi) {
+             // the re-allocation may cause the split inputs to be moved to a different address
+             // synchronize without ggml_backend_sched_synchronize to avoid changing cur_copy
+-            for (int i = 0; i < sched->n_backends; i++) {
+-                ggml_backend_synchronize(sched->backends[i]);
++            if (drain_now) {
++                for (int i = 0; i < sched->n_backends; i++) {
++                    ggml_backend_synchronize(sched->backends[i]);
++                }
+             }
+ 
+             if (!ggml_gallocr_reserve_n(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids)) {
+@@ -2969,6 +3026,11 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+             GGML_LOG_ERROR("%s: failed to allocate graph\n", __func__);
+             return false;
+         }
++        if (!drain_now && multi && defer_alloc_sync == 2) {
++            for (int i = 0; i < sched->n_backends; i++) {
++                ggml_backend_synchronize(sched->backends[i]);
++            }
++        }
+     }
+ 
+     return true;
+@@ -3650,6 +3712,152 @@ static ggml_backend_event_t ggml_backend_sched_next_copy_event(ggml_backend_sche
+     return ev;
+ }
+ 
++// Under pipeline parallelism (n_copies > 1) a host user input is memcpy'd into a pinned ring of its (backend, copy) and
++// uploaded with set_tensor_async on the split backend's stream, so the host never blocks on the device.  The plain path
++// waits on the split backend's per-copy event (re-recorded on the destination by the cross-device copy ordering, so it
++// covers the whole queued ubatch) and then does a synchronous pageable H2D copy, which on ROCm also waits for the queued
++// compute: with two GPUs each ubatch drained both.  The ring of copy c is reused one graph generation
++// later only after its own last upload event; a full ring waits for that event and starts over.
++// GGML_SCHED_INPUT_STAGE=0 restores the plain path.
++static bool sched_input_stage(ggml_backend_sched_t sched, int b, ggml_backend_t be, ggml_tensor * input, ggml_tensor * input_cpy) {
++    static const bool on = [] { const char * e = getenv("GGML_SCHED_INPUT_STAGE"); return e == nullptr || atoi(e) != 0; }();
++    static const size_t cap = 96u << 20;
++    const size_t n = ggml_nbytes(input);
++    if (!on || sched->n_copies <= 1 || input->buffer == nullptr || !ggml_backend_buffer_is_host(input->buffer) ||
++        be->iface.set_tensor_async == nullptr || be->iface.event_record == nullptr || n > cap) {
++        return false;
++    }
++    ggml_backend_sched_in_stage & rs = sched->in_stage[b][sched->cur_copy];
++    if (rs.buf == nullptr) {
++        ggml_backend_dev_t dev = ggml_backend_get_device(be);
++        ggml_backend_buffer_type_t ht = dev != nullptr ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
++        if (ht == nullptr) {
++            return false;
++        }
++        rs.done = ggml_backend_event_new(dev);
++        if (rs.done == nullptr) {
++            return false;
++        }
++        rs.buf = ggml_backend_buft_alloc_buffer(ht, cap);
++        if (rs.buf == nullptr) {
++            ggml_backend_event_free(rs.done);
++            rs.done = nullptr;
++            return false;
++        }
++        rs.used = 0;
++        rs.pending = false;
++        rs.gen = sched->in_stage_gen;
++    }
++    size_t off = (rs.used + 255) & ~(size_t) 255;
++    if (rs.gen != sched->in_stage_gen || off + n > cap) {
++        // a new graph on this ring, or the ring is full: its earlier uploads must be done before it is overwritten
++        if (rs.pending) {
++            ggml_backend_event_synchronize(rs.done);
++            rs.pending = false;
++        }
++        rs.used = 0;
++        rs.gen  = sched->in_stage_gen;
++        off     = 0;
++    }
++    char * dst = (char *) ggml_backend_buffer_get_base(rs.buf) + off;
++    memcpy(dst, input->data, n);
++    rs.used = off + n;
++    ggml_backend_tensor_set_async(be, input_cpy, dst, 0, n);
++    ggml_backend_event_record(rs.done, be);
++    rs.pending = true;
++    return true;
++}
++
++// GGML_SCHED_ASYNC_USER_INPUT (default 1): a user input (GGML_TENSOR_FLAG_INPUT, written only by the application between
++// graphs) in a PINNED host buffer is uploaded with set_tensor_async on the split backend's stream, ordered after that
++// backend's previous work by stream order, instead of a host wait for the whole backend plus a synchronous copy (under
++// the meta backend: one copy per device, serially).  Small inputs are snapshotted by the backend; a large one is read
++// from the live pointer when the stream reaches it, so its completion is recorded and the host waits for it before the
++// next graph's inputs are written (ggml_backend_sched_wait_input_uploads: top of alloc_graph, and by the caller before
++// set_inputs on a reused graph).  Other graph inputs keep the synchronous copy (r235); under -sm tensor, views of pinned
++// graph inputs and large pinned CPU-split outputs take the recorded async upload too.
++static bool sched_async_user_input(void) {
++    static const bool on = [] {
++        const char * e = GGML_ENV_STR("GGML_SCHED_ASYNC_USER_INPUT");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    return on;
++}
++
++// pinned host memory: the GPU backends' host buffer type ("<backend>_Host"); a failed pinned allocation falls back to a
++// plain CPU buffer and a pageable live-pointer async copy can tear on ROCm, so anything else is not taken
++static bool sched_buffer_pinned_host(ggml_backend_buffer_t buf) {
++    if (buf == NULL || !ggml_backend_buffer_is_host(buf)) {
++        return false;
++    }
++    const char * name = ggml_backend_buft_name(ggml_backend_buffer_get_type(buf));
++    const size_t n = name != NULL ? strlen(name) : 0;
++    return n > 5 && strcmp(name + n - 5, "_Host") == 0;
++}
++
++// GGML_SCHED_ASYNC_INPUT_VIEWS (default 1): a VIEW of a pinned graph input takes the asynchronous upload above too
++// (that branch needs GGML_TENSOR_FLAG_INPUT on the tensor itself; views of inputs paid a host wait for the whole
++// previous split plus a synchronous copy on every split).  Not for an input some node writes.
++static bool sched_async_input_views(void) {
++    static const bool on = [] {
++        const char * e = GGML_ENV_STR("GGML_SCHED_ASYNC_INPUT_VIEWS");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    return on;
++}
++
++// GGML_SCHED_ASYNC_CPU_OUT (default 1): a large CPU-split output in PINNED host memory (the token embeddings,
++// model.input_embed) is uploaded asynchronously on the split backend's stream with its completion recorded in
++// input_up_ev, instead of a host wait for the backend plus a synchronous copy.  The r235 live-pointer hazard is
++// covered by waiting for input_up_ev before anything rewrites host memory: before every split on a host backend
++// (ggml_backend_sched_compute_splits), before a prefetch, at alloc_graph unless deferred, and by llama before
++// set_inputs.
++static bool sched_async_cpu_out(void) {
++    static const bool on = [] {
++        const char * e = GGML_ENV_STR("GGML_SCHED_ASYNC_CPU_OUT");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    return on;
++}
++
++static bool sched_any_input_up_pending(ggml_backend_sched_t sched) {
++    for (int b = 0; b < sched->n_backends; b++) {
++        if (sched->input_up_pending[b]) {
++            return true;
++        }
++    }
++    return false;
++}
++
++// set_tensor_async of the whole input_cpy on the split backend's stream after its own split event, then the upload
++// event
++static void sched_upload_async(ggml_backend_sched_t sched, int b, ggml_backend_t be, struct ggml_tensor * input, struct ggml_tensor * input_cpy) {
++    if (sched->events[b][sched->cur_copy] != NULL) {
++        sched_event_wait_self(sched, b);
++    } else {
++        ggml_backend_synchronize(be);
++    }
++    ggml_backend_tensor_set_async(be, input_cpy, input->data, 0, ggml_nbytes(input_cpy));
++    if (sched->input_up_ev[b] == NULL) {
++        sched->input_up_ev[b] = ggml_backend_event_new(be->device);
++    }
++    if (sched->input_up_ev[b] != NULL) {
++        ggml_backend_event_record(sched->input_up_ev[b], be);
++        sched->input_up_pending[b] = true;
++    } else {
++        ggml_backend_synchronize(be);   // no event: wait for the copy here (old ordering)
++    }
++}
++
++void ggml_backend_sched_wait_input_uploads(ggml_backend_sched_t sched) {
++    for (int b = 0; b < sched->n_backends; b++) {
++        if (sched->input_up_pending[b]) {
++            ggml_backend_event_synchronize(sched->input_up_ev[b]);
++            sched->input_up_pending[b] = false;
++        }
++    }
++}
++
+ // returns true if the copy is reading asynchronously from host memory; the caller must then synchronize the
+ // split backend before that host memory is reused (upstream 62d6c8cb3, D103)
+ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input, ggml_backend_sched_copy_state & st) {
+@@ -3693,6 +3901,38 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+     if ((input->flags & GGML_TENSOR_FLAG_INPUT) ||
+         (sched_sync_graph_inputs() && ggml_backend_sched_graph_input(input) != nullptr)) {
+         // inputs from the user must be copied immediately to prevent the user overwriting the data before the copy is done
++        if (sched_input_stage(sched, split_backend_id, split_backend, input, input_cpy)) {
++            return false;   // staged: the host source was memcpy'd into the pinned ring
++        }
++        const struct ggml_tensor * in_root = (input->flags & GGML_TENSOR_FLAG_INPUT) ? input :
++            (sched_async_input_views() && sched->overlap_meta ? ggml_backend_sched_graph_input(input) : nullptr);
++        if (sched_async_user_input() && sched->n_copies == 1 && in_root != nullptr &&
++            (in_root == input || (sched->written_inputs != nullptr && sched->written_inputs->count(in_root) == 0)) &&
++            input->data != NULL && ggml_is_contiguous(input) && ggml_nbytes(input) == ggml_nbytes(input_cpy) &&
++            sched_buffer_pinned_host(input->buffer) && sched_buffer_pinned_host(in_root->buffer) &&
++            input_cpy->buffer != NULL && !ggml_backend_buffer_is_host(input_cpy->buffer) &&
++            split_backend->iface.set_tensor_async != NULL && split_backend->iface.event_record != NULL &&
++            split_backend->iface.event_wait != NULL) {
++            if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
++                sched_event_wait_self(sched, split_backend_id);
++            } else {
++                ggml_backend_synchronize(split_backend);
++            }
++            const size_t nbytes = ggml_nbytes(input_cpy);
++            ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, nbytes);
++            // every size: whether a backend snapshots small inputs is the backend's business (CUDA/HIP do below
++            // GGML_BACKEND_ASYNC_SNAPSHOT_MAX; others may read the live pointer at any size)
++            if (sched->input_up_ev[split_backend_id] == NULL) {
++                sched->input_up_ev[split_backend_id] = ggml_backend_event_new(split_backend->device);
++            }
++            if (sched->input_up_ev[split_backend_id] != NULL) {
++                ggml_backend_event_record(sched->input_up_ev[split_backend_id], split_backend);
++                sched->input_up_pending[split_backend_id] = true;
++            } else {
++                ggml_backend_synchronize(split_backend);   // no event: wait for the copy here (old ordering)
++            }
++            return false;   // the pending read is tracked by input_up_ev (ggml_backend_sched_wait_input_uploads), not by the caller
++        }
+         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+             ggml_backend_event_synchronize(sched_event_get(sched, split_backend_id));
+         } else {
+@@ -4007,7 +4247,15 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+                 input->buffer != NULL &&
+                 ggml_backend_buffer_get_usage(input->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
+                 !sched_async_large_host_input();
+-            if (host_src && dev_dst && !host_large && split_backend->iface.set_tensor_async != NULL &&
++            if (host_src && dev_dst && sched_input_stage(sched, split_backend_id, split_backend, input, input_cpy)) {
++                // pipeline copies: snapshot through the pinned ring (any size up to the ring), uploaded on this stream
++            } else if (host_src && dev_dst && host_large && sched_async_cpu_out() && sched->overlap_meta && sched->n_copies == 1 &&
++                input->data != NULL && ggml_is_contiguous(input) && ggml_nbytes(input) == ggml_nbytes(input_cpy) &&
++                sched_buffer_pinned_host(input->buffer) && split_backend->iface.set_tensor_async != NULL &&
++                split_backend->iface.event_record != NULL && split_backend->iface.event_wait != NULL) {
++                // recorded upload, waited for before any host rewrite (see sched_async_cpu_out)
++                sched_upload_async(sched, split_backend_id, split_backend, input, input_cpy);
++            } else if (host_src && dev_dst && !host_large && split_backend->iface.set_tensor_async != NULL &&
+                 split_backend->iface.event_wait != NULL) {
+                 if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+                     sched_event_wait_self(sched, split_backend_id);
+@@ -4058,6 +4306,9 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+     if (split_id + 1 >= sched->n_splits) {
+         return;
+     }
++    if (sched_any_input_up_pending(sched)) {
++        return;   // a D2H on one device is not ordered against another device's queued upload
++    }
+     struct ggml_backend_sched_split * split = &sched->splits[split_id];
+     struct ggml_backend_sched_split * next  = &sched->splits[split_id + 1];
+     const int backend_id = split->backend_id;
+@@ -4376,6 +4627,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+             split->stage_ok = sched_pipe_split_set(sched, split, &need) > 0;
+         }
+ 
++        if (sched_any_input_up_pending(sched) && ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++            ggml_backend_sched_wait_input_uploads(sched);   // a host split may overwrite an uploading source
++        }
++
+         // ensure the previous split's async work has completed before we start
+         // this split, the allocator may have reused buffer regions across splits
+         if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
+@@ -4543,6 +4798,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
+             }
+         }
+         sched->lazy_events = sched_lazy_events(meta || n_gpu > 1);
++        sched->overlap_meta = meta;
+     }
+ 
+     // initialize hash table
+@@ -4714,14 +4970,24 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+     if (sched == NULL) {
+         return;
+     }
++    ggml_backend_sched_wait_input_uploads(sched);   // a queued upload may still read the host buffers freed below
++    delete sched->written_inputs;
+     for (int b = 0; b < sched->n_backends; b++) {
+         for (int c = 0; c < sched->n_copies; c++) {
+             ggml_backend_event_free(sched->events[b][c]);
+         }
+         ggml_backend_event_free(sched->prefetch_events[b]);
++        ggml_backend_event_free(sched->input_up_ev[b]);
+         for (int e = 0; e < GGML_SCHED_COPY_EVENTS; e++) {
+             ggml_backend_event_free(sched->copy_events[b][e]);
+         }
++        for (int c = 0; c < GGML_SCHED_MAX_COPIES; c++) {
++            if (sched->in_stage[b][c].pending) {
++                ggml_backend_event_synchronize(sched->in_stage[b][c].done);
++            }
++            ggml_backend_event_free(sched->in_stage[b][c].done);
++            ggml_backend_buffer_free(sched->in_stage[b][c].buf);
++        }
+         for (int s = 0; s < GGML_SCHED_PIPE_MAX_BUFS; s++) {   // one done/free event per pipeline buffer
+             ggml_backend_event_free(sched->stage_done_ev[b][s]);
+             ggml_backend_event_free(sched->stage_free_ev[b][s]);
+@@ -4805,11 +5071,18 @@ void ggml_backend_sched_drop_buffers(ggml_backend_sched_t sched) {
+ 
+ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
+     GGML_ASSERT(sched);
++    // the new graph's host inputs (and host intermediates) may be placed over a buffer an async upload still reads;
++    // a caller that deferred this waits before its first host write (ggml_backend_sched_defer_input_wait)
++    if (!sched->defer_input_wait_once || !sched->overlap_meta) {
++        ggml_backend_sched_wait_input_uploads(sched);
++    }
++    sched->defer_input_wait_once = false;
+     GGML_ASSERT((int)sched->hash_set.size >= graph->n_nodes + graph->n_leafs);
+     GGML_ASSERT(!sched->is_alloc);
+ 
+     sched->cur_copy = sched->next_copy;
+     sched->next_copy = (sched->next_copy + 1) % sched->n_copies;
++    sched->in_stage_gen++;
+ 
+     ggml_backend_sched_split_graph(sched, graph);
+ 
+@@ -4849,6 +5122,7 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+     GGML_ASSERT(sched);
+     for (int i = 0; i < sched->n_backends; i++) {
+         ggml_backend_synchronize(sched->backends[i]);
++        sched->input_up_pending[i] = false;   // the upload has completed too
+         // r220: every queued copy has completed, so no per-copy event can still be waited on.  Restarting
+         // the rings keeps them from synchronizing on the host at every wrap in a long prefill.
+         sched->copy_event_next[i] = 0;
+@@ -4862,6 +5136,10 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+     }
+ }
+ 
++void ggml_backend_sched_defer_input_wait(ggml_backend_sched_t sched) {
++    sched->defer_input_wait_once = true;
++}
++
+ void ggml_backend_sched_set_upfront_inputs(ggml_backend_sched_t sched, bool on) {
+     sched->upfront_on = on;
+ }
+diff --git a/ggml/src/ggml-cuda/ggml-cuda-moe-cache-hooks.cu b/ggml/src/ggml-cuda/ggml-cuda-moe-cache-hooks.cu
+index f97b3516ac..7c71f0a720 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda-moe-cache-hooks.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda-moe-cache-hooks.cu
+@@ -85,15 +85,28 @@ static bool ggml_backend_cuda_stage_from_cache(ggml_backend_cuda_context * cuda_
+         CUDA_CHECK(cudaEventRecord((cudaEvent_t) ev->context, s));
+         return true;
+     }
+-    static cudaEvent_t order_ev[GGML_CUDA_MAX_DEVICES] = {};
++    // GGML_MOE_ORDER_EV_RING (=0 restores the single event): the order event is re-recorded whenever the
++    // arena changed since the last staging, and a queued HIP wait may bind to the LATEST record (r220).  With the host
++    // queuing a whole ubatch ahead, two records can be queued at once, and a copy-stream wait re-bound to the later
++    // one waits for compute work that itself waits for this staging: a deadlock.  A ring of events, each host-synced
++    // before it is handed out again, never re-records an event a queued wait may still reference.
++    constexpr int ORDER_RING = 16;
++    static cudaEvent_t order_ev[GGML_CUDA_MAX_DEVICES][ORDER_RING] = {};
++    static int         order_next[GGML_CUDA_MAX_DEVICES] = {};
++    static const bool  ring = [] { const char * e = getenv("GGML_MOE_ORDER_EV_RING"); return e == nullptr || atoi(e) != 0; }();
+     const int dev = cuda_ctx->device;
+-    if (order_ev[dev] == nullptr && cudaEventCreateWithFlags(&order_ev[dev], cudaEventDisableTiming) != cudaSuccess) {
++    const int k   = ring ? order_next[dev] : 0;
++    if (order_ev[dev][k] == nullptr && cudaEventCreateWithFlags(&order_ev[dev][k], cudaEventDisableTiming) != cudaSuccess) {
+         (void) cudaGetLastError();
+-        order_ev[dev] = nullptr;
++        order_ev[dev][k] = nullptr;
+         return false;
+     }
++    if (ring) {
++        CUDA_CHECK(cudaEventSynchronize(order_ev[dev][k]));   // never recorded, or recorded ORDER_RING calls ago
++        order_next[dev] = (k + 1) % ORDER_RING;
++    }
+     if (!moe_cache_stage_table(dev, src, offset, width, stride_src, n_copies, dst,
+-                               cuda_ctx->stream(), s, order_ev[dev])) {
++                               cuda_ctx->stream(), s, order_ev[dev][k])) {
+         return false;
+     }
+     CUDA_CHECK(cudaEventRecord((cudaEvent_t) ev->context, s));
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 294a61da21..23f947b38b 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1074,6 +1074,15 @@ llama_context::llama_context(
+                 // use the host buffer of the first device CPU for faster transfer of the intermediate state
+                 const auto & dev = model.devices[0];
+                 auto * host_buft = ggml_backend_dev_host_buffer_type(dev.dev);
++                // A tensor-split (meta) device has no single host buffer type when its GPUs report per-device ones
++                // (ROCm/CUDA: one per device, the same device-agnostic pinned memory), so the graph inputs fell back
++                // to a pageable CPU buffer: every input upload went through a host bounce copy, per GPU, serially.
++                // Use the first GPU's pinned host buffer type, as a single-GPU context does.
++                // LLAMA_META_HOST_BUFT=0: the pageable CPU buffer as before.
++                static const bool meta_host_buft = [] { const char * e = getenv("LLAMA_META_HOST_BUFT"); return e == nullptr || atoi(e) != 0; }();
++                if (host_buft == nullptr && meta_host_buft && ggml_backend_dev_is_meta(dev.dev)) {
++                    host_buft = ggml_backend_dev_host_buffer_type(ggml_backend_meta_dev_simple_dev(dev.dev, 0));
++                }
+                 if (host_buft) {
+                     buft = host_buft;
+                 }
+@@ -3271,7 +3280,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+     // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
+     const auto gparams = graph_params(res, ubatch, mctx, gtype);
+ 
+-    if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
++    // With pipeline parallelism a reused graph needs the full scheduler sync below, which serializes the devices.
++    // Prompt-sized ubatches (> 64 tokens) rebuild their graph instead (a few ms against a ~200 ms ubatch); decode and
++    // verify batches keep reuse.  Only pipeline parallelism (layer split, more than one device, no -ot) is affected.
++    // LLAMA_PP_PREFILL_NO_REUSE=0 reuses as before.
++    static const bool pp_prefill_no_reuse = [] { const char * e = getenv("LLAMA_PP_PREFILL_NO_REUSE"); return e == nullptr || atoi(e) != 0; }();
++    const bool skip_reuse_pp = pp_prefill_no_reuse && cparams.pipeline_parallel && ubatch.n_tokens > 64;
++    if (!graph_reuse_disable && !skip_reuse_pp && gf_res_prev_active == res && res->can_reuse(gparams)) {
+         //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
+ 
+         // with pipeline parallelism, the previous graph_compute_async may still be running
+@@ -3283,6 +3298,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         if (cparams.pipeline_parallel) {
+             ggml_backend_sched_synchronize(sched.get());
+         }
++        // a large input of the previous graph may still be uploading from the buffers set_inputs rewrites below
++        ggml_backend_sched_wait_input_uploads(sched.get());
+ 
+         n_reused++;
+     } else {
+@@ -3324,6 +3341,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+                 ggml_backend_dev_slab_compute_plain(d.dev, sched_alt_in_use);
+             }
+         }
++        {
++            // LLAMA_DEFER_INPUT_WAIT (=0 off): alloc does not wait for the previous graph's input uploads;
++            // the wait moves to just before set_inputs below, so build + alloc overlap the queued GPU work
++            static const bool defer = [] { const char * e = getenv("LLAMA_DEFER_INPUT_WAIT"); return e == nullptr || atoi(e) != 0; }();
++            if (defer) {
++                ggml_backend_sched_defer_input_wait(sched.get());
++            }
++        }
+         const bool alloc_ok = ggml_backend_sched_alloc_graph(sched.get(), gf);
+         if (is_draft) {
+             for (const auto & d : model.devices) {
+@@ -3345,6 +3370,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         //const auto t_start_us = ggml_time_us();
+ 
+         // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
++        ggml_backend_sched_wait_input_uploads(sched.get());   // no-op unless an upload is pending
+         res->set_inputs(&ubatch);
+ 
+         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index c392f9fd31..fc41db0c9c 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -1456,6 +1456,19 @@ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo, uint32_t n_tokens) co
+         const uint32_t used = parked.empty() ? cells.used_max_p1() : cells.used_max_p1_below(park_bound());
+         const uint32_t pad  = prefill && GGML_PAD(used, n_pad_cur) > n_pad_prefill_from ? n_pad_prefill : n_pad_cur;
+ 
++        // LLAMA_KV_N_PAD_PREFILL_POW2=1: prompt ubatches on the coarse prefill pad round n_kv up to a power of two
++        // (at least the prefill pad), so a long prompt grows the n_kv-sized tensors log2 times instead of once per pad
++        // step; each growth re-reserves the graph with a full multi-device sync.  Default off.
++        static const bool pow2 = [] { const char * e = getenv("LLAMA_KV_N_PAD_PREFILL_POW2"); return e != nullptr && atoi(e) != 0; }();
++        if (pow2 && prefill && pad == n_pad_prefill) {
++            uint32_t p2 = n_pad_prefill;
++            while (p2 < used) {
++                p2 *= 2;
++            }
++            result = std::max(std::min(cells.size(), p2), result);
++            continue;
++        }
++
+         result = std::max(std::min(cells.size(), std::max(pad, GGML_PAD(used, pad))), result);
+     }
+ 
+-- 
+2.53.0
+

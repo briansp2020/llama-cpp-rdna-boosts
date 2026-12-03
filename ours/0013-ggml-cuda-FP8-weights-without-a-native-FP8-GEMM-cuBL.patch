@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 1 Dec 2026 15:40:43 -0800
-Subject: [PATCH 45/51] ggml-cuda: FP8 weights without a native FP8 GEMM:
+Subject: [PATCH 13/17] ggml-cuda: FP8 weights without a native FP8 GEMM:
  cuBLAS at BF16, not F16
 
 An F8_E4M3 MUL_MAT that misses MMVF (prefill) falls to the cuBLAS GEMM; without the cuBLASLt FP8 path (all of HIP,
@@ -14,10 +14,10 @@ exponent range; F32 where BF16 is not fast.  GGML_CUDA_CUBLAS_COMPUTE_TYPE still
  1 file changed, 6 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 51b1aeb348..25f6b1c099 100644
+index 774e256229..23494b294c 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -7512,6 +7512,12 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
+@@ -7640,6 +7640,12 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
          if (ggml_cuda_info().devices[ctx.device].prefer_fp32_acc) {
              compute_type = GGML_TYPE_BF16;
          }

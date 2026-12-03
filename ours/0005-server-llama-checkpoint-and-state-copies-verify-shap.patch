@@ -1,9 +1,30 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
-Date: Tue, 24 Nov 2026 17:18:46 +0000
-Subject: [PATCH 24/51] server / llama: checkpoint and state copies -- queued
- before the next batch, in rounds above the stage limit, prompt-cache buffers
- with slack
+Date: Sat, 21 Nov 2026 20:41:03 +0000
+Subject: [PATCH 05/17] server / llama: checkpoint and state copies --
+ verify-shape checkpoint tail, ubatch data block reuse, copies queued before
+ the next batch and in rounds
+
+* server: checkpoint tail with the verify shape (LLAMA_CKPT_TAIL_OUTPUTS)
+
+When the last prompt chunk is the checkpoint tail and has the verify width (draft n_max + 1), all its rows are outputs, so the first verify reuses the tail graph instead of rebuilding.
+
+* llama-batch: reuse ubatch data blocks no ubatch references any more (LLAMA_UBATCH_REUSE=0: off)
+
+ubatch_add() made a fresh llama_ubatch::data_t per ubatch.  When the MTP draft takes in a 4096-token prompt
+tail, the value-initialising resize of embd_state (n_tokens x n_embd_state floats, ~100 MiB per tail) zero-filled
+the rows and faulted every page in on the server thread (25,600 minor faults in one 20 ms window) while both GPUs
+waited.  The allocator now keeps a pool of blocks and reuses one that only the pool holds (use_count() == 1): the
+smallest free block whose float capacity fits, its other vectors cleared and rebuilt exactly as before; embd and
+embd_state are resized without a fill because ubatch_add() writes every row of them.  When no free block fits, a
+free block gets fresh float vectors (no stale-row copy on growth).  The pool keeps at most LLAMA_UBATCH_REUSE_MIB
+(default 256) of float rows and 256 blocks.
+
+Production config, 8 fresh 4.2k-token prompts: server-thread minor faults 302k -> 24k, first token -20 ms, request
+-27 ms (-1.6 %); short prompts, decode and concurrent decode unchanged; outputs identical (greedy, 512-token prompt
+set, both first-token sets).
+
+* server / llama: checkpoint and state copies -- queued before the next batch, in rounds above the stage limit, prompt-cache buffers with slack
 
 * server: queue a checkpoint's state copy before the next batch, finish it after (LLAMA_CKPT_ASYNC=0: off)
 
@@ -30,18 +51,20 @@ prompts, agent turns with checkpoint-restore branches); agent turns -11..-12 ms 
  common/common.cpp                  |   6 +-
  common/common.h                    |   4 +-
  include/llama.h                    |  17 +++
+ src/llama-batch.cpp                |  64 +++++++++-
+ src/llama-batch.h                  |   4 +
  src/llama-context.cpp              | 188 ++++++++++++++++++++++++-----
  src/llama-context.h                |   6 +
  src/llama-state-pipe.cpp           |  10 ++
- tools/server/server-context.cpp    |  34 +++++-
+ tools/server/server-context.cpp    |  51 +++++++-
  tools/server/server-slot-sched.cpp |  33 ++++-
- 8 files changed, 259 insertions(+), 39 deletions(-)
+ 10 files changed, 342 insertions(+), 41 deletions(-)
 
 diff --git a/common/common.cpp b/common/common.cpp
-index 8fa386aecb..9c4e708ae9 100644
+index 578d373cab..f8394ccc7e 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -3083,7 +3083,8 @@ void common_prompt_checkpoint::update_pos(
+@@ -3080,7 +3080,8 @@ void common_prompt_checkpoint::update_pos(
  void common_prompt_checkpoint::update_tgt(
          llama_context * ctx,
          llama_seq_id seq_id,
@@ -51,7 +74,7 @@ index 8fa386aecb..9c4e708ae9 100644
      if (ctx == nullptr) {
          return;
      }
-@@ -3094,7 +3095,8 @@ void common_prompt_checkpoint::update_tgt(
+@@ -3091,7 +3092,8 @@ void common_prompt_checkpoint::update_tgt(
          data_tgt.resize(ckpt_size);
      }
  
@@ -62,10 +85,10 @@ index 8fa386aecb..9c4e708ae9 100644
          GGML_ABORT("checkpoint size mismatch: expected %zu, got %zu\n", ckpt_size, n);
      }
 diff --git a/common/common.h b/common/common.h
-index 4d41fa3621..c0c368d6e7 100644
+index 9f1a4831ab..f03d6ad811 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -1527,10 +1527,12 @@ struct common_prompt_checkpoint {
+@@ -1544,10 +1544,12 @@ struct common_prompt_checkpoint {
              llama_pos pos_min,
              llama_pos pos_max);
  
@@ -107,6 +130,115 @@ index 47ff9635b5..b55a2188d5 100644
      //
      // Decoding
      //
+diff --git a/src/llama-batch.cpp b/src/llama-batch.cpp
+index 4b7ca45e86..f518e20168 100644
+--- a/src/llama-batch.cpp
++++ b/src/llama-batch.cpp
+@@ -7,6 +7,7 @@
+ #include "llama-model.h"
+ #include "llama-context.h"
+ 
++#include <atomic>
+ #include <cassert>
+ #include <cstring>
+ #include <algorithm>
+@@ -919,13 +920,70 @@ void llama_batch_allocr::clear() {
+     std::fill(seq_idx.begin(), seq_idx.end(), -1);
+ }
+ 
++// A ubatch's data block used to be a fresh allocation every time.  The MTP draft taking in a prompt tail builds
++// ubatches whose state rows (embd_state, n_tokens x n_embd_state floats) total ~100 MiB per 4096 tokens: the
++// value-initialising resize zero-filled them and the first touch faulted every page in (25,600 minor faults in one
++// 20 ms window on the server thread).  A block that no ubatch references any more (only the pool
++// holds it) is reused instead.  Every field is rebuilt in ubatch_add() exactly as for a fresh block: the vectors are
++// cleared first, except embd / embd_state, which are resized without a fill because ubatch_add() overwrites every
++// element of them (one full row per token).  The free block with the smallest float capacity that fits is taken; when
++// none fits, a free block gets fresh float vectors (no copy of stale rows on growth).  The float capacity the pool
++// keeps is capped at LLAMA_UBATCH_REUSE_MIB (default 256; counted at the size each block is taken for), and at most
++// 256 blocks.  LLAMA_UBATCH_REUSE=0: a fresh block per ubatch, as before.
++std::shared_ptr<llama_ubatch::data_t> llama_batch_allocr::ubatch_data_take(size_t n_embd_all, size_t n_state_all) {
++    static const bool   on    = [] { const char * e = getenv("LLAMA_UBATCH_REUSE"); return e == nullptr || atoi(e) != 0; }();
++    static const size_t cap_b = [] {
++        const char * e = getenv("LLAMA_UBATCH_REUSE_MIB");
++        return (size_t) (e ? std::max(0, atoi(e)) : 256) << 20;
++    }();
++    if (!on) {
++        return std::make_shared<llama_ubatch::data_t>();
++    }
++    const auto fbytes = [](const llama_ubatch::data_t & d) {
++        return (d.embd.capacity() + d.embd_state.capacity()) * sizeof(float);
++    };
++    const size_t need_b = (n_embd_all + n_state_all) * sizeof(float);
++    std::shared_ptr<llama_ubatch::data_t> * best = nullptr; // free and large enough, smallest
++    std::shared_ptr<llama_ubatch::data_t> * any  = nullptr; // free
++    size_t pool_b = 0;
++    for (auto & p : udata_pool) {
++        pool_b += fbytes(*p);
++        if (p.use_count() != 1) {
++            continue;
++        }
++        any = &p;
++        if (p->embd.capacity() >= n_embd_all && p->embd_state.capacity() >= n_state_all &&
++                (best == nullptr || fbytes(*p) < fbytes(**best))) {
++            best = &p;
++        }
++    }
++    std::shared_ptr<llama_ubatch::data_t> * pick = best;
++    if (pick == nullptr && any != nullptr && pool_b - fbytes(**any) + need_b <= cap_b) {
++        pick = any;
++        std::vector<float>().swap((*pick)->embd);       // fresh float vectors: a too-small one would copy stale rows
++        std::vector<float>().swap((*pick)->embd_state); // when it grows
++    }
++    if (pick != nullptr) {
++        // only the pool holds it: the last ubatch that used it is gone
++        std::atomic_thread_fence(std::memory_order_acquire);
++        auto & d = **pick;
++        d.token.clear(); d.embd_row.clear(); d.embd_state_row.clear(); d.pos.clear(); d.n_seq_id.clear();
++        d.seq_id.clear(); d.seq_id_unq.clear(); d.seq_idx.clear(); d.output.clear(); d.type.clear();
++        d.batch_idxs.clear(); d.decision_order.clear(); d.decision_group.clear(); d.seq_id_data.clear();
++        return *pick;
++    }
++    auto p = std::make_shared<llama_ubatch::data_t>();
++    if (pool_b + need_b <= cap_b && udata_pool.size() < 256) {
++        udata_pool.push_back(p);
++    }
++    return p;
++}
++
+ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, uint32_t n_seqs, bool equal_seqs) {
+     const uint32_t n_tokens = idxs.size();
+ 
+     assert(n_tokens%n_seqs == 0);
+ 
+-    auto udata = std::make_shared<llama_ubatch::data_t>();
+-
+     const bool mixed_batch = !is_embd_vec.empty();
+ 
+     // a ubatch with a single kind of rows is emitted as a plain token or embd ubatch
+@@ -946,6 +1004,8 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
+     const int64_t n_state_all = has_state ? (int64_t) n_tokens*n_embd_state : 0;
+     const int64_t n_pos_all   =             (int64_t) n_tokens*n_pos_per_embd;
+ 
++    auto udata = ubatch_data_take(n_embd_all, n_state_all);
++
+     udata->token     .resize(n_tokens);
+     udata->embd      .resize(n_embd_all);
+     udata->embd_state.resize(n_state_all);
+diff --git a/src/llama-batch.h b/src/llama-batch.h
+index 3875c56f93..d566b2720d 100644
+--- a/src/llama-batch.h
++++ b/src/llama-batch.h
+@@ -249,6 +249,10 @@ private:
+     std::vector<int32_t>        decision_order; // empty if no entry has one
+     std::vector<int32_t>        decision_group; // empty if no entry has one
+ 
++    // ubatch data blocks kept for reuse (LLAMA_UBATCH_REUSE, see ubatch_data_take())
++    std::vector<std::shared_ptr<llama_ubatch::data_t>> udata_pool;
++    std::shared_ptr<llama_ubatch::data_t> ubatch_data_take(size_t n_embd_all, size_t n_state_all);
++
+     using pos_set_t = std::set<llama_pos>;
+     using seq_cpl_t = std::vector<bool>;
+ 
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
 index 23f947b38b..c09fb8d957 100644
 --- a/src/llama-context.cpp
@@ -397,10 +529,10 @@ index d85b819a30..2ca720d73b 100644
          buf_state_stage.reset();
          // the pinned type of the output device (the first simple device of a meta device), as for the outputs
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 73368d6481..75ce87be08 100644
+index 558f7a2411..0c7d1e46af 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -1445,6 +1445,22 @@ private:
+@@ -1444,6 +1444,22 @@ private:
          }
      }
  
@@ -423,7 +555,7 @@ index 73368d6481..75ce87be08 100644
      // a spare of exactly n bytes: no new allocation and no zero fill when the checkpoint is written into it
      common_state_data ckpt_take(size_t n) {
          for (auto it = ckpt_spare.begin(); it != ckpt_spare.end(); ++it) {
-@@ -3468,7 +3484,15 @@ private:
+@@ -3467,7 +3483,15 @@ private:
                  cur.data_dft = ckpt_take(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
              }
          }
@@ -440,7 +572,7 @@ index 73368d6481..75ce87be08 100644
          cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
          // stash the draft's speculative state with the checkpoint
          common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
-@@ -4255,6 +4279,7 @@ private:
+@@ -4254,6 +4278,7 @@ private:
      }
  
      void update_slots() {
@@ -448,7 +580,31 @@ index 73368d6481..75ce87be08 100644
  #ifdef DEBUG_TIMINGS
          static int64_t t_prev = 0;
          int64_t t_start = ggml_time_us();
-@@ -5691,7 +5716,12 @@ private:
+@@ -5503,6 +5528,23 @@ private:
+                         // extract the logits only for the last token
+                         batch.set_output(batch.size() - 1, true);
+ 
++                        // LLAMA_CKPT_TAIL_OUTPUTS (local, on unless 0): when this last chunk is the checkpoint tail and has
++                        // the verify width (draft n_max + 1), mark all its rows as outputs.  The tail graph then has the
++                        // first verify's shape (same n_tokens and n_outputs), so the verify reuses it instead of rebuilding
++                        // (~26 ms under -sm tensor).  Only the last row's logits are read.
++                        static const bool ckpt_tail_outputs = [] {
++                            const char * e = getenv("LLAMA_CKPT_TAIL_OUTPUTS");
++                            return e == nullptr || atoi(e) != 0;
++                        }();
++                        if (ckpt_tail_outputs && slot.spec != nullptr && slot.task->decision.label_pos.empty() &&
++                                (int32_t) n_tokens_cur > 1 &&
++                                (int32_t) n_tokens_cur == common_speculative_n_max(slot.spec) + 1 &&
++                                (int32_t) n_tokens_cur < slot.task->n_tokens()) {
++                            for (int32_t k = 1; k < (int32_t) n_tokens_cur; k++) {
++                                batch.set_output(batch.size() - 1 - k, true);
++                            }
++                        }
++
+                         // and at the answer of each packed question
+                         for (const int32_t pos : slot.task->decision.label_pos) {
+                             batch.set_output(batch.size() - slot.task->n_tokens() + pos, true);
+@@ -5655,7 +5697,12 @@ private:
          // note: the sync is done here too, so that the wait is also covered by the yield
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {
