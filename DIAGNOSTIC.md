@@ -111,6 +111,7 @@ kernel.  **Do not re-add any of it** (§13, `benchmarks/2026-11-01-host-expert-d
 | `GGML_SCHED_STAGE` | on | kill-switch (value) | Master switch for the whole-shard H2D staging path. |
 | `GGML_SCHED_EVENTS` | **not read** | **retired (r385, 2026-11-30)** | No longer read: the scheduler creates its per-backend events only when it has more than one graph copy (upstream's own condition), so a single-copy configuration takes the full-synchronize fallback, which is **stronger** ordering than the event wait — this direction cannot break the pre-r12 `-sm layer` + host-expert ordering this switch existed for.  Retired on the measurement, not on taste: the arm was live only at `n_copies == 1`, where 35B-A3B Q8_0 `-ncmoe 48` on 1 device read **1707.06 ± 2.83** t/s at pp2048 with it and **1703.81 ± 3.02** without, and `-ncmoe 24 -sm tensor` on 2 devices read 4740.92 ± 131.05 / **4754.13 ± 175.14** / 4706.10 ± 250.66 (on / off / on) at pp512 — `−0.2 %` and inside the CI everywhere; on the `-sm layer` shape its 861 → 1072 t/s figure came from, `n_copies > 1` created the events regardless, so it was inert there.  A leftover export is ignored.  `DECISIONS.md` D103, `WORKLOG.md` 261130.014. |
 | `MOE_GATHER_MASK` | `1` | kill-switch | One used-expert **bitmap** pass instead of one routing scan per gather block, engaged when the scan volume it replaces is at least `1e8` (a decode routing is five orders below that, so the decode band keeps the scan).  It replaces a test, never a byte of a copy, so text and logits are identical.  A failed allocation or build falls back to the scan.  `0` restores the per-block scan.  Census `N by the used-expert bitmap` (`-lv 4`); `GREEDY-PURITY.md` §104. |
+| `MOE_GATHER_MASK_FINE` | `1` | kill-switch | The bitmap is allocated **fine-grained** on HIP (`hipExtMallocWithFlags(..., hipDeviceMallocFinegrained)`) instead of with `cudaMalloc`.  Correctness, not tuning: on gfx1201 + Windows the bitmap's contents are intermittently lost across the one kernel boundary it crosses while the async-input batch uploads are pending, and the gather then SKIPS every row of an expert that is routed (NaN prefill, ~1 start in 4 -- issue #398).  `0` restores the plain device allocation (the A/B: identical text).  A driver that refuses the fine-grained pool falls back to `cudaMalloc` with a `WARN`.  Allocation line `used-expert bitmap N word(s) in <type> memory` (`-lv 4`); gate `scripts/gate-gather-mask.sh`; §38. |
 | `GGML_SCHED_MOE_DUP_SPLIT` | **on** | kill-switch | A second `MUL_MAT_ID` consumer of the weights the current split stages starts a split of its own.  Required for correctness as well as throughput: merged, the second consumer reads the slots staged for the first one's routing.  `0` restores the merged split.  `GREEDY-PURITY.md` §43. |
 | `GGML_SCHED_SYNC_GRAPH_INPUTS` | on | kill-switch | A split input that is (a view of) a user graph input takes the **synchronous** copy instead of the async H2D (the recurrent-state copy is always consumed through such views).  `0` restores the older behaviour. |
 | `GGML_SCHED_ASYNC_LARGE_HOST_INPUT` | **unset = a host split input above 1 MiB is copied synchronously** | kill-switch (A/B and bisect only) | `1` restores the **async** copy for a host split input above `GGML_BACKEND_ASYNC_SNAPSHOT_MAX` (1 MiB) that is not a weight: above that limit nothing snapshots the source, and the case that bites is a CPU split's output written **in place** (the token embeddings) while a queued copy is still pending — a corrupted prefill that stays fluent.  Upstream copies every host input synchronously; this is that guarantee for the large ones only. |
@@ -472,11 +473,11 @@ is absent entirely (the variable unset) is not detected and pays the Tensile cos
 
 ---
 
-### 10.3 The NVFP4 dequant: the E2M1 table in registers and the block prefetch
+### 10.3 The FP4 dequants: the E2M1 table in registers (NVFP4 and MXFP4)
 
 | variable | default | class | what it does |
 |---|---|---|---|
-| `GGML_CUDA_MMB_FP4_PERM` | **on** | kill-switch | `0` restores the pre-r382 NVFP4 dequant: the E2M1 values from one `kvalues_fp4` table load per value inside `store_lds_a` (between the barriers around the LDS write), the bf16 pack with `mmb_pack2`'s round-to-nearest adds, and no `load_regs` prefetch — i.e. template value **WTYPE 19**, which is the old code and not a new weight format.  The default takes the table from four registers by `v_perm_b32` byte permutes (`mmb_fp4_lut4`), packs without the rounding (`mmb_pack2_exact`) and prefetches the 36-byte block like WTYPE 0.  It is **bit-identical** (a UE4M3 x E2M1 product has at most 6 significant bits and bf16 holds 8, so the rounding is a no-op), so this is a bisect/A/B arm and never a supported configuration.  Reachable only where NVFP4 takes MMB at all: **by default on gfx1100/gfx1151**, never on RDNA4 (its weight-type mask excludes `nvfp4` — `GGML_CUDA_MMB_TYPES=nvfp4 GGML_CUDA_MMB_DENSE_TYPES=nvfp4` is how that arm is forced).  Gate: `scripts/gate-prefill-logits.sh` over the two arms (reads -0.000000 / 100.000 %), plus same-seed text. |
+| `GGML_CUDA_MMB_FP4_PERM` | **on** | kill-switch | `0` restores the pre-r382 NVFP4 dequant **and the pre-r409 MXFP4 one**.  NVFP4: the E2M1 values from one `kvalues_fp4` table load per value inside `store_lds_a` (between the barriers around the LDS write), the bf16 pack with `mmb_pack2`'s round-to-nearest adds, and no `load_regs` prefetch — i.e. template value **WTYPE 19**, which is the old code and not a new weight format.  MXFP4: `mmb_dq_row_mxfp4` with the same table loads and the rounding pack — template value **WTYPE 20**, likewise the old code and not a weight format.  The default takes the table from four registers by `v_perm_b32` byte permutes (`mmb_fp4_lut4`) and packs without the rounding (`mmb_pack2_exact`) for both types (WTYPE 15 / 14), and prefetches NVFP4's 36-byte block like WTYPE 0.  It is **bit-identical** in both cases (a UE4M3 x E2M1 product has at most 6 significant bits and an E8M0 x E2M1 one at most 2, and bf16 holds 8, so the rounding is a no-op — `INVARIANTS.md` r382 / r409), so this is a bisect/A/B arm and never a supported configuration.  Reachable only where FP4 takes MMB at all: **by default on gfx1100/gfx1151**, never on RDNA4 (its weight-type masks exclude `nvfp4` and `mxfp4` — `GGML_CUDA_MMB_TYPES=nvfp4 GGML_CUDA_MMB_DENSE_TYPES=nvfp4`, or the same with `mxfp4`, is how those arms are forced).  Gate: `scripts/gate-prefill-logits.sh` over the two arms (reads -0.000000 / 100.000 %), plus same-seed text. |
 
 ---
 
@@ -495,7 +496,7 @@ None of these change the computed result on the default path.
 | `GGML_CUDA_GCDBG` | diagnostic | CUDA-graph debug. |
 | `GGML_STREAMDBG` | diagnostic | Stream debug. |
 | `GGML_ALLOCATOR_DEBUG` | diagnostic | Build-flag companion for allocator tracing. |
-| `GGML_CUDA_HC_BLK16_DEBUG`, `GGML_CUDA_IDX_RELU_SUM_LOG`, `GGML_CUDA_FUSE_CPY_BATCH_DEBUG`, `GGML_CUDA_CONV_DEBUG`, `LLAMA_HC_CN_DEBUG`, `LLAMA_HC_GATEMIX_DEBUG`, `LLAMA_QSA_SCORE_STRIP_DEBUG`, `GGML_CUDA_QSA_DEBUG` | diagnostic | Feature-specific debug output. |
+| `GGML_CUDA_HC_BLK16_DEBUG`, `GGML_CUDA_IDX_RELU_SUM_LOG`, `GGML_CUDA_FUSE_CPY_BATCH_DEBUG`, `GGML_CUDA_CONV_DEBUG`, `LLAMA_HC_CN_DEBUG`, `LLAMA_HC_GATEMIX_DEBUG`, `LLAMA_QSA_SCORE_STRIP_DEBUG`, `GGML_CUDA_QSA_DEBUG` | diagnostic | Feature-specific debug output.  `GGML_CUDA_CONV_DEBUG` prints the conv-fold launch census (`GDN_CONV_DIRECT` / `PLE_CONV_DIRECT`) **and, since r402, the compute-time refusal** `GDN_CONV_DECLINE <node> overlaps its input`: the fold declines when its output would share memory with the `x` / state it reads, which is the guard that keeps a broken alloc dep costing a launch instead of a wrong answer (issue #407).  A `GDN_CONV_DECLINE` line in the default configuration is a defect, not a tuning signal. |
 | `GGML_CUDA_NORM_ROWS_DEBUG` | **diagnostic** | `1` logs one decision line per narrow-row norm candidate (`fused=1 …` or `declined=<reason> …`, the reason being `gate-out`, `dst-x` or `dst-w`).  `declined=gate-out gated=0` was the GitHub-issue-#285 signature and must not appear; `gate-out gated=1` is the legitimate alias decline.  It is how `scripts/gate-norm-rows-alias.sh` proves both that the fusion is live and that an arm really reached the guard.  INFO, so it needs `-lv 4`. |
 | `GGML_CUDA_FUSE_TRACE` | **diagnostic**, presence-only | One line per process per class of fusion decision: `FUSE_TRACE ne2=<n> BLOCK\|allow (<why>)` from the expert cache's band gating of a routed MoE fusion, `FUSE_TRACE ALIAS …` for every fusion-window memory-range decline, and `FUSE_TRACE MUL_Q8_1 DECLINE ne= readers= want=` when the Q8_1 MUL fusion stands down because the MUL has more readers than the fused chain owns.  It is how `scripts/gate-fusion-alias-copy.sh` proves the leaf-copy check declined something.  **WARN**, so `llama-cli` needs `-lv 2` and the trace arm's text must be thrown away. |
 | `FA`, `KV`, `RS`, `GDN_DBG_A`, `GDN_DBG_P`, `GDN_DBG_ONES`, `GDN_DBG_DUMP`, `GDN_DBG_SAVE` | **internal probes** | Single/double-letter or `_DBG_` names used by debug dump blocks.  Never set these in production — two of them take a value that selects a dump *mode*. |
@@ -525,6 +526,14 @@ default at `A242`; `DECISIONS.md` D107).  Both are compile-time and neither is a
 change is **text-blind** — same-seed greedy text cannot see it — so judge such an arm with the prefill KLD point plus an
 op-level `test-backend-ops perf` A/B per device count, never with a text hash (`TRAPS.md` T-49's corollary,
 `INVARIANTS.md` `r387-wip`).
+
+Two more are **reproducibility escapes** for RDNA3_0 rather than arms: `-DGGML_HIP_RDNA3_Q5K_DENSE_VDR2` and
+`-DGGML_HIP_FA_RDNA3_Q256_REG` restore the arithmetic a gfx1100 build had before r368 / r372, for a consumer whose
+recorded answers predate those releases (GitHub issues #403 and #401).  They are the *inverse* of a kill-switch: the
+default is the fast, text-moving kernel, and the escape is the slower, older-rounding one.  Both are build-time, so
+there is no env var to bisect with and no census to read — the evidence that an escape arm really ran is its generated
+text against a build of the release that had it, plus `test-backend-ops` at the affected op (`MUL_MAT -p type_a=q5_K`,
+`FLASH_ATTN_EXT -p hsk=256`).  Details and the measured cost of each in [`ENVIRONMENT.md`](ENVIRONMENT.md) §14.
 
 ---
 
@@ -1026,3 +1035,103 @@ validates none of those on this box — the arm is recorded here so a future mea
 `GGML_CUDA_MMQ_FEW_WMMA` is catalogued in **§34** (its §34.1 covers where the re-base landed it, `A239`/D112, and the
 gfx1151 width-probe control).  This section exists only because the two catalogues share section numbers and the
 delivery numbers its sections densely; it carries no variable of its own.
+
+## 38. The used-expert bitmap's memory type (`MOE_GATHER_MASK_FINE`, issue #398, r407)
+
+**What it is.**  Since r345 the MoE device gather replaces its per-block routing scan with one **used-expert
+bitmap**: `moe_cache_gather_mask_kernel` sets a bit per routed expert (`atomicOr`), and each of the
+`n_experts * n_split` gather blocks reads ONE word of it and returns immediately when its expert is not routed.
+The bitmap exists only above `k_gather_mask_min_scan_ids` (1e8 routed ids, i.e. a ~1k-token ubatch on a
+512-expert / top-10 table), so the decode band always keeps the scan.
+
+**Why the memory TYPE had to become a switch.**  The bitmap crosses exactly one kernel boundary -- built by one
+launch, read by the next on the same stream -- so its contents are supposed to be visible.  On gfx1201 + Windows
++ HIP they intermittently are not: the gather reads zeros, skips every row of experts that ARE routed, and the
+layer consumes whatever the buffer held.  The observable is a NaN prefill from the first full `-ub 8192`
+ubatch, in about one fresh start in four, on the reporter's 90k-token / mirror-pool / `-b/-ub 8192` shape.
+@DanoPTT's narrowing (issue #398, 2026-11-30 and 2026-12-01) is what made it actionable: the ids and the async
+batch kernel's arguments are intact, the host issues no write to the buffer, the stream order is right (device
+clock stamps), a private per-gather buffer still fails, `hipDeviceMallocUncached` still fails, and only the
+**fine-grained** allocation of the same 64 B never fails (14/14 against ~1/4).  Everything that serialises the
+compute stream against the async-input upload stream cures it too, which is why those are workarounds: a global
+`AMD_SERIALIZE_COPY`/`AMD_SERIALIZE_KERNEL`, or turning the async-input batch off, costs 6 % or more on every
+shape to fix one.
+
+**Why it is a diagnostic and not an end-user variable.**  It exists to A/B the allocation type and to bisect a
+"my prefill is NaN" report; nothing a deployment configures depends on it, and the default is the fixed one
+(the delivery's default-on rule).  Its answer is `WARN`-loud in the one case that matters: a platform whose
+driver refuses the fine-grained pool falls back to `cudaMalloc` and says so, so "the fix is not in force here"
+is visible in the log rather than silently absent.
+
+**It costs nothing on this box, which is why it is not localised to Windows.**  `hipExtMallocWithFlags(...,
+hipDeviceMallocFinegrained)` returns **VRAM** on gfx1201 + Linux + ROCm 10.2 (`hipPointerGetAttributes`:
+`hipMemoryTypeDevice`, flags `0x1`, i.e. the same placement as `cudaMalloc`), and the bitmap's real access
+pattern measures at the noise floor of the launch it sits in (4.3 / 12.7 us fine-grained against 6.6 / 24.4 us
+coarse, on a 920 / 6985 us kernel, `n_split` 4 / 32).  The reporter measured the same arm at his correct-state
+prefill rate (1841 t/s), so the fix is neutral on both platforms it was measured on.  `INVARIANTS.md` r407.
+
+**The gate.**  `scripts/gate-gather-mask.sh` runs the shipped default, `MOE_GATHER_MASK_FINE=0` and
+`MOE_GATHER_MASK=0` on one host-expert shape and requires: byte-identical greedy text in all three (a memory
+type and a used test may not move an answer); the default arm's allocation line to name **fine-grained** memory
+with `M > 0` gathers served by the bitmap (non-vacuity -- a shape below the threshold would be the scan three
+times); the kill switch to name device memory; `MOE_GATHER_MASK=0` to allocate no bitmap at all; no fallback
+warning; and no GPU fault.  Negative-tested: on the pre-fix build the same gate fails the two allocation checks
+while the text stays identical, which is exactly why the text alone is not the instrument.
+
+**What is NOT fixed.**  The mechanism is inside the runtime/driver, not in this tree: the delivery can choose
+the memory type, not the coherence rule.  If a runtime drops the bitmap for another allocation type, the same
+gate will show it (a listed arm and a census) rather than a silent NaN.  The reporter's box is the only
+reproduction this delivery has; gfx1201 + Linux reads clean text in every visit at the same shape.
+
+**Where it lands.**  `ggml/src/ggml-cuda/moe-expert-cache.cu` (`gather_mask_malloc` / `gather_mask_get`), block
+`0012`'s layer -- the block that owns the bitmap's allocation.  `MOE_GATHER_MASK` itself is block `0008`'s.
+
+## 39. The gemma4 decode fusions (`GGML_CUDA_FUSE_NORM3`, `GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN`) — block `0011`, r411
+
+**What they are.**  Two matchers in the fusion extension that claim a gemma4 layer's graph, both **on by default**
+because they are bit-identical to the launches they replace (the gate proves that with an exact-fallback A/B, not
+with tolerance):
+
+* `GGML_CUDA_FUSE_NORM3` — `ggml_cuda_rms_norm3_try_fuse()` runs gemma4's FFN tail as ONE launch:
+  `RMS_NORM MUL` → `RMS_NORM MUL ADD` → `RMS_NORM MUL ADD` → `MUL` (the layer scale).  The per-op matchers would run
+  it as four.  `rms_norm3_f32<1024>` is the scalar wide form of `rms_norm_f32` three times (same block size, same
+  per-thread column order, same `block_reduce` and the same expressions), with `y1`/`y2` behind an empty `asm` so the
+  compiler contracts exactly as the separate launches do.  `ncols` must be 1024..4096 (one block of 1024 threads per
+  row) and the matcher stands aside when `ggml_cuda_rms_norm_vec()` is on.
+* `GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN` — the extension to an existing matcher and pass, not a new fusion:
+  `ggml_cuda_qk_pair_k_at()` and the QK rotation in `graph_optimize` now look PAST a plain `RMS_NORM` (no weight MUL
+  after it).  gemma4 normalizes V that way between the Q chain and the K chain; the unextended matcher took that norm
+  for the K chain, `can_fuse` declined, and the Q/K pair never armed on ANY gemma4 layer (30/30 miss).  The rotation
+  moves the V projection and its plain norm in front of the Q chain with the other projections, which also lets the V
+  projection row-concat with Q.
+
+**Why they are switches and not "always on".**  Each one is a *shape* decision that a future graph change could make
+wrong silently, and each is the A/B arm the gate needs: `=0` restores the exact pre-r411 graph (the pair then takes
+the first `RMS_NORM` as K and declines on gemma4; the tail runs its four launches).  A kill switch that leaves the
+path live is not a switch, so the gate asserts the census reads **zero** in both off-arms.
+
+**The censuses.**  Both are INFO, so an arm needs `-lv 4`, and both are the non-vacuity proof (a bit-identical
+fusion that stops matching reads the same text as one that runs):
+
+| variable | default | class | what it prints |
+|---|---|---|---|
+| `GGML_CUDA_FUSE_NORM3_CENSUS` | unset = off | diagnostic | `NORM3 FUSE <out> nodes=<n> rows=<r> ncols=<c> graph=<single\|multi>`, once per output node and graph class per process.  The `graph=` term is the point: `single` is the decode graph, `multi` the verify/prefill one, and a build that fuses only one of them is a different claim. |
+| `GGML_CUDA_QK_PAIR_CENSUS` | unset = off | diagnostic | `QK_PAIR ARM <q> k=<k> skip_plain=<0\|1>`, once per Q chain per process.  `skip_plain=1` names the shape this delivery added; with the rotation on (the default) the plain V norm has already moved in front of the Q chain, so gemma4 reads `skip_plain=0` and the `skip_plain=1` path is proved with `GGML_CUDA_QK_ROTATE=0`. |
+
+**The aliasing rule is load-bearing, and it is this block's own.**  `rms_norm3_f32` may write INTO its first norm's
+input (`dst == a`) and, with one row, into `b`; it may write exactly into the residual `r` but never partly, and never
+into the three weights or the layer scale.  That is not an optimisation nobody reaches: on gemma4 the allocator hands
+`l_out-N` the first norm's input buffer in **every** graph (measured), so the general
+`ggml_cuda_check_fusion_memory_ranges()` -- which refuses any overlap -- would make the matcher dead code.  The rule is
+safe because every read of `a`/`b`/`r` completes before the first write (a `block_reduce` + `__syncthreads` sits
+between them) and each block owns its own row.  `INVARIANTS.md` r411 fact 3, `GREEDY-PURITY.md` §116.
+
+**Where it lands.**  `ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu` (both matchers' dispatch),
+`ggml/src/ggml-cuda/ggml-cuda.cu` (the QK rotation's plain-norm term and its two-direction dependency check),
+`ggml/src/ggml-cuda/norm.cu` + `norm.cuh` (`rms_norm3_f32`, `ggml_cuda_rms_norm3_try_fuse`) — block `0011`'s layer.
+
+**Gate** `scripts/gate-gemma4-decode-fusions.sh` (MANIFESTS gate 52): the census in both graph classes, the
+`skip_plain=1` arm, the kill switches, greedy text on gemma4 MoE + dense gemma4 + a non-gemma4 control, the census
+firing in a `-sm tensor` split too, and the prefill-logit exact-fallback point **per split** (0.000000 / 100.000 %).
+Measured win: +12.1 % tg128 on gfx1201, +5.3 % on gfx1100, +5-6 % under `draft-mtp`; neutral on gfx1151 —
+`benchmarks/2026-12-02-gemma4-decode-fusions.md`.

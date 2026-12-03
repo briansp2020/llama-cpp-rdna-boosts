@@ -25,7 +25,13 @@ the patched tree the same way the consumer workflow does:
    build with [`.devops/rdna-rocm.Dockerfile`](.devops/rdna-rocm.Dockerfile),
    an adaptation of upstream llama.cpp's `.devops/rocm.Dockerfile`
    (adds `-DGGML_HIP_RCCL=ON`, an RDNA-only `AMDGPU_TARGETS`, and a
-   `ROCM_IMAGE_SUFFIX` switch for the `-complete`/`-full` base images),
+   `ROCM_IMAGE_SUFFIX` switch for the `-complete`/`-full` base images).
+   The ignore list is documented in the file itself: version control, build output, and the artifacts that would
+   make the context unsendable (a 36 GB model shard, a 5 GB KLD base).  A pattern must never match a tracked source
+   file -- upstream tracks `models/ggml-vocab-*.gguf`, the one tracked thing `*.gguf` drops, which is why the
+   `models/` directory itself is not ignored.  The compile stage takes `-G Ninja` only if `ninja` is on `PATH` in
+   the base image (measured 2026-12-01: neither ROCm line has it, so the images build with Unix Makefiles and no
+   dependency is added for it -- `TODO` #418),
 4. tag `full`, `light` and `server` per ROCm line with the moving tag, the
    fork-point tag and the **release** tag (`<tag>-<release>`, r222), pass the
    release provenance as build args (`RELEASE_TAG`/`RELEASE_TIP`/`RELEASE_BLOCKS`
@@ -38,11 +44,26 @@ Registry path: `ghcr.io/<owner>/<repo>` (here
 
 | ROCm | base image | tags |
 |------|-----------|------|
-| 7.2  | `rocm/dev-ubuntu-24.04:7.2.4-complete`  | `rocm-7.2`, `server-rocm-7.2`, `light-rocm-7.2`, `full-rocm-7.2` *(manual dispatch only)* |
-| 7.14.1 | `rocm/dev-ubuntu-24.04:7.14.1-full`   | `rocm-7.14.1`, `server-rocm-7.14.1`, `light-rocm-7.14.1`, `full-rocm-7.14.1` |
-| 10.2   | `rocm/dev-ubuntu-24.04:10.2.0-full`   | `rocm-10.2`, `server-rocm-10.2`, `light-rocm-10.2`, `full-rocm-10.2`, `latest` |
+| 10.2   | `rocm/dev-ubuntu-24.04:10.2.0-full`   | `full-rocm-10.2`, `rocm-10.2`, `latest` (+ the immutable `-<fork-point>` and `-<release>` variants of each) |
+| 7.2  | `rocm/dev-ubuntu-24.04:7.2.4-complete`  | `full-rocm-7.2` *(manual dispatch only)* |
 
-> **ROCm 10.1 is RETIRED (2026-11-23).**  The two published lines are **7.14.1** and **10.2.0**.  10.1's
+**ONE image, `full` (the maintainer's ruling, 2026-12-02).**  It carries every binary *and* the Python conversion
+tooling, with **`llama-server` as its entrypoint**, so the invocation a server user already has
+(`docker run <image> -m model ...`) is unchanged and everything else is one `--entrypoint` away
+(`--entrypoint /app/llama-cli`, or `/app/tools.sh --convert ...` for upstream's dispatcher).  The three targets
+(`full`, `light`, `server`) shared **8 of their 10 layers** -- measured, compressed: `full` 10.72 GiB, `light` and
+`server` 10.00 GiB each -- so one image costs ~0.72 GiB less than three and removes the "which do I need?" question.
+Published: **10.67 GiB compressed** (~25-29 GB on disk), 10 layers, of which the 8 per-arch `libggml-hip-*.so`
+plus the probe are ~3.0 GB; no plain `libggml-hip.so` is shipped (the loader takes the probe's answer, and a
+device with no library gets the stderr warning instead of a wrong-arch library).
+`light` and `server` are still buildable (`--targets "light server"`) but are no longer published.
+
+> **ROCm 7.14.1 is RETIRED (2026-12-02, the maintainer's ruling)** and **10.2.0 is the only published line**: a
+> cold image build on the worker paid two full compiles per release (10 arches x 2 lines), and nothing in the
+> delivery needs the older line.  `scripts/build-containers.sh` defaults to `--rocm 10.2`; `--rocm 7.14.1`
+> still builds it on request, and its old registry tags age out of `cleanup-ghcr.py`'s window.
+>
+> **ROCm 10.1 was retired on 2026-11-23.**  10.1's
 > hipBLASLt is **1.4**, the pre-`c50ea60130f` library whose per-shape candidate container makes hipBLASLt pick a
 > different solution per process -- the mechanism behind `GREEDY-PURITY.md` §44.  It also broke every gate that
 > forced `/opt/rocm-10.1.0-gfx120X/lib` into `LD_LIBRARY_PATH` while the build linked 10.2: a cross-process text
@@ -61,8 +82,9 @@ Each tag also has an immutable `<tag>-<fork-point>` variant pinned to the fork
 point (currently `<tag>-6050b467c`; earlier releases used `<tag>-a55e952b8`,
 `<tag>-84e76d8a2`, `<tag>-ebbb18522`, `<tag>-d1d3c3396` and `<tag>-790cf51aa`)
 and a `<tag>-<release>` variant pinned to the RELEASE (e.g.
-`ghcr.io/stew675/llama-cpp-rdna-boosts:server-rocm-10.2-v17-919794500-r353`).
-`rocm-<version>` is an alias of `server-rocm-<version>` (the serving image, with
+`ghcr.io/stew675/llama-cpp-rdna-boosts:full-rocm-10.2-v18-81a22ceb7-r401`; older releases used the `server-rocm-*`
+  names, which are no longer published).
+`rocm-<version>` is an alias of `full-rocm-<version>` (the published image, server entrypoint, with
 its own `-<release>` variant); `latest` points at the newest ROCm (10.2) server
 image.
 
@@ -90,34 +112,111 @@ release label; treat their release as unknown.  When reporting a container
 issue, quote the `-<release>` tag or the `org.opencontainers.image.version`
 label, never a digest alone.
 
-The binaries are built for **15 architectures** with runtime dispatch, so one
-image serves every targeted GPU family:
+The image carries one backend library **per architecture** -- `libggml-hip-gfx1201.so`,
+`libggml-hip-gfx1151.so`, ... -- and at startup the loader loads every one that can serve a GPU in the box:
 
 | family | arches | status |
 |---|---|---|
-| Instinct (CDNA) | `gfx908` `gfx90a` `gfx942` `gfx950` | compiled only, unvalidated here |
 | RDNA2 | `gfx1030` | best-effort; externally validated (V620) |
-| RDNA3 | `gfx1100` `gfx1101` `gfx1102` `gfx1103` | `gfx1100` supported; the rest compiled, unvalidated |
-| RDNA3.5 | `gfx1150` `gfx1151` `gfx1152` `gfx1153` | `gfx1150`/`gfx1151` supported; the rest compiled, unvalidated |
-| RDNA4 | `gfx1200` `gfx1201` | supported (primary validation arch) |
+| RDNA3 | `gfx1100` `gfx1101` `gfx1102` `gfx1103` | `gfx1100` supported; `gfx1101` is Navi 32 (RX 7800/7700 XT, PRO W7700/V710) and the rest are compiled, unvalidated |
+| RDNA3.5 | `gfx1150` `gfx1151` `gfx1152` `gfx1153` | `gfx1150`/`gfx1151` supported (`gfx1151` is the primary APU validation box); `gfx1152`/`gfx1153` are newer parts, compiled and unvalidated |
+| RDNA4 | `gfx1200` `gfx1201` | supported (`gfx1201` is the primary validation arch) |
 
-The list lives in `.devops/rdna-rocm.Dockerfile` (`ARG ROCM_DOCKER_ARCH`) and every name is present in both
-ROCm lines' LLVM target lists (7.14.1 and 10.2), so one list serves both.  `build-containers.sh` logs the
-matrix it really built; `--arch LIST` overrides it for a smoke build.
+The set lives in `.devops/rdna-rocm.Dockerfile` (`ARG ROCM_DOCKER_ARCH`) and every name is present in both
+ROCm line's LLVM target list (10.2), `build-containers.sh` logs the
+set it really built; `--arch LIST` overrides it for a smoke build.
 
-**Why the APU and Instinct rows are in the list.**  A device with no code object in the image aborts on its
-first kernel launch (`ROCm error: invalid kernel file`) -- issue #158 was RDNA2, and issue #404 was a Phoenix
-`gfx1102` iGPU used for a multimodal projector alongside a discrete card (vanilla upstream's list carried
-`gfx1101`/`gfx1102`, this delivery's did not).  Compiling the row costs build time, not correctness: the
-RDNA-only paths fall back at runtime, and `GCN` (which is what enables upstream's GCN sparse FA arm, block
-`0300`'s sibling at `A255`) is defined only for GCN4/GCN5 (`gfx803`/`gfx900`/`gfx906`/`gfx909`/`gfx90c`), so
-the CDNA rows are `CDNA1`-`CDNA4` and do not switch that arm on.
+**Why per-arch libraries, and not one fat `libggml-hip.so`.**  A single HIP backend library cannot carry a
+wide arch set: the fat multi-arch object does not link past ~2 GiB.  x86-64 has no 64-bit TLS relocation, so
+`.got` must be reachable from every TLS-referencing instruction; with 8 architectures in ONE object the ~390 MB of device
+bundle per arch pushes `.got` ~2.7 GB from the early text and `ld.lld` fails with
+`relocation R_X86_64_GOTTPOFF out of range ... references 'ggml_cuda_fa_had'` (measured; `INVARIANTS.md`
+r401).  `-mcmodel=large` fixed the earlier PC32 class and `-ftls-model=initial-exec` fixed TLSGD, but the GOT
+reach is a hard x86-64 limit -- so the delivery splits by **architecture** instead, which is the same
+mechanism upstream already uses for CPUs (`libggml-cpu-zen4.so`, `...-icelake.so`, ... chosen by score at
+startup).
 
-**Cost.**  The HIP TUs compile 15 ISA variants instead of 6, so a cold fat build is roughly 1.5-2x longer.
-That is one more reason the release images are built off-host by the worker (see "Offload the image build to
-a worker"); a local smoke should pass `--arch gfx1201`.
+What that means for a user:
 
-`server` exposes the HTTP API on `8080`, `light` is CLI-only, `full` adds the Python conversion tooling.
+* **Nothing to configure.**  Each library records the arch it was compiled for (`GGML_CUDA_DEVICE_ARCHES`) and
+  exposes only those devices.  A small **arch probe** (`libggml-hip-arch.so` -- HIP's runtime API only, no
+  kernels, so it registers no device code) tells the loader which architectures are visible, and the loader
+  then opens **only** the libraries for those: on a single-GPU box exactly one is opened, and a box with
+  several architectures opens one per architecture and uses them all.  The other libraries are never opened
+  (which is also why this shape is safe: a HIP library registers device code when opened and unregisters it
+  when closed).
+* **A GPU whose arch is not in the image gets a warning that names it** (`no hip backend library for the
+  visible architecture(s) 'gfx1101'`) and that device stays unused; the model runs on the GPUs that are
+  covered, or on the CPU if none is.  Nothing aborts with `ROCm error: invalid kernel file`.
+* **`--arch LIST` is how you trim or widen the set**, e.g. `--arch gfx1201` for a fast smoke or a
+  single-GPU deployment; each arch is one more compile of the `ggml-hip` target and ~390 MB in the image.
+* **A source build is unaffected**: it compiles one library for its own `-DGPU_TARGETS`/`-DAMDGPU_TARGETS`
+  and links it directly (or, with `-DGGML_BACKEND_DL=ON`, ships it as the plain `libggml-hip.so`).
+
+**Why the APU and RDNA2 rows are in the list.**  A device with no code object in the image is a device the
+image cannot serve -- issue #158 was RDNA2, and issue #404 was a Phoenix `gfx1102` iGPU used for a multimodal
+projector alongside a discrete card (vanilla upstream's list carried `gfx1101`/`gfx1102`, this delivery's did
+not).  Each additional arch costs build time and image size, not correctness: the RDNA-only paths fall back at
+runtime, and `GCN` (which is what enables upstream's GCN sparse FA arm) is defined only for GCN4/GCN5
+(`gfx803`/`gfx900`/`gfx906`/`gfx909`/`gfx90c`), so no RDNA row switches that arm on.
+
+**Cost.**  One full compile of the executables plus one `ggml-hip`-only compile per additional arch (~5 min
+each on a 32-core box, ~390 MB each in the image).  The recipe is proven on a box with a log and a running GPU
+*first* and only then handed to the worker (see "Offload the image build to a worker"); `--arch gfx1201` is
+the fast local smoke.
+
+### Flash-attention KV-cache quantisation: nine pairs from source, five in the image
+
+`GGML_CUDA_FA_QUANTS` (`ggml/CMakeLists.txt`) is the compile-time list of `<type_K>-<type_V>` pairs the FA
+kernels are instantiated for.  **A pair that is not compiled is not a refusal: both operands are staged to
+f16 and the attention runs on the f16 path** (correct, and slower at depth).
+
+**A source build (r404, and as before r401) compiles all nine diagonal pairs** -- `f16`, `bf16`, `q8_0`,
+`q5_1`, `q5_0`, `q4_1`, `q4_0`, `iq4_nl`, `f8_e4m3` -- so any KV cache type a consumer picks is read
+natively.  That is the `ggml/CMakeLists.txt` default: the pair set belongs to the user's `-ctk`/`-ctv`
+choice, not to the packaging.
+
+**The published images ship five of them** (`f16`, `bf16`, `q8_0`, `q5_1`, `f8_e4m3`), pinned by
+`-DGGML_CUDA_FA_QUANTS=` in `.devops/rdna-rocm.Dockerfile`'s build stage.  The reason is the image's own
+size budget, not a preference: each `libggml-hip-<arch>.so` carries every instance, the x86-64 link floor
+allows 4-5 arches per library (`INVARIANTS.md` r401), and nine pairs cost 422 HIP TUs against 267 at the
+five (`INVARIANTS.md` r404).  A KV cache of **`q4_0`, `q4_1`, `q5_0` or `iq4_nl`** in an IMAGE therefore takes
+the f16-staging fallback, and the dispatcher says so once per type
+(`no FlashAttention tile/MMA kernel compiled for K/V type q4_0 ... converting K and V to f16 instead (slow)`).
+`q8_0` (`-ctk q8_0 -ctv q8_0`) and `q5_1` are the fast quantised choices in an image, and `f16`/`bf16` the
+reference ones.
+
+**The fallback is a decode loss that grows with depth, and that is why the source default keeps nine.**
+Measured 2026-12-02 (r404, issue #412), 2 x R9700 gfx1201, `-sm tensor`, `ROCm 10.2`, 27B Q4_K_M,
+`llama-bench -p 512 -n 128 -r 2`, the same build with and without `q4_0-q4_0` compiled:
+
+| KV | depth | tg128 with the pair | tg128 without it |
+|---|---:|---:|---:|
+| q4_0 | d0 | 50.10 | 50.98 (r383) |
+| q4_0 | d32768 | **41.24** | 45.93 |
+| q4_0 | d98304 | **32.16** | 41.47 |
+| f16 | d98304 | 38.72 | 38.68 |
+
+A q4_0 cache is *faster* than f16 at depth when its pair is compiled (41.47 against 38.68 at d98304), so a
+source build that dropped it would be handing a q4_0 user a 22 % decode loss with no accuracy gain -- and no
+memory gain either: the f16 staging scratch says the opposite.  Measured on 1 GPU, Qwen3.5-4B Q8_0,
+`-c 65536`, `-ctk/-ctv q4_0`, the compute buffer reads **69.70 MiB** on a build with `q4_0-q4_0` and
+**342.40 MiB** without it (+272.7 MiB, peak VRAM 5.59 against 5.87 GiB).  The compiled pair set itself costs no
+VRAM: the instances sit in the `.so`'s device bundle (401.9 MB at five pairs, 641.0 MB at nine) and load on
+demand.
+
+Both sets are one flag away, in either direction:
+
+* **from source**: the default needs no flag; any list works, e.g. the image's five
+  `-DGGML_CUDA_FA_QUANTS='q5_1-q5_1;q8_0-q8_0;bf16-bf16;f16-f16;f8_e4m3-f8_e4m3'`, or `all` (all 81 pairs,
+  much longer compile);
+* **as an image**: edit the `FA_QUANTS_IMAGE` value in `.devops/rdna-rocm.Dockerfile` and rebuild.  It is a
+  shell variable inside the build RUN and not a build argument, deliberately: a pair set passed to one image
+  but not to the next is a silent A/B.
+
+The image serves the HTTP API on **9931** (upstream's `common_params.port` default, not the `8080` older
+examples used -- pass `--port 8080` if you want the old mapping), every other tool lives in `/app` (the Python conversion tooling included).  On a Fedora/SELinux host a model volume needs a relabel (`-v ~/models:/models:ro,Z`) or
+`--security-opt label=disable`, or the load fails with `failed to open GGUF file (Permission denied)`.
 
 ### Strix Point (gfx1150)
 
@@ -148,8 +247,8 @@ the runtime present the device as `gfx1151` with
 docker run --rm -it \
   --device /dev/kfd --device /dev/dri --group-add video \
   -e HSA_OVERRIDE_GFX_VERSION=11.5.1 \
-  -v ~/models:/models -p 8080:8080 \
-  ghcr.io/stew675/llama-cpp-rdna-boosts:rocm-7.14.1 \
+  -v ~/models:/models:ro,Z -p 8080:9931 \
+  ghcr.io/stew675/llama-cpp-rdna-boosts:rocm-10.2 \
   -m /models/<model>.gguf -ngl 999
 ```
 
@@ -160,13 +259,13 @@ target.  On the validation host `llama-bench` (9B Q8_0) measured 577.27 vs
 `gfx1151` override, within noise.  Reported and reproduced in
 [#88](https://github.com/stew675/llama-cpp-rdna-boosts/issues/88).
 
-> **Toolchain caveat (7.2).**  ROCm 7.14.1 is the toolchain the delivery's claims
+> **Toolchain caveat (7.2).**  ROCm 10.2 is the toolchain the delivery's claims
 > and validation records are measured on.  ROCm 7.2 has been **reported** (not yet
 > reproduced here) to break greedy purity where 7.14 is clean, see the "Separate,
 > untriaged" note in `TODO.md` item 22; it was also dropped from the automatic release
 > matrix because its image build outgrew the runner timeout (see the note above).
-> Prefer `rocm-7.14.1` (or `rocm-10.2`) for speculative decoding and for anything
-> compared against the recorded hashes; if a 7.2 run disagrees with a 7.14 run,
+> Prefer `rocm-10.2` for speculative decoding and for anything
+> compared against the recorded hashes; if a 7.2 run disagrees with a 10.2 run,
 > suspect the toolchain before the delivery.
 
 The ROCm `>= 7.14` `-full` base images do not register `/opt/rocm/lib` with the
@@ -210,8 +309,8 @@ What applies / what does not:
   build at all (`mmb.cu`, `fattn-qsa3.cu`).  They are now `#if defined(RDNA4)
   ... #elif defined(RDNA3) ... #else <no-op> #endif`, so RDNA2 compiles a dead
   arm that is never launched; RDNA3/RDNA4 codegen is byte-identical.
-* **BLAS routing is covered.**  rocBLAS in the `7.14.1-full` and `10.2.0-full`
-  base images carries `gfx1030` Tensile kernels (verified), so the `cublas`
+* **BLAS routing is covered.**  rocBLAS in the `10.2.0-full`
+  base image carries `gfx1030` Tensile kernels (verified), so the `cublas`
   fallback works.  hipBLASLt does **not** ship `gfx1030`, but llama.cpp uses
   rocBLAS unless `ROCBLAS_USE_HIPBLASLT` is set — which this delivery does not
   set.
@@ -236,12 +335,12 @@ this image, and report back on issue #158.  The tester checklist is
 ## Running
 
 ```bash
-# server, all RDNA families, ROCm 7.14.1
+# server, all RDNA families, ROCm 10.2
 docker run --rm -it \
   --device /dev/kfd --device /dev/dri \
   --group-add video \
-  -v ~/models:/models -p 8080:8080 \
-  ghcr.io/stew675/llama-cpp-rdna-boosts:rocm-7.14.1 \
+  -v ~/models:/models:ro,Z -p 8080:9931 \
+  ghcr.io/stew675/llama-cpp-rdna-boosts:rocm-10.2 \
   -m /models/Qwen3.5-4B-Q8_0.gguf -ngl 99 -sm tensor -mg 0
 ```
 
@@ -259,9 +358,15 @@ packaging stays in CI:
   `rdna-boosts-all.patch`, `patches.tar.gz`, `release.json` and `SHA256SUMS`
   to the GitHub Release (about a minute; no compiler, no Docker).  The tag is
   checked against `release.json.release` and the `v<blocks>-<base>-r<N>` shape.
+- **the image recipe is PROVEN LOCALLY before a tag hands it to the worker.**  The watcher builds whatever the
+  tag carries, ~10 minutes after the tag is pushed, with no supervision — so a Dockerfile/flag change (an arch
+  set, a linker flag, a base-image bump) is first built, linked and **run on a GPU** on the maintainer's box
+  (`scripts/build-containers.sh`, which builds the one `full` image, then a `llama-cli`/`llama-server` smoke in the
+  image), and only then tagged.  The tag is the handoff, not the experiment: r400 lost a day to four image
+  restarts whose only new information was a linker error the local build would have shown in one run.
 - **off-host image build** → the `radiance` watcher (`scripts/container-watch.sh`)
-  sees the new tag and runs `scripts/build-containers.sh --rocm "7.14.1 10.2"
-  --push --prune` there.  For a manual build, run the same script on whichever box
+  sees the new tag and runs the tag's own `scripts/build-containers.sh --push --prune` there
+  (default line: 10.2 only).  For a manual build, run the same script on whichever box
   you prefer; either way it reads the tree from `release.json`, not from the tag.
   **The watcher runs the script as it exists in the TAG it is building**, so a
   fix to the script or the Dockerfile only reaches the images of a release whose
@@ -272,7 +377,7 @@ packaging stays in CI:
   rebuild the unlabelled images (r222 did exactly this).
 - **a release is only finished when the images RESOLVE** — a push's exit status is not proof.
   `scripts/build-containers.sh --verify-only` asks the registry about every tag the release owes and
-  fails on a missing tag **or** on a moving tag (`latest`, `rocm-<line>`, `server-rocm-<line>`, …) that
+  fails on a missing tag **or** on a moving tag (`latest`, `rocm-<line>`, `full-rocm-<line>`, …) that
   still carries the *previous* release's digest.  Run it from anywhere after the worker reports
   `pushed` (anonymous read works, the package is public): it needs only `skopeo`, or `curl` + `jq` for
   ghcr.io.  `--push` runs the same check itself and now FAILS the push step if a tag does not resolve,
@@ -282,7 +387,10 @@ packaging stays in CI:
   new release's `-<release>` tags as `MISSING`; that is the check answering "has this release been
   published", not a defect.
 - `docker-ghcr.yml` no longer runs automatically (no tag or schedule trigger);
-  it is a manual `workflow_dispatch` fallback.
+  it is a manual `workflow_dispatch` fallback.  It builds and pushes the **one** published image
+  (`full`, target `full`) under the same names the worker uses (`full-rocm-<line>`, the fork-point
+  variant, `rocm-<line>` and `latest`); the `light` and `server` targets are never published, so a tag
+  for them there would only create a name a consumer reads as `manifest unknown` (issue #364).
 
 Ordinary commits to `main` (docs / `WORKLOG.md` / `benchmarks/`) run
 [`.github/workflows/validate.yml`](.github/workflows/validate.yml) instead,
@@ -316,11 +424,12 @@ To cut a release after a re-base or a block amendment:
 
 ./scripts/validate-set.sh          # strict apply + tree/hash/checksum gate
 
-# The images are built and pushed by the off-host worker once the tag is pushed
-# (see "Offload the image build to a worker").  To smoke-test or to build on this
-# box instead, run the script manually (do the full build on the worker during a
-# release so it does not tie up the primary box):
-./scripts/build-containers.sh --rocm "7.14.1 10.2" --push --prune
+# The images are built by the off-host worker after the tag is pushed (see
+# "Offload the image build to a worker").  Prove the recipe HERE first, on one
+# target and one line before the full run, and run the built image on a GPU:
+# the worker only ever sees the tag.
+./scripts/build-containers.sh                                    # the smoke: it must LINK
+./scripts/build-containers.sh --push --prune           # then the release build (10.2 only)
 
 # freeze it: annotated tag on the commit that carries this release.json
 git tag -a v<blocks>-<base-sha>-r<N> -m "rdna-boosts v<blocks>-<base-sha>-r<N>"
@@ -373,12 +482,12 @@ gh auth token | podman login ghcr.io -u stew675 --password-stdin
 
 ./scripts/build-containers.sh --prepare-only               # reconstruct + verify the release tree
 ./scripts/build-containers.sh --list-tags                  # what this release owes (source of truth)
-./scripts/build-containers.sh --rocm "7.14.1 10.2" --push # build + push the release images
+./scripts/build-containers.sh --push           # build + push the release images (10.2 only)
 ./scripts/build-containers.sh --verify-only                # prove every tag RESOLVES, and that the
                                                            # moving tags carry this release (exit 1 if not)
 
 # fast smoke: one ROCm line, one GPU arch, one target, no push
-./scripts/build-containers.sh --rocm 10.2 --arch gfx1201 --targets server
+./scripts/build-containers.sh --arch gfx1201                      # one-arch smoke of the published image
 ```
 
 `--src DIR` overrides the build-context tree (default `$HOME/llama-src`);
@@ -408,7 +517,7 @@ images and the ccache store** — re-pulling the ~20 GB base images on every
 release is the waste a bare `podman system prune -a` causes:
 
 ```bash
-./scripts/build-containers.sh --rocm "7.14.1 10.2" --push --prune
+./scripts/build-containers.sh --push --prune
 ```
 
 ### Registry cleanup (GHCR)
@@ -432,11 +541,11 @@ prunes them with [`scripts/cleanup-ghcr.py`](scripts/cleanup-ghcr.py):
 
 ```bash
 # normal release: cleanup is on with --push
-./scripts/build-containers.sh --rocm "7.14.1 10.2" --push --prune
+./scripts/build-containers.sh --push --prune
 
 # opt out, or widen/narrow the window
-./scripts/build-containers.sh --rocm "7.14.1 10.2" --push --prune --no-cleanup
-./scripts/build-containers.sh --rocm "7.14.1 10.2" --push --prune --keep-days 14
+./scripts/build-containers.sh --push --prune --no-cleanup
+./scripts/build-containers.sh --push --prune --keep-days 14
 ```
 
 The prune needs a token with the **`delete:packages`** scope (once):
@@ -575,6 +684,21 @@ FORCE_TAG=v15-6050b467c-r138 ~/bin/rdna-container-watch.sh
 
 The primary box can keep using `scripts/build-containers.sh` directly for a manual or
 smoke build; the watcher is only the unattended path.
+
+**A slow image build is not a wedged one, and host `ss` cannot tell you (r408, 2026-12-02).**  The python-tooling
+`RUN` (`pip install -r requirements.txt`) pulls a 190 MB `torch` wheel, and on a slow path it can sit at one log line
+for half an hour.  The build container has its **own network namespace**, so `ss -tnp` on the worker shows no socket
+for the `pip` PID and the build looks stalled; sample the build process's own counters instead:
+
+```bash
+p=$(pgrep -f 'pip install --break-system' | head -1)
+awk 'NR>2 {gsub(":","",$1); print $1, $2}' /proc/$p/net/dev   # rx bytes, sample twice ~15 s apart
+ls -l --time-style=+%H:%M ~/.cache/rdna-containers/build-<tag>.log
+```
+
+A moving rx counter means it is downloading (0.7 MB/s was enough to fit a 190 MB wheel plus a layer commit into
+~30 minutes); a frozen one, with a frozen log mtime, is the real wedge -- kill the tree by PID and re-run the watcher
+with `FORCE_TAG=<tag>`.  Killing a progressing build costs its whole download again.
 
 **A re-pointed release tag must not wedge the watcher (r166, 2026-10-28).**  The release flow tags,
 then lands a trailing record commit and moves the tag onto it, so a tag can legitimately be re-pointed

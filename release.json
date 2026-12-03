@@ -1,49 +1,49 @@
 {
-  "release": "v18-81a22ceb7-r400",
+  "release": "v18-81a22ceb7-r411",
   "base": "81a22ceb7",
   "base_tree": "b12c13b263991087c4d0c9deab12d437d1199130",
   "n_blocks": 18,
   "n_default": 19,
   "n_temporary": 1,
   "n_optional": 2,
-  "tip": "58ba27f88",
-  "tree": "5e04a73fc441d85c4e114b8a345f8b6831030128",
-  "optional_tree": "97e6a870a6c9555a2ffd10f10b17f0618e677bf9",
+  "tip": "a1ae66544",
+  "tree": "376f078e60a619e32eb4d1b6763802548c5d11c8",
+  "optional_tree": "34d50cf6ba3af892bea340f9244d5a1074cd9796",
   "all_patch": {
     "name": "rdna-boosts-all.patch",
-    "sha256": "983746c95cb686d68ca7d29d066a577474067a9a1d4a8705aacef916ad9fdafe"
+    "sha256": "3ed8e4518761d1d312fb09593060f58e1907f32cbedb73bec682aa0137143d18"
   },
   "patches": {
-    "0000-rdna-boosts-block-0000-foundational-iface-op-subtype.patch": "4a9e62f66ea0967eac12be4336949d9b048c39bfa6c2ffce21ad334d24b13525",
-    "0001-rdna-boosts-block-0001-CUDA-backend-scaffolding.patch": "3e2e528227748b86d39bedbad4f9e33fc18ddae7734aa1c6e1314ad08c2fa95c",
-    "0002-rdna-boosts-block-0002-the-hybrid-HIP-all-reduce-and.patch": "0822e7f1e748f31b4be39c27ca00ffee59e59dfb2b53f0f731aef4a40e766e4b",
-    "0003-rdna-boosts-block-0003-the-quantize-dispatch-API.patch": "22204f1263f3f1516512190e5064b2aa584164a5d4d35e5045221fd3897a24e0",
-    "0004-rdna-boosts-block-0004-the-FA-family-tile-mma-band.patch": "64db7787bf6e627478781168342c1893c434d08c68caab476d20f9c425f4eda0",
-    "0005-rdna-boosts-block-0005-the-GDN-family-chunked.patch": "cbcf8f41329ebfda81df9eb8c6ffe4305418e7b9940bab8966de958fe712c92d",
-    "0006-rdna-boosts-block-0006-the-MoE-family-MMB-quantized.patch": "7dd201ab872e56016092c80879aacdf0166074531227f877542530a1070944bd",
-    "0007-rdna-boosts-block-0007-the-small-kernels-norm.patch": "41b8526eca9bc5a2eea1739000ea3b4cae6703f5d664789db5ffbe311a4a2f2d",
-    "0008-rdna-boosts-block-0008-the-expert-cache-engine-slab.patch": "19902ba2054b201ce890f45fc19b430b603bcbf76fcb9fa83927cf9a3a2c3380",
-    "0009-rdna-boosts-block-0009-TQ1_0-TQ2_0-ternary-weights-o.patch": "ea6b15394960f412fa82b06dbce9adc4ec1e5cdd9a233da3d1149cd65cde28bb",
-    "0010-rdna-boosts-block-0010-the-qwen4exp-hyper-connection.patch": "6703b7ac92062183d293e577203fca34b04f2c8f49a0d28c55f25f0274e592a8",
-    "0011-rdna-boosts-block-0011-the-fusion-extension-the.patch": "a8e12bba2a557b14711e8469a89b8ee28b1389116968812ed7addc1b37946dd8",
-    "0012-rdna-boosts-block-0012-the-model-loader-graph-contex.patch": "18a3009db4257a6e5152011b75a54d75c8810db3e6aadeb395be2f89eb2c05e0",
-    "0013-rdna-boosts-block-0013-the-MTP-draft-family-adaptive.patch": "fee1ba62bb63f584a70a4f1d3881876b9c73e083eabab969493e8c43af3590c9",
-    "0014-rdna-boosts-block-0014-the-streamed-KV-the-growable.patch": "68e6e02be4b8369380e3840cb85927c5985f469644b09fe813cb790614f9a3af",
-    "0015-rdna-boosts-block-0015-the-UMA-GTT-expert-store-and.patch": "09bf8328bc3af8d5571a903748c0e50c4205bf6e06732c4cc96dff166772bf73",
-    "0016-rdna-boosts-block-0016-the-server-prompt-admission.patch": "52777d4373d567d495136153df669870bb7d363bef4c483754ea05d626701e24",
-    "0017-rdna-boosts-block-0017-the-CLI-args-surface-the-two.patch": "131a1d43640c7b52644d056d2fc425ca475b4e1b467ef7fb95b51b0dccbe9e41",
-    "0300-rdna-boosts-block-0300-TEMPORARY-sm-relaxed-tensor.patch": "2a9c29297407f0397436e64bdffd5075979f3d6f0af29ed46cfdeee0c28f031a"
+    "0000-rdna-boosts-block-0000-foundational-iface-op-subtype.patch": "3804befbdf7422726bac27b113d418d7e4e60d52d026615818d12ee459437d61",
+    "0001-rdna-boosts-block-0001-CUDA-backend-scaffolding.patch": "815bf17e98fbc4a3d170a489d1fe61c281aa7036f438ad1ded15f16b5d8b2edb",
+    "0002-rdna-boosts-block-0002-the-hybrid-HIP-all-reduce-and.patch": "0af7135a082cb3e22dac34232640de4f2950fb14e9e08e489b889304567418bb",
+    "0003-rdna-boosts-block-0003-the-quantize-dispatch-API.patch": "7b0417d49c5b4ef80b0da56085868a04bbfee76945ae5548872a43850f9d7437",
+    "0004-rdna-boosts-block-0004-the-FA-family-tile-mma-band.patch": "49a773ce26385efe83ba421c23dcb71b0108651f5fa66a4b233a62cd44ff90c9",
+    "0005-rdna-boosts-block-0005-the-GDN-family-chunked.patch": "2fa8a570be32c8c6f47ce63d57b67dc8d50aa1cae9a345a597cff333d54b97df",
+    "0006-rdna-boosts-block-0006-the-MoE-family-MMB-quantized.patch": "f3c8853bd5f89cdfdd08937046c242eda2513f535f231a9a914f5eefe40725ff",
+    "0007-rdna-boosts-block-0007-the-small-kernels-norm.patch": "b1008e0284920efe33db93569276844a8fc86cebd2dfe0db83338ddce6dbd592",
+    "0008-rdna-boosts-block-0008-the-expert-cache-engine-slab.patch": "f226cba36faec9301997adecded1b24d0120ec8b6d21edf3db3e003cc4f68e96",
+    "0009-rdna-boosts-block-0009-TQ1_0-TQ2_0-ternary-weights-o.patch": "8bbfff487546b92bcb7128eebf78da4005fa60ed170c891b6b22dee159831e2a",
+    "0010-rdna-boosts-block-0010-the-qwen4exp-hyper-connection.patch": "87c6f5fccd4f0a0d91ce30f53087f254953a9ac76ce6f8f7387935eebd0c1b51",
+    "0011-rdna-boosts-block-0011-the-fusion-extension-the.patch": "d561564bf72b7e5caae5a18a47dbb7bd021158ce0588bf1d28b101289493205b",
+    "0012-rdna-boosts-block-0012-the-model-loader-graph-contex.patch": "29bda407b074192486e37044336c49fb8df84b9d74da0db5759abf3f207e48a2",
+    "0013-rdna-boosts-block-0013-the-MTP-draft-family-adaptive.patch": "345a7b0ff371c3d9d1f073ed915be9183d41a4e97a4c2dc810668857923e0452",
+    "0014-rdna-boosts-block-0014-the-streamed-KV-the-growable.patch": "95b535b6b6c0c79f613a1eb3491a48e116061194c52cdafca62d306f8befbde8",
+    "0015-rdna-boosts-block-0015-the-UMA-GTT-expert-store-and.patch": "bd42bafd5b0e57f6f81bc1921a028d3ec04b63c7b2c7ba6e1e43ec216268f42f",
+    "0016-rdna-boosts-block-0016-the-server-prompt-admission.patch": "a52f964603b91052ccb2acddaecfc9179ffa6c82e21a02074bd559569c0c1762",
+    "0017-rdna-boosts-block-0017-the-CLI-args-surface-the-two.patch": "2d618039500ccff751626f5286ebbf4794b4e17fc471ad024d3cd817d549619a",
+    "0300-rdna-boosts-block-0300-TEMPORARY-sm-relaxed-tensor.patch": "94228e3a40ef3dd6c93c6c3b3727222e40000bf91ca9665d00249cb5bae2964f"
   },
   "optional": {
     "0100-two-lane-prefill.patch": {
       "dir": "two-lane-prefill",
-      "sha256": "3b99053f73d46d6aef9412fd737acd0976dde4fe58336c3794f5c98f4bed2b0b",
-      "tree": "daf3c9939fa4002fff27a5e273133eab70847d0d"
+      "sha256": "c5825f2ecd4acefcd828528bd319780d535911d06399cf1992851fe7a0392943",
+      "tree": "9b56c8145598ae52bae017786e0e0e46bda805df"
     },
     "0101-mixed-kv.patch": {
       "dir": "mixed-kv",
-      "sha256": "d1cce1d9f9fc02f3d36f7b0a003b26770e27ec1b7674ccc0cd95728f8256bbbf",
-      "tree": "0c66440694a224c48ae95aef53ec240a2d8ceab6"
+      "sha256": "4c20d776140dd9c8d1568f1cb5ef6d376ec4b901c089ca1e9069a1dc87fd120a",
+      "tree": "682ddaa4a3fb738884707ca5da3ecfe5e7b3d07f"
     }
   }
 }
