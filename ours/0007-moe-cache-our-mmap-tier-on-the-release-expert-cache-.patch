@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 03:54:06 +0000
-Subject: [PATCH 08/17] moe cache: our mmap tier on the release expert cache --
+Subject: [PATCH 07/15] moe cache: our mmap tier on the release expert cache --
  heat map, KV segment, remap and in-place prefill guards, prefill staging
 
 * moe cache: our mmap tier (moe-expert-tier*.inc), hooked into Stew's moe-expert-cache.cu
@@ -212,13 +212,13 @@ GGML_MOE_PF_TRIM_SUCC=0 restores the whole copy.
  ggml/src/ggml-cuda/moe-expert-cache.cu       |  241 +-
  ggml/src/ggml-cuda/moe-expert-cache.h        |    7 +
  ggml/src/ggml-cuda/moe-expert-tier-state.inc |  109 +
- ggml/src/ggml-cuda/moe-expert-tier.inc       | 4417 ++++++++++++++++++
+ ggml/src/ggml-cuda/moe-expert-tier.inc       | 4399 ++++++++++++++++++
  src/llama-expert-tier.cpp                    |   23 +-
  src/llama-ext.h                              |    8 +
  src/llama-kv-cache.cpp                       |   78 +-
  src/llama-kv-cache.h                         |    1 +
  tools/server/server-context.cpp              |   19 +
- 14 files changed, 4937 insertions(+), 46 deletions(-)
+ 14 files changed, 4919 insertions(+), 46 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/moe-expert-tier-state.inc
  create mode 100644 ggml/src/ggml-cuda/moe-expert-tier.inc
 
@@ -382,10 +382,10 @@ index 9e08996af7..657d0875ad 100644
              if (pipe_off != (size_t) -1 && sched_stage_batch_tokens(split) > SCHED_STAGE_CAPTURE_SAFE_TOKENS) {
                  const int b = sched->pipe_cur;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index ed1f8a13e3..84bff8302e 100644
+index c263685723..ad77ae157e 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -8037,7 +8037,19 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -8048,7 +8048,19 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
          // TODO #335/#336: the cache declined this table.  If a take-over hook had told the scheduler to skip
          // `input_cpy` for it (and the slab then took its arena before this launch), that buffer holds stale or
          // uninitialised bytes; re-fill it from the host master.  No promise outstanding -> no work.
@@ -1289,10 +1289,10 @@ index 0000000000..0474d0d179
 +                                   const std::vector<int> & layer_order);
 diff --git a/ggml/src/ggml-cuda/moe-expert-tier.inc b/ggml/src/ggml-cuda/moe-expert-tier.inc
 new file mode 100644
-index 0000000000..ce776ef592
+index 0000000000..5b7dae6814
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/moe-expert-tier.inc
-@@ -0,0 +1,4417 @@
+@@ -0,0 +1,4399 @@
 +// moe-expert-tier.inc: included at the end of moe-expert-cache.cu.  Our --host-experts mmap code.
 +#include <thread>
 +
@@ -3206,24 +3206,6 @@ index 0000000000..ce776ef592
 +            return false;
 +        }
 +    }
-+    return true;
-+}
-+// Register the whole table.  On a refusal the table leaves the sparse path for r41's pageable copy path (no device
-+// mapping: cold reads off, the gather declines, fills copy from the master), so nothing reads an unregistered byte.
-+static bool sparse_need_all_locked(table_t & t) {
-+    if (!t.host_sparse || t.host_dev == nullptr) {
-+        return true;
-+    }
-+    for (int32_t e = 0; e < t.n_experts; e++) {
-+        if (!sparse_need_locked(t, e)) {
-+            GGML_LOG_WARN("moe_cache sparse registration: layer=%d role=%s could not register its master; "
-+                          "the cache declines this table (the scheduler serves it from the host)\n", t.layer, t.role.c_str());
-+            t.sparse_all = false;
-+            t.sparse_off = true;
-+            return false;
-+        }
-+    }
-+    t.sparse_all = true;
 +    return true;
 +}
 +// Unregister every run no GPU read can reach: experts resident in every table of their master.  Synchronizes every

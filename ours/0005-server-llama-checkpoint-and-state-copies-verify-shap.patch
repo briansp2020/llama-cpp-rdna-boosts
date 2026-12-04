@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 20:41:03 +0000
-Subject: [PATCH 05/17] server / llama: checkpoint and state copies --
+Subject: [PATCH 05/15] server / llama: checkpoint and state copies --
  verify-shape checkpoint tail, ubatch data block reuse, copies queued before
  the next batch and in rounds
 
@@ -61,10 +61,10 @@ prompts, agent turns with checkpoint-restore branches); agent turns -11..-12 ms 
  10 files changed, 342 insertions(+), 41 deletions(-)
 
 diff --git a/common/common.cpp b/common/common.cpp
-index 578d373cab..f8394ccc7e 100644
+index 6177aaaa2a..431c91074d 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -3080,7 +3080,8 @@ void common_prompt_checkpoint::update_pos(
+@@ -3073,7 +3073,8 @@ void common_prompt_checkpoint::update_pos(
  void common_prompt_checkpoint::update_tgt(
          llama_context * ctx,
          llama_seq_id seq_id,
@@ -74,7 +74,7 @@ index 578d373cab..f8394ccc7e 100644
      if (ctx == nullptr) {
          return;
      }
-@@ -3091,7 +3092,8 @@ void common_prompt_checkpoint::update_tgt(
+@@ -3084,7 +3085,8 @@ void common_prompt_checkpoint::update_tgt(
          data_tgt.resize(ckpt_size);
      }
  
@@ -103,10 +103,10 @@ index 9f1a4831ab..f03d6ad811 100644
      void update_dft(
              llama_context * ctx,
 diff --git a/include/llama.h b/include/llama.h
-index 47ff9635b5..b55a2188d5 100644
+index a20a5d1078..776f4c6049 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -1100,6 +1100,23 @@ extern "C" {
+@@ -1099,6 +1099,23 @@ extern "C" {
                      llama_seq_id   dest_seq_id,
             llama_state_seq_flags   flags);
  
@@ -240,10 +240,10 @@ index 3875c56f93..d566b2720d 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 23f947b38b..c09fb8d957 100644
+index 28d914f71e..0d556ab3fe 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1281,6 +1281,7 @@ llama_context::llama_context(
+@@ -1268,6 +1268,7 @@ llama_context::llama_context(
  }
  
  llama_context::~llama_context() {
@@ -251,7 +251,7 @@ index 23f947b38b..c09fb8d957 100644
      for (auto & be : state_pipe_evs) {
          for (ggml_backend_event_t ev : be.second) {
              if (ev != nullptr) {
-@@ -4994,13 +4995,67 @@ private:
+@@ -4981,13 +4982,67 @@ private:
  // 16 MiB, so a context holds the checkpoint size (never more than LLAMA_STATE_ASYNC_MAX_MIB) in pinned host memory
  // for its lifetime.  It is ONE buffer per context, so state saves and restores on the same context must not run
  // concurrently; the llama state API is not documented as thread-safe, and this makes that concrete.
@@ -322,7 +322,7 @@ index 23f947b38b..c09fb8d957 100644
  }
  
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
-@@ -5522,38 +5577,57 @@ public:
+@@ -5509,38 +5564,57 @@ public:
              stage_off += winfos[i].size;
          }
          const int n_copy_threads = llama_state_copy_threads(total);
@@ -407,7 +407,7 @@ index 23f947b38b..c09fb8d957 100644
          return true;
      }
  
-@@ -5564,6 +5638,25 @@ public:
+@@ -5551,6 +5625,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -433,7 +433,7 @@ index 23f947b38b..c09fb8d957 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -5869,6 +5962,25 @@ public:
+@@ -5856,6 +5949,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -459,7 +459,7 @@ index 23f947b38b..c09fb8d957 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -7754,6 +7866,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+@@ -7740,6 +7852,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
      return ctx->state_seq_set_data(seq_id, src, size, flags);
  }
  
@@ -483,7 +483,7 @@ index 23f947b38b..c09fb8d957 100644
      ctx->synchronize();
  
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 778d70cba6..7ace14156f 100644
+index 88e6be04d8..98ece040e2 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -13,6 +13,7 @@

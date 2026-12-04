@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 9 Nov 2026 17:04:25 +0000
-Subject: [PATCH 02/17] qwen4exp: PLE page hints only for a cold table; the
+Subject: [PATCH 02/15] qwen4exp: PLE page hints only for a cold table; the
  qsa3 launcher packs straight from the Q8_0 cache views
 
 * qwen4exp: PLE page hints only when a mincore sample says the table is cold (LLAMA_PLE_ADVISE)
@@ -209,10 +209,10 @@ index 93fc0641fd..ca8d03d01c 100644
      }
  
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 513b892251..0fec3e9a23 100644
+index 980b29a5aa..c9c87b345e 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -12037,6 +12037,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -12067,6 +12067,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                  if (src0_type == GGML_TYPE_Q8_0 && src1_type == GGML_TYPE_F32) {
                      return true;
                  }
@@ -223,7 +223,7 @@ index 513b892251..0fec3e9a23 100644
                      return true;
                  }
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index e8efa27cbd..8c5ac4167d 100644
+index 7316ad9124..6929cbe4fb 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
 @@ -5914,9 +5914,13 @@ void ggml_flash_attn_qsa_set_packed(
@@ -244,7 +244,7 @@ index e8efa27cbd..8c5ac4167d 100644
      GGML_ASSERT(packed_keys->ne[0]   == k->ne[0] && packed_keys->ne[1]   == k->ne[2] && packed_keys->ne[2]   == k->ne[1] && packed_keys->ne[3]   == 1);
      GGML_ASSERT(packed_values->ne[0] == k->ne[0] && packed_values->ne[1] == k->ne[2] && packed_values->ne[2] == k->ne[1] && packed_values->ne[3] == 1);
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index cfbca7dd9f..7de928700b 100644
+index 1a2c5db268..c9a8d244e7 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -386,7 +386,8 @@ static bool qsa_derived_vis_supported(const llama_model & model, const llama_hpa
@@ -269,7 +269,7 @@ index cfbca7dd9f..7de928700b 100644
  
      ggml_tensor * op = ggml_flash_attn_qsa(ctx, q, k, v, idx, msk, 1.0f, 0.0f, nullptr, nullptr);
      ggml_flash_attn_qsa_set_packed(op, pk, pv);
-@@ -2509,14 +2511,18 @@ static bool qwen4exp_qsa3_kv_type(ggml_type type) {
+@@ -2520,14 +2522,18 @@ static bool qwen4exp_qsa3_kv_type(ggml_type type) {
  // layout before any permute: a quantized tensor cannot be permuted, and the backend dup only
  // dequantizes to F32, so those route through an F32 intermediate.  The permute/cont that follows
  // is then a plain F16 copy.
@@ -291,7 +291,7 @@ index cfbca7dd9f..7de928700b 100644
      if (!ggml_is_contiguous(t)) { t = ggml_cont(ctx0, t); }
      return t;
  }
-@@ -2665,13 +2671,30 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+@@ -2676,13 +2682,30 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
          // backend probe: never materialise the F16 packs when the acting device's qsa3 predicate
          // will not read them (the runtime arch/env policy lives there; issue #59/#60).
          constexpr bool qsa3_pack = LLAMA_QSA3_ENABLE != 0;
@@ -326,7 +326,7 @@ index cfbca7dd9f..7de928700b 100644
          }
  
          ggml_flash_attn_qsa_set_prec(cur, GGML_PREC_F32);
-@@ -2872,6 +2895,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+@@ -2883,6 +2906,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
          ggml_element_size(Qcur_full) * n_embd_head);
      gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
      cb(gate, "gate_reshaped", il);
@@ -342,7 +342,7 @@ index cfbca7dd9f..7de928700b 100644
  
      Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
  
-@@ -3236,7 +3268,7 @@ void llm_graph_input_ple::set_input(const llama_ubatch * ubatch) {
+@@ -3257,7 +3289,7 @@ void llm_graph_input_ple::set_input(const llama_ubatch * ubatch) {
          // CPU get_rows would (same to_float dequant), so that no CPU get_rows node cuts
          // the graph into GPU/CPU/GPU splits with a launch + sync per ubatch. The mmap
          // pages are random-access, so queue every distinct page with one WILLNEED batch
@@ -351,7 +351,7 @@ index cfbca7dd9f..7de928700b 100644
          const ggml_tensor * tab = pmodel.per_layer_tok_embd;
          const size_t  row_size = ggml_row_size(tab->type, tab->ne[0]);
          const int64_t dim      = tab->ne[0];
-@@ -3247,17 +3279,47 @@ void llm_graph_input_ple::set_input(const llama_ubatch * ubatch) {
+@@ -3268,17 +3300,47 @@ void llm_graph_input_ple::set_input(const llama_ubatch * ubatch) {
  
  #if defined(__linux__) || defined(__APPLE__)
          {

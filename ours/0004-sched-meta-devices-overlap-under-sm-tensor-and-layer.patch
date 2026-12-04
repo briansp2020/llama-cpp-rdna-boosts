@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 23:32:10 +0000
-Subject: [PATCH 04/17] sched / meta: devices overlap under -sm tensor and
+Subject: [PATCH 04/15] sched / meta: devices overlap under -sm tensor and
  layer pipelining -- ROCm pipeline parallelism, no alloc drain when nothing
  grows, pinned async graph inputs, ubatch overlap, split-input sizing, cheaper
  split-state misses
@@ -928,10 +928,10 @@ index f97b3516ac..7c71f0a720 100644
      }
      CUDA_CHECK(cudaEventRecord((cudaEvent_t) ev->context, s));
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 294a61da21..23f947b38b 100644
+index 431cbadf12..28d914f71e 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1074,6 +1074,15 @@ llama_context::llama_context(
+@@ -1061,6 +1061,15 @@ llama_context::llama_context(
                  // use the host buffer of the first device CPU for faster transfer of the intermediate state
                  const auto & dev = model.devices[0];
                  auto * host_buft = ggml_backend_dev_host_buffer_type(dev.dev);
@@ -947,7 +947,7 @@ index 294a61da21..23f947b38b 100644
                  if (host_buft) {
                      buft = host_buft;
                  }
-@@ -3271,7 +3280,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3258,7 +3267,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
      // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
      const auto gparams = graph_params(res, ubatch, mctx, gtype);
  
@@ -962,7 +962,7 @@ index 294a61da21..23f947b38b 100644
          //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
  
          // with pipeline parallelism, the previous graph_compute_async may still be running
-@@ -3283,6 +3298,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3270,6 +3285,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          if (cparams.pipeline_parallel) {
              ggml_backend_sched_synchronize(sched.get());
          }
@@ -971,7 +971,7 @@ index 294a61da21..23f947b38b 100644
  
          n_reused++;
      } else {
-@@ -3324,6 +3341,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3311,6 +3328,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
                  ggml_backend_dev_slab_compute_plain(d.dev, sched_alt_in_use);
              }
          }
@@ -986,7 +986,7 @@ index 294a61da21..23f947b38b 100644
          const bool alloc_ok = ggml_backend_sched_alloc_graph(sched.get(), gf);
          if (is_draft) {
              for (const auto & d : model.devices) {
-@@ -3345,6 +3370,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3332,6 +3357,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          //const auto t_start_us = ggml_time_us();
  
          // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
