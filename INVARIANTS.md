@@ -1790,5 +1790,328 @@ what the r410 matchers exist for.  All measured on the r409 tree (`81a22ceb7`), 
 Measured: tg128 **+12.1 %** gfx1201 (3-device `-sm layer`, gemma4-26B-A4B Q8_0, rotated order), **+5.3 %** gfx1100,
 +5–6 % under `draft-mtp`, neutral on gfx1151; kernel dispatches 33,376 → 27,997 on the 6-token + 64-decode-token arm;
 same-seed text identical on five models and four configurations, `llama-perplexity` identical to every printed digit,
-prefill-logit KLD **0.000000 / 100.000 %** on both `-sm layer` and `-sm tensor`.  Gate
-`scripts/gate-gemma4-decode-fusions.sh` (MANIFESTS 52); numbers `benchmarks/2026-12-02-gemma4-decode-fusions.md`.
+prefill-logit KLD **0.000000 / 100.000 %** on both `-sm layer` and `-sm tensor`.
+
+Record: `scripts/gate-gemma4-decode-fusions.sh` (MANIFESTS gate 52); `benchmarks/2026-12-02-gemma4-decode-fusions.md`;
+`DIAGNOSTIC.md` §39; `GREEDY-PURITY.md` §116; `patches/README.md` block `0011`; `WORKLOG.md` 261202.017;
+`CONTRIBUTORS.md` (@briansp2020, PR #396).
+## r412 (2026-12-02, `WORKLOG.md` 261202.018, contributor PR #414) — a re-base rule ported for the engine the delivery does NOT run is a defect: the moved-out cell keeps its recurrent rollback bound
+
+1. **Upstream's `rs_max = 0` is the complement of a copy the delivery does not do.**  `find_slot()` re-orders a
+   ubatch's cells into `[min, min + n_seqs)`; a state that is displaced out of that range becomes one of the ubatch's
+   *extra states*.  Upstream `d35dc4d9e` (#31669) drops that cell's rollback bound (`src_cell.rs_max = 0`) because its
+   snapshot form copies **only the final state** of an extra state.  The delivery's `build_rs` does more:
+   `s_copy_extra` (block `0012`, a delivery addition — upstream #29856's input of that name was a row-id view and is
+   gone) relocates the extra states' snapshot planes 1..`n_rs_seq` together with their final state, **before** the
+   ubatch writes its own snapshots.  Planes are keyed `plane*size + src0`, and `src0` after the move is the cell the
+   next ubatch reads, so the relocated planes are exactly the rows a later rollback looks up.  The bound is therefore
+   still valid, and dropping it only refuses legal rollbacks.
+2. **It entered at r400, with the `A079` port of the replay engine, and it was that live engine's rule that broke.**
+   The r400 re-base carried upstream #31669 as a *union* (`wip/upstream-rebase-261130/LEDGER.md` row 2, decision
+   D102): the replay engine shipped compiled and off (`LLAMA_RS_REPLAY`, deleted at r417), the snapshot engine was
+   the default.  The `rs_max = 0` half is only correct for the engine that was off.  This is the r383 rule-13 class —
+   a mechanism the delivery *replaced* must be A/B'd against the delivery's own mechanism, not against upstream's.
+   **r417 correction:** the GDN family has no snapshot planes at all any more (it replays, `TODO` #401), so this rule
+   now governs the **SSM** snapshot form only (`ggml_ssm_scan(..., K)`, mamba/nemotron-h/dsv4/lfm/inkling2/plamo2),
+   and the `LLAMA_RS_MOVED_OUT_ROLLBACK` switch survives for exactly that form (`DIAGNOSTIC.md` §35).
+3. **The two symptoms, and neither is what the r402 diagnosis said.**  `test-recurrent-state-depth` Phase C
+   ("snapshots of a moved cell") failed **every** arm with `ok_plain=1 ok_moved=0`, which reads like "the cell does
+   not move" (TODO #415's r402 reading) and is actually `seq_rm()` refusing the rollback: instrumenting `find_slot`
+   shows the move and then the refusal with `rs_max 0`.  The user-facing half is a speculative **server abort** —
+   `common_context_seq_rm`'s `failed to remove sequence N with p0=…, p1=-1` (`GGML_ABORT`) — when several slots share
+   a batch that `split_equal` cuts into ubatches and a later ubatch moves a slot whose short draft (<= `n_rs_seq`, so
+   no checkpoint) is then rejected.
+4. **Measured at r412** (gfx1201, ROCm 10.2, `Qwen3.5-4B-Q8_0`, `LLAMA_RS_MOVED_OUT_ROLLBACK=0` as the control, one
+   binary): CPU Phase C **15/15 arms fail -> 0** (31/31 overall); 1 GPU Phase C **0/4 -> 4/4** with Phase A's 64-line
+   failure set **identical** in both arms (the known `n_rs_seq >= 8` numeric band, not this change); 3-GPU
+   `-sm tensor` Phase C **0/4 -> 4/4** (79 -> 64 failures), i.e. the relocation holds across a split graph.  The
+   server arm: 4 slots, `--kv-unified`, 27B UD-Q4_K_XL + DFlash2, `--spec-type ngram-mod,draft-dflash`, 16 prompts at
+   8 in flight — abort at round 3 with `0` (`p0=527`), **4 rounds / 64 requests clean** at the default.  The census is
+   `LLAMA_RS_ROLLBACK_DEBUG=1`'s `RSMOVE` line (30 on the CPU test arm).
+5. **The rule that outlives the fix.**  The bound and the relocation are one contract: a future re-base that drops
+   `s_copy_extra` (or ports a snapshot-form rule from upstream) must take `rs_max = 0` with it, and any such port owes
+   `test-recurrent-state-depth` Phase C on CPU **and** a multi-device `-sm tensor` arm before it lands.  Neither
+   `llama-cli` nor the coherence gate ever rolls back, so both are blind to this class.
+
+Record: `scripts/check-offline-tests.sh` (gate 49, the CPU arm); `DIAGNOSTIC.md` §35; `patches/README.md` block
+`0012`; `WORKLOG.md` 261202.018; `CONTRIBUTORS.md` (@overdoingism, PR #414).
+## r413 (2026-12-03, `WORKLOG.md` 261203.001, contributor PR #397) — the grid-stall pad is a gfx1201 workaround and was paying a tail round on every other HIP arch
+
+1. **The stall is measured on gfx1201 only; the pad was HIP-wide.**  `ggml_cuda_grid_stall_pad()` exists for the
+   gfx1201 dispatch stall (ROCm/legacy-rocm-build#6689, ROCm/TheRock#8634: a block count that is a multiple of 256,
+   or a work-item count that is a multiple of 65536, waits ~6-11 us).  Its switch was `getenv() == nullptr ||
+   atoi != 0`, i.e. **on for every HIP arch**, and `archive/work/rdna4-grid-stall-pad/` recorded that limit: RDNA3
+   was never measured, and the assumed cost elsewhere was "one empty block".
+2. **On gfx1100 the empty block is a tail round, and it is measurable at both levels.**  Same build, r412 tree,
+   `GGML_CUDA_GRID_STALL_PAD=1` vs `0`, three rotated rounds: gemma-4-26B-A4B-QAT UD-Q4_K_XL tg128
+   **167.82/169.50/169.51 -> 170.76/170.91/170.59** (+0.7-1.0 %), Qwen3.8-27B NVFP4-Q8_0 tg128
+   **37.075/37.046/37.053 -> 37.257/37.132/37.307** (+0.5 %), pp512 flat.  `rocprofv3` names the mechanism: a
+   196608-block single-warp `mul_mat_vec_q_ksplit` launch runs **18.62 us** unpadded against **20.95 us** padded
+   (+2.33 us x 175 launches in a 13-token run, which is the ~0.5 % the end-to-end arm reads).
+3. **gfx1151 is neutral, so the "unmeasured RDNA3.5" gap is closed in the other direction.**  gemma-4-12B Q8_0
+   tg128 15.7768/15.7749/15.7707 (pad) vs 15.7724/15.7752/15.7705 (off) and 27B NVFP4 11.2953/11.2991/11.2971 vs
+   11.2973/11.3005/11.2975: no difference, and no stall observed to lose.  So "RDNA4 only" is a measured default and
+   not a guess, and `=1` remains the way to force the workaround on any box whose stall is not RDNA4.
+4. **The default is RDNA4 only, and the arch test sits AFTER the shape test.**  Unset pads on
+   `GGML_CUDA_CC_IS_RDNA4`; `=1` forces every HIP arch (the pre-r413 default, and the A/B arm); `=0` is off
+   everywhere.  A launch that never pads reads no device, and the gfx1201 behaviour is unchanged by construction —
+   verified with an old-vs-new binary A/B (27B tg128 20.583/20.586/20.599 against 20.573/20.583/20.580), the
+   coherence anchor `1c5d32ac537d`, and gate 23.
+5. **A forced-switch gate cannot see its own default.**  Every arm of `gate-grid-stall-pad.sh` passed `=1`/`=0`, so
+   a default that silently went HIP-wide again (or went off on RDNA4) would have left the gate green.  Its new
+   **B0** arm runs the switch UNSET, reads the arch from the run's own probe log (the *selected* device, so
+   `HIP_VISIBLE_DEVICES` is honoured where a bare `rocminfo` lists every agent) and asserts the census both ways;
+   that is also what makes the gate runnable on a gfx1100/gfx1151 box.  The rule for a bit-identical default
+   change: pin the DEFAULT in the same gate, never only the forced arms.
+
+Record: `scripts/gate-grid-stall-pad.sh` (MANIFESTS gate 23, the B0 arm); `benchmarks/2026-12-03-grid-pad-arch-default.md`;
+`DIAGNOSTIC.md` §7.4; `patches/README.md` block `0001`; `WORKLOG.md` 261203.001; `CONTRIBUTORS.md`
+(@briansp2020, PR #397).
+
+## r414 (2026-12-03, found assessing PR #417, `WORKLOG.md` 261203.003) — a graph-lived pool block reserved inside a caller that holds PLAIN pool blocks is a guaranteed out-of-order free; TODO #298's rule is scoped to its own function and cannot see a caller's
+
+1. **The invariant.**  The device pool is a LIFO (`ggml_cuda_pool_vmm::free` asserts `ptr == pool_addr +
+   pool_used`) and `pool_stack` entries are GRAPH-LIVED, so a `bf16_src1_cache_put()` block is freed at graph end.
+   A plain `ggml_cuda_pool_alloc` that was allocated BEFORE it is freed EARLIER, i.e. below a live block →
+   `pool free OUT OF ORDER` → `GGML_ASSERT` abort.  The reservation rule added for `TODO` #298 ("reserve the
+   block before any plain pool allocation **in this scope**") only orders the block against the temporaries of
+   `ggml_cuda_mul_mat_cublas_impl`; a *caller* holding its own plain blocks is invisible to it.
+2. **Where it bites.**  `ggml_cuda_mul_mat_id`'s sort/scatter fallback holds three plain pool allocations
+   (`ids_buf_dev`, `src1_sorted`, `dst_sorted`) across a `ggml_cuda_mul_mat()` call, and it is the only scope in
+   the backend that does (every `ggml_cuda_pool_alloc<` in `ggml-cuda.cu` was enumerated).  It is reached
+   whenever `compute_type` is BF16 *with a src0 that needs its own conversion* — an F8_E4M3/NVFP4 expert table at
+   BF16 compute, an F16 src0 under `GGML_CUDA_CUBLAS_COMPUTE_TYPE=bf16`, or a `prefer_fp32_acc` device.  A BF16
+   *weight* does NOT trip it (`src0->type == compute_type`, so no `src0_alloc`), which is why it stayed hidden.
+3. **It was already live in the delivery; the switch is the documented arm.**  r413 aborts on
+   `test-backend-ops -o MUL_MAT_ID -p f8_e4m3` under `GGML_CUDA_CUBLAS_COMPUTE_TYPE=bf16` (the env arm the TODO
+   #298 comment itself names), 78/78; `GGML_CUDA_BF16_SRC1_CACHE=0` clears it, which is what identifies the cache
+   as the block.  It is **VMM-only** (`GGML_HIP_NO_VMM:BOOL=OFF` is the default; the legacy pool tolerates an
+   arbitrary free order), so a non-VMM build cannot see it — that is the likely reason it survived the reported
+   measurements of the arm that exposed it.
+4. **The fix is one line at the END of the fallback**, not at the start and not in `bf16_src1_cache_put`:
+   `ctx.bf16_src1_cache_clear()` while the block is still the newest live one, so the pop is LIFO-correct and the
+   three destructors then unwind.  Clearing at the START is not enough (the loop's matmul re-reserves it above
+   them).  r414: `test-backend-ops -o MUL_MAT_ID` 1097/1097 and `-p f8_e4m3` 78/78, both by default and under the
+   `bf16` override; text is unchanged everywhere the fallback is not reached (Inkling-2 Q8_0 at 15 K, NVFP4 27B,
+   Qwen3.5-4B; prefill-logit KLD −0.000000 / 100.000 %).
+5. **The class, generalized.**  Any future graph-lived `pool_stack` reservation made from a function whose caller
+   may hold plain pool blocks owes either a clear at that caller's exit or a plain-allocation-free scope.  The
+   instrument is `GGML_CUDA_POOL_TRACE=1` (it prints both blocks and the allocation stacks) plus the gate's new D
+   arm; `GGML_CUDA_POOL_STACK_CENSUS=1` shows the retention side of the same LIFO, which is what issue #290 was.
+6. **The arm has teeth on gfx1201 only, and says so.**  Measured 2026-12-03 with the binaries proven distinct
+   (the built `libggml-hip.so` sha256 differs between the two trees on the same box): the pre-fix r413 build
+   **aborts** on gfx1201 and reads **78/78 on gfx1100 and gfx1151**, where the F8_E4M3 slice never reaches
+   cuBLAS at that shape (`ggml_cuda_should_use_mmq` declines `F8_E4M3` on every arch, so the remaining
+   predicates decide it).  A pass there is not evidence, so section D reads the box's arch from
+   `llama-cli --list-devices` (which honours `HIP_VISIBLE_DEVICES`) and prints **SKIP** instead of a pass — the
+   rule that a gate must never pass silently on an arm it cannot reach, applied to the arm itself.
+
+Record: `scripts/gate-hc-base-copy.sh` (section D, negative-tested on r413; MANIFESTS gates 21 / `gate-hc-base-copy.sh`);
+`patches/README.md` block `0001`; `WORKLOG.md` 261203.003.
+
+## r416 (2026-12-03, `TODO` #406 closed) — a kernel-selection predicate that a FUSION reads must model every arm of the dispatch, and a "wrong kernel" verdict is only as good as that audit
+
+1. **The fact.**  Upstream's few-row WMMA MMQ kernel (`8d19519d4`, #32224) was recorded as **wrong on RDNA4**
+   (`r386-wip`, D112) because the arm turned a delivery-validated Q4_K model's greedy text from
+   `9d322259ff60` (91 chars) into degenerate output (`cadd3ed4f61d`, 21 chars) while `MUL_MAT` read
+   **2876/2876**.  The kernel and its RDNA4 fragment layout are **correct**: with the predicates below fixed,
+   `test-backend-ops -o MUL_MAT` reads **2936/2936** with the arm forced on for all four quant types on
+   **gfx1201 and gfx1100**, and the same greedy text is coherent again.  The defect was this delivery:
+   `ggml_cuda_should_fuse_mul_mat_vec_q()` (`mmvq.cu`) carried the few-row guard for `MUL_MAT_ID` **only**, and
+   `ggml_cuda_mul_mat_takes_mmq()` (`ggml-cuda.cu`) had no few-row term at all, so the folds they gate
+   (the GLU / gate / pair epilogues, the verify-band pre-filled Q8_1, and the dense SWIGLU → MMQ down
+   projection) elided a **src1 producer** that `ggml_cuda_mul_mat_q_few()` then loads from memory instead of
+   computing.  An op case has no fused producer, which is why 2876 cases and a launch census could not see it.
+2. **The rule.**  `ggml_cuda_mul_mat()`'s arm order is `mmb → mmvf → mmf → few-row → mmvq → mmq → fp8 →
+   cublas`, and a predicate that answers *"which kernel will serve this node"* for a fold must reproduce that
+   order **including the few-row arm**.  There are exactly three such predicates (`should_fuse_mul_mat_vec_q`,
+   `mul_mat_takes_mmq`, `should_fuse_mul_mat_q`); the third already had the dense guard, the first two did not.
+   When a fold elides a producer, an incomplete predicate is not a tuning error, it is an unwritten tensor:
+   the op matrix stays green and the *run* degenerates.
+3. **Why only RDNA4 (and RDNA3_0), and why a per-type bisect is the fast instrument.**  The overlap needs an
+   MMVQ-level fold at the *same* width as the few-row window: the dense folds require `dst->ne[1] == 1`
+   except on the delivery's **verify band**, which is `RDNA4 || RDNA3_0` only.  RDNA3_5 is outside that list,
+   so gfx1151 never overlapped and its anchor never moved.  On gfx1201 a temporary per-type mask localised it
+   in four runs: **q5_K alone** reproduced the degenerate hash, IQ4_NL alone did not, and the two predicate
+   fixes were each confirmed by the switch that names them (`GGML_CUDA_FUSE_SWIGLU_MMQ=0` was *not* enough,
+   which is what ruled the MMQ-side fold out as the only cause).
+4. **The arm is still not shipped on RDNA4/RDNA3_0, for a measured reason.**  Against the *delivery's* MMVQ,
+   upstream's RDNA4/RDNA3_0 window loses where it starts and only wins at its top: **1.07-1.54x slower** at
+   n = 3..4, **0.43-0.80x** at n = 8, level at n = 9..16 (the 16-column form computes all 16 columns where
+   MMQ does 9..16 adaptively).  Upstream's minima assume upstream's MMVQ.  So the restriction now reads
+   "measured, not unknown" — and the *policy* reason above it is unchanged: the arm is a width-dependent
+   kernel family inside the decode/verify band, i.e. an exception to `GREEDY-PURITY.md` invariant 1 that D112
+   accepted for the arch it was tuned on only (`DIAGNOSTIC.md` §34).
+5. **The instrument the row owed.**  The op matrix now carries the model's own shape space (60 `MUL_MAT` cases:
+   4 types × n = {3, 4, 8, 9, 16} × the 27B `m`/`k` shapes), in both the eval and the perf list, so the
+   *shapes* half of `r386-wip` is closed.  The elision half cannot be reached by an op case at all: it needs
+   the arm forced on (`GGML_CUDA_MMQ_FEW_WMMA=1`) **and** a same-seed text arm on a K-quant model.  Both.
+
+Record: `benchmarks/2026-12-03-r406-few-row-wmma.md`; `patches/README.md` blocks `0001`/`0003`/`0007`;
+`WORKLOG.md` 261203.005.
+## r417 (2026-12-03, `WORKLOG.md` 261203.007, `TODO` #401) — the GDN rollback engine is upstream's replay, and the snapshot form is deleted rather than left beside it
+
+1. **The port's verdict, measured on the delivery's own shapes** (gfx1201, ROCm 10.2, Qwen3.8-27B Q8_0, `-sm tensor`
+   `-ts 1,2,2`, `draft-mtp n4`, both engines selectable in the same binary via `LLAMA_RS_REPLAY` **before** the
+   deletion): recurrent state **748.1 -> 166.6 MiB** at `n_rs_seq = 4` (4.5x; the snapshot form kept
+   `1 + n_rs_seq` state planes and the replay form keeps one plus the pending columns), prefill `pp2048`
+   **1219-1227 -> 1204-1208 t/s** (-1.4 %), decode at parity on a forced-depth pure decode (`tg128` 20.12 vs 20.05
+   t/s), and end-to-end speculator decode **+19..+26 %** (48.9 vs 39.4 / 76.5 vs 60.8 / 79.2 vs 66.8 t/s at 1/2/3
+   GPUs).  The end-to-end number is an accept-rate effect as much as an engine effect (the engines' state arithmetic
+   differs, so their drafts and accept rates differ); the per-token comparison is the forced-depth decode, which is
+   parity.  The **-1.4 % prefill is the port's cost**: the delivery's fused GDN conv step (`gdn_conv_direct_kernel`,
+   ~106 ms/run) matches the *snapshot* graph's `[window | x]` concat and not the replay graph's
+   `[window | pending]` row, so a replay prefill runs `ssm_conv` + `concat` + `transpose` (~232 ms/run) instead.
+   Closing it needs a replay-layout arm in that matcher, which is a kernel campaign of its own.
+2. **What made replay usable was three fixes to the delivery's own integration, not the engine.**  (a) The chunked
+   GDN prefill refused every replay op (`if (chunked_on && src_pend == nullptr)`), which cost **6 % prefill**;
+   `gated_delta_net.cu` now runs the pending loop first with `n_tokens = 0` + `keep = true` into the state output and
+   then chunks from that state in place (`state_in == state_out`, the same in-place contract the snapshot tail
+   already used), worth +4 %.  (b) `store_inputs()` stored the pending k/v/g/b of *every* ubatch, including the
+   ones `find_slot()` gives `rs_pend = 0` (a 1-token decode, a prefill wider than `n_pend`) — nothing may replay
+   those, and the four copies per layer cost ~**19 % of end-to-end decode** once the fused-cpy path stops covering
+   them; it is now gated on the same rule as `find_slot()` (`rs_replay_keep`).  (c) The conv input is built as a
+   window transpose + a dim-0 concat with the new tokens' transpose as src1, instead of materialising a full-size
+   transpose of `[channels, n_conv + n_tokens]`.
+3. **The chunked GDN kernel's accuracy contract does not survive a replayed state as an op oracle.**  The delivery's
+   own `test-backend-ops` chunked-replay cases (65/257/513/2048/4097 tokens) read `ERR 2.2e-6 .. 1.4e-5` against the
+   fp32 oracle once the bf16/WMMA arm serves them, where the fp32 chunked arm reads exact; they are bounded by the
+   kernel's own documented near-lossless accuracy (1e-4, ROCm + `head_size == 128` + `n_tokens > 16` + `!keep`) and
+   the kernel is gated by the prefill-logit KLD gate + same-seed text, as every plain chunked case already was.
+   `GATED_DELTA_NET` is **114/114** with that bound, and `GGML_CUDA_GDN_CHUNKED=0` reads 114/114 without it.
+4. **`n_rs_batch` was three things and only one of them was removable.**  It was the snapshot form's rollback bound
+   (deleted with the form), the *slab's* narrow-reserve width (`llama_context::verify_batch_width()`, now
+   `n_rs_seq + 1`), and the QSA decode band's floor in `qwen4exp` (now `n_rs_seq + 1`).  `n_rs_batch` is gone from
+   `llama_context_params`, `llama_cparams`, the memory-module constructors and the op (`ggml_gated_delta_net(..., K)`
+   and `ggml_gated_delta_net_ext(..., keep)` are upstream's shapes again).
+5. **The SSM snapshot form is NOT the deleted engine and stays.**  `ggml_ssm_scan(..., K)` (`mamba-base.cpp`,
+   mamba/nemotron-h/dsv4/lfm/inkling2/plamo2) still writes `K = n_rs_seq + 1` states, so
+   `llama_memory_recurrent` keeps its `1 + n_rs_seq` planes, `rs_idx`, `rs_max`, `s_copy_extra` and
+   `LLAMA_RS_MOVED_OUT_ROLLBACK` for the `!rs_replay` case.  Deleting those with the GDN form would have broken
+   rollback on six architectures the delivery does not validate but must not injure.
+6. **`test-recurrent-state-depth` Phase A fails at `n_rs_seq >= 8` on r416 and on r417, in both engines** (64
+   failures, byte-identical line sets) — a pre-existing numeric band, not this change; Phase B (a batch wider than
+   the pending capacity must refuse every rollback) and Phase C (a moved cell) pass.  Do not credit or blame a
+   rollback change for that set.
+7. **A rollback shape's text is engine-specific.**  The port changes the delivery's own greedy text on a speculator
+   arm (different state arithmetic); that is expected, and the text oracles for this class are within-engine
+   (`GREEDY-PURITY.md` invariant 1: W = 1..8 must hash the same inside one engine).
+
+Record: `patches/README.md` blocks `0012`/`0016`; `DIAGNOSTIC.md` §35; `TODO` #401 (closed); `WORKLOG.md` 261203.007.
+
+## r417 (cont.) (2026-12-03, `WORKLOG.md` 261203.008, `TODO` #423 closed) — arming a rollback depth moved the model's own logits, because the replay conv path read the cache row it was about to store into
+
+1. **The defect was the arming boundary, not the replay engine.**  `n_rs_seq = 0 -> 1` moved row-0 logits by up to
+   6.40 (flat) / 3.81 (boundary) while depths 1..7 were bit-identical and the unarmed arm was pure at worst 0.  present on r416 (snapshot engine) with byte-identical numbers, so it is engine-independent and predates the port.
+   Gate 10's r282 record reads PASS, so the introduction point lies between r282 and r416 and is NOT bisected.
+2. **`build_rs`'s from-cache form returns a LIVE view of the cache row** and its declaration states the contract:
+   *"expand every reader of the returned tensor before the store into s"*.  A builder that returns before its reader
+   is built (the replay conv path returns `conv_input`; the caller builds the conv) cannot honour it and must pass
+   `gathered = true`.  The unarmed conv path is safe **by construction** (its store's source is `conv_input`, so the
+   store depends on the window materialisation); the replay path's `n_from_w == 0` fast path (a committed prefill,
+   `n_seq_tokens >= n_conv`) made the store's source a bare view of `x` and removed that dependency.
+3. **`keep` hides it.**  A `keep=true` ubatch stores `[old_window | x]`, so columns `0..n_conv-1` still hold the old
+   window and the aliased read is correct; a committed ubatch stores the last `n_conv` columns of `x` and the conv
+   convolves its own output window.  A 1- or 2-token prefill takes the concat branch (which depends on the window
+   gather) and is pure, which is why the signature read as a `0 vs >= 1` boundary with no depth dependence.
+4. **The conv-fusion family was innocent** and must not be blamed when this signature appears: `disabled` and default
+   arms move no hash (`GGML_CUDA_DISABLE_CONV_FUSION=1` in both arms), i.e. `gdn_conv_direct_kernel` == the generic
+   `ssm_conv_*` chain bit for bit.  The kernel census still NAMES the divergence (the armed arm runs
+   `ssm_conv_long_token_f32` + `concat_transposed_src1_dim0` + `cpy_scalar_transpose` where the unarmed runs the fused
+   conv, and the GDN instantiation differs) — a census shows *which code ran*, not *what was wrong*.
+5. **The fix is one file and it moves no reference:** `src/models/delta-net-base.cpp` (block `0012`), `gathered` for
+   the built history and `ggml_cont` for a caller-supplied one.  The `plain` text of every gate is **unchanged**
+   (`02c3e328c0ca`, `90476b7aec22`) — the armed arms moved onto the unarmed reference, not the reverse.
+6. **It reproduces and is fixed on gfx1100 too** (`RS=from_w` FAIL without the fix, PASS worst 0 with it), and the
+   op/rollback oracles are unchanged there (112/112, the same Phase-A band boundary at `n_rs_seq >= 8`, 80 failures
+   vs gfx1201's 64 — the count is arch numerics, the *boundary* is the contract).
+7. **gfx1151 does not fail this defect and does not show the fix** — because it fails the UNARMED probe first:
+   `RS=0` reads `W=1..6` against `W=7..8` (worst 1.011), byte-identical on the r415 tree.  That is a separate,
+   pre-existing width dependence (`TODO` #424), and it means the `n_max <= 7` byte-identical guarantee does **not**
+   hold on gfx1151 today.  Do not read a gfx1151 draft-vs-plain text difference as an arming-boundary regression:
+   check `RS=0` first.
+8. **A flaky REQUIRED offline test is a coin-flip release.**  `test-llama-context` failed once inside
+   `check-offline-tests.sh`'s parallel model walk (4 models x 4 threads) and then passed 9/9 standalone on the same
+   binary — it is not related to this change and it is recorded as `TODO` #425.  Gate 49's only *expected* failure is
+   `test-quant-type-selection` (`TODO` #414, pre-existing and deliberately unregenerated).
+
+Record: this entry; `GREEDY-PURITY.md` §117; `WORKLOG.md` 261203.008; `patches/README.md` block `0012`;
+`TODO` #423 (closed), #424, #425; `archive/work/gdn-arming-boundary/README.md`.
+
+## r418 (2026-12-03, `WORKLOG.md` 261203.010, `TODO` #402 retired) — the r383 Vulkan GDN `K`-snapshot gate was vacuous: this backend serves every snapshot arm, and the gate's own deletion left a dead call that a build option would have hit
+
+1. **The premise was a mis-read of the CHUNKED path.**  `gated_delta_net.comp` writes every snapshot slot
+   (`if (K > 1u) { target_slot = n_tokens - 1 - t; … }` — slot 0 is the final state, most-recent-first), and that
+   block is byte-identical to `origin/master`'s; the only kernels that write ONE state are `gated_delta_net_cm*.comp`,
+   which the launcher reaches only with `K == 1` (`use_cm` requires it).  So `ggml-vulkan` never needed the refusal the
+   delivery added at r383 (block `0000`), and upstream has no such gate.
+2. **Measured on gfx1201 / radv (Mesa 26.2.7), `test-backend-ops -o GATED_DELTA_NET`:** with the gate the backend
+   reads 110 arms PASS and **6 `K > 1` arms `not supported`**; with the gate deleted **116/116 PASS, 0 refused**.  The
+   arms compare against the CPU backend's result, so this is the "same as the CPU path" evidence the row asked for, at
+   the only level where a `K > 1` op exists now.
+3. **No delivery path needed it.**  Since r417 (`TODO` #401) `src/models/delta-net-base.cpp` emits only
+   `ggml_gated_delta_net(..., K=1)` and the `_ext` replay form; the remaining `K > 1` producers are upstream's
+   deprecated public API and `test-backend-ops`.  A gate that refuses what the backend serves is not correctness
+   insurance, it is a silent CPU placement handed to upstream's callers.
+4. **The live rollback path is answer-neutral on Vulkan, and on the CPU too.**  qwen35 4B Q8_0 (the `qwen35` GDN
+   arch), `GGML_FORCE_N_RS_SEQ=4 -ub 8`, `prompts/reasoning.txt`, `-n 64 --seed 42 --temp 0`:
+   `n_rs_seq` 0 and 4 give the SAME text on each backend (CPU `7ef955c399b4` twice, Vulkan `a4ad78ebf0c0` twice),
+   with `rs_replay = true` in the `-lv 4` log.  CPU vs Vulkan share the first 724 of ~800 chars and then pick a
+   different word for the same phrase ("Mon-Fri" vs "Monday to Friday") — the r400/#412 spread class, not the replay
+   decision, and NOT evidence about this change.
+5. **A re-cut that deletes content owes a decision row.**  Gate 38 flags blocks `0010`/`0012` as SHRUNK on
+   `ggml-vulkan/ggml-vulkan.cpp`: the gate's comment was their only content in that file.  Two rows in
+   `patches/FILE-SET-RETIREMENTS.tsv` record that the file stays in the set through `0000`; with them
+   `validate-set.sh` reads 0 unexplained.
+6. **The r417 snapshot-engine deletion left a build break behind a default-OFF option.**
+   `ggml-vulkan-debug.cpp`'s GDN cloner still called `ggml_gated_delta_net_ext(…, op_params[3], keep)` (13 args to a
+   12-arg function) and `ggml_gated_delta_net(…, K, op_params[3])` (9 to 8), i.e. the deleted `n_rs_batch` op param.
+   Nothing compiles that file unless `GGML_VULKAN_CHECK_RESULTS=ON`, so the break was invisible; r418 fixes the calls
+   and the comment, and the fix is compile-verified with that option ON (the pre-fix file fails at both lines with
+   "no matching function for call").
+7. **This is a cross-backend PREDICATE fix, not a Vulkan feature and not a ROCm change.**  The two edited files are
+   unreachable from a HIP build, so no ROCm kernel, dispatch or default moves: the owed tail is the whole set's build
+   at the tip, `validate-set.sh`, the optional re-cut's `gate-optional-build.sh` + `gate-mixed-kv.sh`, and
+   `check-gpu-faults.sh` — which is what was run.  Do not read "the delivery validates Vulkan" into it: the box's own
+   `test-backend-ops` run is the measurement, not a per-release gate (a gate most boxes cannot run is the vacuous-gate
+   mistake this entry is about).
+
+Record: this entry; `WORKLOG.md` 261203.010; `patches/README.md` block `0000`; `patches/FILE-SET-RETIREMENTS.tsv`
+(`v18-81a22ceb7-r417` → `0010`/`0012`); `wip/upstream-rebase-261130/LEDGER.md` (F-1, resolved); `TODO` #402 (retired),
+#401 (retired).
+## r419 (2026-12-03, `WORKLOG.md` 261203.012, `TODO` #424 closed) — the decode/verify band is a FAMILY contract: gfx1151's dense Q8_0 MMVQ gate stopped at 6 columns, so plain decode was already width-dependent there
+
+1. **The defect was an upstream tuning row in the release base, not a delivery kernel.**  `ggml_cuda_should_use_mmvq()`
+   in `ggml/src/ggml-cuda/mmvq.cu` carried `if (GGML_CUDA_CC_IS_RDNA3_5(cc)) { case GGML_TYPE_Q8_0: return ne11 <= 6; }`
+   (upstream `c7518dbec`, PR #32308, "tuned on Radeon 8060S").  A Q8_0 dense weight therefore ran `mul_mat_vec_q` at
+   1..6 columns and `mul_mat_q` from 7, and the two families are different K-split accumulation orders.  Row 0's own
+   logits moved with the decode batch width: worst maxdiff **1.01122** (P=1024) / **0.188655** (256-cell boundary) on
+   `Qwen3.5-4B-Q8_0`, **2.5443** on the dense 27B Q8_0 and **0.796055** on the MoE 35B-A3B Q8_0.  No other arch has
+   that row (gfx1201/gfx1100 return `ne11 <= MMVQ_MAX_BATCH_SIZE`), which is exactly why only gfx1151 read non-zero.
+2. **The band is one family by contract.**  `W = 1..MMVQ_MAX_BATCH_SIZE` must resolve to a single matmul family; an
+   arch row that caps MMVQ below `MMVQ_MAX_BATCH_SIZE` splits the family *inside* the band and breaks
+   `GREEDY-PURITY.md` invariant 1 at the base configuration (no speculator, no rollback depth).  A tuning win at a
+   narrow width belongs in a band-uniform knob (`nwarps`, `rows_per_block`), never in where the boundary falls —
+   `GREEDY-PURITY.md` §118.
+3. **The two visible consequences, and their measured repair.**  `draft-mtp --spec-draft-n-max 7` now reproduces
+   plain decode's text on gfx1151 (`2d33de66e433`, 3/3 runs, 77.5 t/s against `671a41dea0f2` / 75.9 t/s before), and
+   `test-recurrent-state-depth` Phase A's pass band moved from `n_rs_seq` **1..5** (92 failures) to **1..7** (80
+   failures, failing from 8 = gfx1201/gfx1100's boundary).  Phase B/C unchanged and green.
+4. **A gate row narrower than the band is a release-gate question on that arch.**  `scripts/gate-spec-purity.sh
+   --devices 0` (1 device) **PASSes** on the fix — both manifests, all eight four-axis arms and the probe at `KV=q8_0`
+   and `bf16` — and **FAILs** on the pre-fix build, so the gate's arms are not vacuous on gfx1151.  The probe alone
+   (`test-logits-width-probe RS=0`) is the deterministic instrument; a text diff is not (spread).
+5. **The removed row was also a pessimisation on this tree, so purity cost nothing.**  Op level (MUL_MAT
+   `type_a=q8_0 m=4096 k=14336 n=8`, the row's own tuning width) **303.2-303.7 -> 286.2-286.5 us (-5.7 %)**;
+   `llama-bench` 4B **pp7 +6.9 %**, **pp8 +6.5 %**, **tg128 unchanged**; `llama-batched-bench` **B=8 TG +6.3 %**,
+   B=1/B=4 unchanged.  Upstream's premise does not transfer to the delivery's tree: block `0003`'s own
+   `MMVQ_PARAMETERS_RDNA3_5` Q8_0 policy is `nwarps = 2` for the whole band, a different launch from the one the row
+   was tuned against.
+6. **The other arches are zero by construction, and the guard is trusted rather than re-measured.**  The changed
+   branch is entered only under `GGML_CUDA_CC_IS_RDNA3_5(cc)`; gfx1201/gfx1100 never evaluate it and their dispatch
+   answer is identical before and after, so their probe and MTP texts cannot move.  The maintainer's ruling
+   (2026-12-03): the guard is trusted on its own record, so no gfx1201/gfx1100 arm is owed for this or for a future
+   change behind it — the reachability argument is the evidence, and a broken guard would show up on every arch at once.
+
+Record: this entry; `GREEDY-PURITY.md` §118; `WORKLOG.md` 261203.012; `patches/README.md` block `0003`;
+`TODO` #424 (closed); `archive/work/gfx1151-width-purity/README.md`.

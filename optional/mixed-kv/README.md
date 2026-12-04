@@ -10,7 +10,15 @@ never contains it.  Only `scripts/apply-all.sh --include-optional` (asks `[y/N]`
 * `0101-mixed-kv.patch` — the artifact.  sha256
   `4c20d776140dd9c8d1568f1cb5ef6d376ec4b901c089ca1e9069a1dc87fd120a` (the current cut; every earlier cut is
   recorded below)
-* **r411 re-cut verification (current)**: applies strictly at the **r411** default tree
+* **r417 re-cut verification (current)**: applies strictly at the **r417** default tree
+  `2f4c28f4f1df283207b7f4721e8d9195d684c141` (18 official blocks `0000`-`0017` + temporary `0300`, default tip
+  `f0c40af8`, base `81a22ceb7`), sha256 `f470c810522a541962875d76acb1ecc2c4f3e40b1bfb1293288850fe00795525`,
+  producing tree `c44a47806e7557984e037faeb963544df015452f` alone and
+  `6e023d6ee86c821b8a81843e36b66f57472e52a9` cumulative with `0100` (both re-verified by `scripts/validate-set.sh`
+  check 8 on every run).  A mechanical re-cut: r417 replaced the GDN rollback engine (`TODO` #401), which this
+  artifact's FA tile hunks do not touch.  `scripts/gate-mixed-kv.sh` and gate 47 were **not** re-run on this cut (the
+  artifact's files are untouched by r417); their r411 PASS carries until the next promotion attempt.
+* **r411 re-cut verification**: applies strictly at the **r411** default tree
   `376f078e60a619e32eb4d1b6763802548c5d11c8` (18 official blocks `0000`-`0017` + temporary `0300`, default tip
   `a1ae66544`, base `81a22ceb7`), sha256 `4c20d776140dd9c8d1568f1cb5ef6d376ec4b901c089ca1e9069a1dc87fd120a`,
   producing tree `682ddaa4a3fb738884707ca5da3ecfe5e7b3d07f` alone and
@@ -51,6 +59,15 @@ EXTRA_CMAKE_FLAGS='-DGGML_CUDA_FA_QUANTS=q4_0-q4_0;q4_1-q4_1;q5_0-q5_0;q5_1-q5_1
 That is `build-rocm-fa12` in the release record, and it is the only config on which this artifact's gate means
 anything (`INVARIANTS.md` r400, "the 0101 guard's `tile_type_op` F16 override").  The reachability predicate reads
 the **kernel's** type pair (after `tile_type_op`), not the cache's `type_V`.
+
+**Do not run this gate on a default-quants build and read the result as evidence either way (measured at r411).**
+With the mixed pairs uncompiled, `test-backend-ops -o FLASH_ATTN_EXT` reaches the f16-staging fallback
+(`no FlashAttention tile instance compiled for the mixed K/V pair q8_0-q4_0, staging both operands to f16 instead`) and
+**aborts with `HSA_STATUS_ERROR_MEMORY_FAULT`** in `dequantize_block<..., dequantize_q4_0>` at head 256 on gfx1201.
+That is a defect in the staging fallback for a pair with no compiled instance, not a property of this artifact or of the
+released default set (which never compiles, and never reaches, a mixed pair); it reproduces on the r409 tag's tree and is
+filed as **`TODO` #421**.  On the `fa12` config above the same gate reads **14/14 PASS** (op arms 7745/7745 in all
+three settings).
 * **r376 re-cut verification (current)**: applies strictly at the r376 default tree
   `223fbb80b1f2340b9bac698f5da8820d29d8f8f8` (18 official blocks `0000`-`0017` + temporary `0300`, default tip `01eb98010`), sha256
   `01eeeb6dffb768beb5dcdb81ffa3dfbae1e20af8ed1a9834d2d335429486e70e` -- the sha moved because the exported commit id did, and the cut was REBASED rather than

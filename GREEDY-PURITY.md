@@ -19,7 +19,8 @@ is worth keeping moves it to that archive under its own number rather than growi
 > schemes appear below, and every reference is written in the one in force when its entry was written.
 >
 > * **r383 onward (current).**  Use it for all new text and for every *prescriptive* pointer (where a knob,
->   a kernel or a gate lives today): 18 official layer blocks `0000`-`0017` plus the temporary **`0300`**,
+>   a kernel or a gate lives today): 18 official layer blocks `0000`-`0017` plus the temporary **`0300`**
+>   and **`0301`** (Qwen4, r420),
 >   and the optional blocks `0100` (two-lane prefill) / `0101` (mixed K/V cache types).  Entries written
 >   since r383 use it -- §114's block `0004` is the FA family layer, §115's block `0012` the
 >   model/loader/graph seams layer.
@@ -3687,3 +3688,129 @@ per graph); prefill-logit KLD 0.000000 / 100.000 % on both splits; no GPU faults
 **Record.**  This entry; `scripts/gate-gemma4-decode-fusions.sh`; `MANIFESTS.md` gate 52; `DIAGNOSTIC.md` §39;
 `patches/README.md` block `0011`; `INVARIANTS.md` r411; `WORKLOG.md` 261202.017; `CONTRIBUTORS.md` (@briansp2020);
 `benchmarks/2026-12-02-gemma4-decode-fusions.md`; contributor PR #396.
+
+## 117 (r417, block `0012`; `TODO` #423) — arming a rollback depth must not move the model's own logits, and a reader of a cache row the same pass stores into must read a copy
+
+**Claim.**  In the r417 tree *and* the r416 tree, a delta-net/hybrid model's own row-0 logits moved when a rollback
+depth was armed (`n_rs_seq = 0 -> 1`): worst maxdiff **6.40** (flat) / **3.81** (4348 boundary) on
+`Qwen3.5-4B-Q8_0` from `test-logits-width-probe RS=from_w`, while every depth `1..7` agreed with every other and the
+unarmed arm was perfectly pure (worst **0** at widths 1..8).  `scripts/gate-spec-gdn-split.sh` failed its HARD
+cross-arm text check one level up (`plain=02c3e328c0ca`, `mtp=c424371538fc`, `ngram-narrow=080a9e2bd815`,
+`ngram-default=1897791fa27f`, one prefill tail).  The r417 release was held rather than tagged with a red gate.  **The introduction point is not bisected:**
+gate 10's r282 record reads PASS with all four texts identical, so it landed between r282 and r416; the conv
+fusion is the prime suspect (it is what makes the two arms take different conv chains, and the fused kernel is
+the one that orders its read before its write), but that is a hypothesis, not a measurement.
+
+**Rule 1 — a rollback depth is not part of the model's math** (invariant 1/2, §27, §88, restated as a bound on the
+*arming boundary*, not on the draft width): the plain and armed arms must be **bit-identical** for the same state.  A
+fix is never "pin `n_rs_seq = 0` when no speculator is used", and never "the replay engine is a different arithmetic
+order": both arms run the same kernels on the same values, which is also what the replay kernel's own comment says.
+
+**Rule 2 — a reader of the recurrent cache row that the same pass stores into must read a COPY.**  `build_rs`'s
+`from_cache` form returns a **live view of the cache row** and says so on the declaration: *"the returned states can be
+a view of the cache, so callers must ... expand every reader of the returned tensor before the store into s"*.  A
+graph builder that returns before its reader is built cannot honour that order, so it must pass `gathered = true` —
+the copy — exactly as the pending k/v/g/beta gathers in `build_recurrent_attn_replay` already did.  The unarmed path is
+safe **by construction** (its store's source is `conv_input`, so the store depends on the window's materialisation),
+and a fusion that does the read and the write in one kernel is safe by its own order; the replay path's
+`n_from_w == 0` fast path — the committed-prefill case, where the tail is a bare view of `x` — removed the only
+dependency that ordered the store after the window gather.
+
+**Mechanism (why it looked like a 0-vs-≥1 boundary and why it hid).**  `build_conv_state_replay` reads the conv history
+through `build_rs(...)`, then stores the new window into the same row *in the same pass*.  With `keep=true` the stored
+columns `0..n_conv-1` still hold the OLD window, so the aliasing is invisible; with `keep=false` and
+`n_seq_tokens >= n_conv` they hold the last three tokens of `x`, and the conv convolves **its own output window**.  A
+`keep=true` prefill is therefore bit-perfect, a committed prefill is not, and a 1-token or 2-token prefill
+(`n_from_w != 0`, the concat branch) restores the dependency and is pure — which is why the boundary read as
+`0 vs >= 1` and why the depth did not matter.  `SSMDUMP` on the conv input named it exactly: armed `c0` window
+`[-0.07720416 -0.7061971 -0.0440487 | 0.09537488 ...]` = `x[5],x[6],x[7]`, unarmed `[0 0 0 | 0.09537488 ...]`.
+The kernel census had already said which family it was *not* (`gdn_conv_direct_kernel` vs
+`ssm_conv_long_token_f32` + `concat_transposed_src1_dim0` + `cpy_scalar_transpose`), and the conv fusion was proved
+**bit-identical** by `GGML_CUDA_DISABLE_CONV_FUSION=1` in both arms (the switch moves no hash).
+
+**Numbers** (gfx1201 unless stated).  Probe `RS=0`, `RS=1`, `RS=from_w`: `width_purity=PASS (worst maxdiff 0)` at
+P=1/8/32/1024 and at the 256-cell boundary (before: 6.65 flat / 10.48 boundary at P=1024; `RS=1` also showed a third,
+width-dependent answer for `W > depth+1`, which this fix also removes).  `gate-spec-gdn-split.sh` **PASS** on the
+Unsloth Q8_0 *and* the Bartowski Q8_0: one tail (16), and `plain == mtp == ngram-narrow == ngram-default` —
+`02c3e328c0ca` / `90476b7aec22`, **the plain arms unchanged**, so the fix moved the armed arms onto the unarmed
+reference and no text reference moved.  `test-backend-ops -o GATED_DELTA_NET` 112/112 (gfx1201 and gfx1100);
+`test-recurrent-state-depth` Phase B/C pass and Phase A's pre-existing failures are unchanged (gfx1201 64, band
+boundary `n_rs_seq >= 8`).  Prefill-logit KLD **0.000000 / 100.000 %**.  Adaptive MTP at the **`n_max 7`** purity
+ceiling, 4 axes, dense 27B Q8_0, 3-device `-sm tensor`, `-n 3000`: byte-identical on every axis
+(`5ae5f7fc9846` / `d6be36a440d0` / `7c7bdb51a486` / `a87c4318b649`) at 37.1 -> 69.1, 36.7 -> 101.5, 36.9 -> 114.4,
+37.1 -> 138.2 t/s.  MoE hybrid (qwen35moe 35B-A3B Q8_0): PASS both arms.
+
+**Second and third arches.**  gfx1100 (fingon): the defect **reproduces** without the fix (`RS=from_w` FAIL) and
+**PASSes** with it (worst 0); `plain == draft-mtp n_max 7` byte-identical (`acbdff298230`), 85.5 -> 147.1 t/s,
+acceptance 0.550 (pos-1 0.858).  gfx1151 (halo): the fix is inert there because a **separate, pre-existing** defect
+fails the *unarmed* arm — `RS=0` reads `W=1..6` against `W=7..8` (worst **1.011**), byte-identical on the r415 tree and
+unchanged by the fix, so a verify batch legitimately diverges from plain decode on that arch (`TODO` #424).  The
+arming boundary itself is pure on gfx1151 (`RS=0` and `RS=from_w` read the same row-0 hashes, `8c5c39977d86c9ea` /
+`e68aceb74b6dcc31`), and decode is healthy (42.5 -> 75.9 t/s, acceptance 0.511).
+
+**Record.**  This entry; `archive/work/gdn-arming-boundary/README.md`; `INVARIANTS.md` r417 (cont.); `WORKLOG.md` 261203.008;
+`patches/README.md` block `0012`; `TODO` #423 (closed) and #424 (the gfx1151 width defect it uncovered);
+`MANIFESTS.md` gate 10 (`gate-spec-gdn-split.sh`).
+
+## 118 (r419, block `0003`; `TODO` #424) — the decode/verify band is a FAMILY contract: an arch's dense MMVQ gate may not stop below `MMVQ_MAX_BATCH_SIZE`, because where that boundary sits IS the arithmetic
+
+**Claim.**  On gfx1151 (RDNA3_5, Radeon 8060S) an **unarmed** decode's own row-0 logits depended on how many tokens
+shared the batch: `test-logits-width-probe RS=0` read `8c5c39977d86c9ea` for `W = 1..6` and `e68aceb74b6dcc31` for
+`W = 7..8` (worst maxdiff **1.01122** at P=1024; **0.188655** at the 256-cell boundary P=1276) on
+`Qwen3.5-4B-Q8_0`, and on *every* Q8_0 model tried (dense 27B **2.5443**; MoE 35B-A3B **0.796055**).  It was not a
+kernel: it was one **upstream** row in `ggml_cuda_should_use_mmvq()` — `if (GGML_CUDA_CC_IS_RDNA3_5(cc)) { switch
+(type) { case GGML_TYPE_Q8_0: return ne11 <= 6; ... } }`, upstream `c7518dbec` (PR #32308, "tuned on Radeon
+8060S") — present in the release base, so a Q8_0 dense weight ran `mul_mat_vec_q` at 1..6 columns and `mul_mat_q`
+from 7.  gfx1201 and gfx1100 have no such row (they return `ne11 <= MMVQ_MAX_BATCH_SIZE` = 8), which is exactly why
+those two arches read **0** at every width.  The suspected families (the GDN launcher's `num_warps`/`nsm` shrink,
+the FA tile band, the MoE/SSM gate-beta fusions, the per-arch dispatch tables) were all wrong: the 6-vs-7 boundary
+was a literal `<= 6`.
+
+**Rule.**  **The decode/verify band (`W = 1..MMVQ_MAX_BATCH_SIZE`) must resolve to ONE matmul family.**  A per-arch
+gate below `MMVQ_MAX_BATCH_SIZE` puts `mul_mat_vec_q` and `mul_mat_q` on two sides of a width, and they are different
+K-split accumulation orders, so a row's logits move with the batch width.  That breaks **invariant 1 at the base
+configuration** — no speculator, no rollback depth — and its two consequences are the visible symptoms: the
+speculator's `plain == draft-mtp` guarantee (`n_max <= 7`) does not hold, and `test-recurrent-state-depth` Phase A's
+pass boundary drops by the same two widths.  A **throughput tuning may never live in where the family boundary
+falls**; it goes in a band-*uniform* knob (`nwarps`, or `rows_per_block`, a row-block decomposition that leaves each
+row's accumulation alone — §10/§11/§19/§24/§25).  Corollary: a band predicate is the one place a re-base can import
+a purity defect with no local diff to review, so an arch whose gate row is narrower than the band is a **release
+gate** question on that arch (`test-logits-width-probe RS=0`), not a tuning detail.
+
+**Numbers** (gfx1151, ROCm 10.2, box idle; one build, the two library variants differ only in that one predicate, so
+every A/B below is same-binary):
+
+| arm | probe, 4B Q8_0 (P=1024 flat / boundary) | 27B Q8_0 | 35B-A3B Q8_0 | Phase A pass band |
+|---|---|---|---|---|
+| pre-fix (`ne11 <= 6`) | FAIL 1.01122 / 0.188655 | FAIL 2.5443 / 0.205616 | FAIL 0.796055 / 0.532269 | `n_rs_seq` 1..5 (92 failures) |
+| fixed (`<= MMVQ_MAX_BATCH_SIZE`) | **PASS 0 / 0** | **PASS 0 / 0** | **PASS 0 / 0** | **1..7** (80 failures, fails from 8 = the other arches) |
+
+The fix passes at P=8, 32, 1024 and 3584 (flat **and** boundary) on the 4B, with one row-0 hash per arm (e.g. flat
+P=1024 `8c5c39977d86c9ea` at every `W`), and Phase B/C stay green.  Text (4B, `prompts/prose-rdna-boosts.txt`,
+`-n 512`, seed 42, temp 0): `plain` **`2d33de66e433`** in both arms (3/3 runs, 42.5 t/s); `draft-mtp --spec-draft-n-max
+7` **`671a41dea0f2`** (3/3, 75.9 t/s) pre-fix -> **`2d33de66e433`** (3/3, **77.5 t/s**) fixed, i.e. the speculator now
+reproduces the model's own greedy text and is **2.1 % faster** for it.  `scripts/gate-spec-purity.sh --devices 0`
+(1 device, 4B): **PASS** on the fix — both manifests and all eight four-axis arms `plain == draft`, the probe PASS at
+`KV=q8_0` and `KV=bf16` — and **FAIL** on the pre-fix build (its probe arms diverge 0.187648 / 0.221047 and the text
+arms differ), so the gate's arms are not vacuous on this box.  `test-backend-ops -o MUL_MAT -p type_a=q8_0`
+**124/124** against the CPU reference.
+
+**The row it removes was also a pessimisation on this tree** (so nothing is traded away for the purity): MUL_MAT
+`type_a=q8_0 m=4096 k=14336 n=8` (the width the upstream row was tuned at, op level, 3 interleaved reps)
+**303.23 / 303.72 / 303.70 -> 286.15 / 286.18 / 286.47 us** (**-5.7 %**); `llama-bench` on the 4B **pp7**
+258.58 -> **276.37** t/s (**+6.9 %**), **pp8** 293.70 -> **312.86** (**+6.5 %**), **tg128** 44.32 -> 44.32
+(unchanged, `W = 1` takes MMVQ either way); `llama-batched-bench -npp 512 -ntg 128` **B=8** TG 250.71 -> **266.43**
+t/s (**+6.3 %**) with **B=1** (43.21 / 43.22) and **B=4** (153.95 / 153.98) unmoved.  The upstream tuning's premise
+does not hold on the delivery's tree: this block's own `MMVQ_PARAMETERS_RDNA3_5` Q8_0 policy (`nwarps = 2` for the
+whole band) is a different launch from the one the row was measured against, so MMVQ wins at 7..8 columns.
+
+**Reachability, not a measurement.**  The changed branch is entered only under `GGML_CUDA_CC_IS_RDNA3_5(cc)`; gfx1201
+(RDNA4) and gfx1100 (RDNA3_0) never evaluate it and their dispatch result is unchanged (`ne11 <= MMVQ_MAX_BATCH_SIZE`
+before and after), so their probe and MTP four-axis texts **cannot** move — a compile-time-guarded branch, not a shared
+predicate.  Both boxes were busy elsewhere in the closing session, and the maintainer's ruling (2026-12-03) is that the
+guard is trusted on its own record rather than re-measured per change, so no gfx1201/gfx1100 arm is owed for it.
+
+**Record.**  This entry; `archive/work/gfx1151-width-purity/README.md`; `INVARIANTS.md` r418; `WORKLOG.md` 261203.010;
+`patches/README.md` block `0003`; `TODO` #424 (closed); `scripts/gate-spec-purity.sh` (its probe + text arms are the
+gate, and they run on a 1-device gfx1151 with `--devices 0`); `benchmarks/` — the arm is small enough that its tables
+are in this entry (the numbers above are the record).

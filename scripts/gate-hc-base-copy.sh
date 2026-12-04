@@ -47,6 +47,22 @@
 #   C. THE CACHE-OFF CENSUS ARM (`GGML_CUDA_BF16_SRC1_CACHE=0`): `hc` 0 and `bf16` 0 -- the reuse is what
 #      keeps the count at one, and with the cache off nothing may be cached at all.
 #
+#   D. THE MUL_MAT_ID FALLBACK POOL-ORDER ARM (r414).  `ggml_cuda_mul_mat_id`'s sort/scatter fallback is the
+#      one scope in the backend that holds PLAIN pool allocations (`ids_buf_dev`, `src1_sorted`, `dst_sorted`)
+#      across a matmul call, while the cuBLAS BF16 arm reserves a GRAPH-LIVED `bf16_src1_cache` block above
+#      them.  The VMM pool is a LIFO, so that fallback's destructors freed out of order and aborted --
+#      `pool free OUT OF ORDER` at the VMM free, which is the same class as issue #290 seen from the free side
+#      rather than the retention side, and `bf16_src1_cache_put()`'s own rule (reserve before the plain
+#      allocations of ITS scope) cannot see a caller's three.  r414 drops the cache at the end of that
+#      fallback.  The arm runs `test-backend-ops -o MUL_MAT_ID -p f8_e4m3`, the shape that reaches the
+#      fallback (`n=129` is past the MMVQ band), with `GGML_CUDA_CUBLAS_COMPUTE_TYPE=bf16` so the BF16 compute
+#      type -- and therefore the cache -- is selected on a build whose F8_E4M3 default is F16 (on a build
+#      where the FP8 BF16 default is on, the plain path reaches it too).  Pass = the run completes, reports
+#      `tests passed`, and its log holds no `OUT OF ORDER` and no `GGML_ASSERT`.  The arm reads the box's arch
+#      (`llama-cli --list-devices`) and SKIPS out loud where it cannot have teeth: measured 2026-12-03, the
+#      pre-fix r413 build aborts on gfx1201 and passes 78/78 on **gfx1100 and gfx1151**, where the F8_E4M3 slice
+#      never reaches cuBLAS at that shape -- so a pass on those arches is not evidence and is not counted as one.
+#
 #   A GPU-fault scan over this gate's own window is the last step.
 #
 #   NEGATIVE-TESTED (r240, pre-fix build = the same tree with the pre-r240 ordering in `hyperconn.cu`):
@@ -58,6 +74,10 @@
 #   exists to catch.  A build
 #   without the census prints no lines and fails ("no census lines"), never passes silently.  The cache-off
 #   arms are the kill switches for the two reuses (`GGML_CUDA_BF16_SRC1_CACHE=0`, `GGML_CUDA_MMB_CACHE=0` is
+#   the same for the activation cache).  D is negative-tested on the gfx1201 r413 build, where the same command
+#   aborts with `ggml-cuda.cu:1788: GGML_ASSERT(ptr == (void *)((char *)(pool_addr) + pool_used)) failed` and frees
+#   `dst_sorted` below the live BF16 block; on r414 it reads 78/78.  On gfx1100/gfx1151 the pre-fix build passes
+#   it, so D reports SKIP there instead of a pass.
 #   the manual check -- the MMB cache cannot be off here, MMB is the prefill GEMM path on this model).
 #
 # Usage:
@@ -105,6 +125,7 @@ PROMPT_FILE="${PROMPT_FILE:-$REPO_DIR/prompts/prose-rdna-boosts.txt}"
 PROMPT="${PROMPT:-Write a short paragraph about the Eiffel Tower.}"
 NGEN="${NGEN:-32}"
 ANCHOR="${ANCHOR:-e52f27fb3492}"
+TEST_BACKEND_OPS="${TEST_BACKEND_OPS:-$(dirname "$LLAMA_CLI")/test-backend-ops}"
 MAX_RETAINED_MIB="${MAX_RETAINED_MIB:-512}"
 MMB_LIVE_MAX="${MMB_LIVE_MAX:-8}"
 MIN_MADE="${MIN_MADE:-4}"
@@ -113,6 +134,7 @@ TIME_LIMIT="${TIME_LIMIT:-1800}"
 A_ARM="${A_ARM:-1}"
 B_ARM="${B_ARM:-1}"
 C_ARM="${C_ARM:-1}"
+D_ARM="${D_ARM:-1}"
 
 fails=0
 fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
@@ -265,6 +287,47 @@ if [ "$C_ARM" -eq 1 ]; then
         note "d_census: no bf16 block at all with the cache off"
     else
         fail "the cache-off census arm still holds a bf16 block: GGML_CUDA_BF16_SRC1_CACHE=0 did not take effect"
+    fi
+fi
+
+if [ "$D_ARM" -eq 1 ]; then
+    echo
+    echo "==> D. the MUL_MAT_ID fallback: a graph-lived BF16 block must not be left above a plain one"
+    if [ ! -x "$TEST_BACKEND_OPS" ]; then
+        fail "test-backend-ops not executable: $TEST_BACKEND_OPS (set TEST_BACKEND_OPS)"
+    elif [ ! -x "$LLAMA_CLI" ]; then
+        fail "llama-cli not executable: $LLAMA_CLI (set LLAMA_CLI) -- the arm needs its --list-devices arch probe"
+    else
+        # The arm has teeth only where ggml_cuda_mul_mat_id's sort/scatter fallback actually reaches the cuBLAS
+        # BF16 arm with a CONVERTED src0.  Measured 2026-12-03: the r413 (pre-fix) build aborts on gfx1201 and
+        # passes 78/78 on gfx1100 and gfx1151 -- on those the F8_E4M3 slice never reaches cuBLAS (MMQ declines
+        # the type on every arch, and the remaining predicates differ), so a pass there proves nothing.  The arm
+        # therefore reads the arch from `--list-devices` (which honours HIP_VISIBLE_DEVICES where a bare
+        # `rocminfo` lists every agent) and SKIPS out loud rather than passing silently.
+        d_arch="$(env HIP_VISIBLE_DEVICES="${GPU%%,*}" timeout 60 "$LLAMA_CLI" --list-devices 2>/dev/null |
+            grep -oE 'gfx1[0-9]{3}' | sort -u | tr '\n' ' ')"
+        if [ -z "$d_arch" ]; then
+            fail "--list-devices named no gfx arch, so the arm cannot say whether it is vacuous on this box"
+        elif ! printf '%s' "$d_arch" | grep -qE 'gfx120[0-9]'; then
+            note "SKIP: the fallback does not reach cuBLAS on ${d_arch}(measured: the pre-r414 build passes this"
+            note "      arm 78/78 on gfx1100 and gfx1151), so it cannot prove anything here -- not counted as a pass"
+        else
+            env GGML_CUDA_CUBLAS_COMPUTE_TYPE=bf16 HIP_VISIBLE_DEVICES="${GPU%%,*}" \
+                timeout "$TIME_LIMIT" "$TEST_BACKEND_OPS" -o MUL_MAT_ID -p 'f8_e4m3' \
+                > "$KEEPOUT/e_mul_mat_id.log" 2>&1
+            e_rc=$?
+            e_passed="$(grep -oE '[0-9]+/[0-9]+ tests passed' "$KEEPOUT/e_mul_mat_id.log" | tail -1)"
+            if grep -q "pool free OUT OF ORDER" "$KEEPOUT/e_mul_mat_id.log"; then
+                fail "the fallback freed a pool block below the graph-lived BF16 src1 block (pool free OUT OF ORDER):"
+                sed -n 's/^/      /p' "$KEEPOUT/e_mul_mat_id.log" | grep -m1 "OUT OF ORDER" >&2 || true
+            elif grep -q "GGML_ASSERT" "$KEEPOUT/e_mul_mat_id.log"; then
+                fail "the fallback aborted: $(grep -m1 'GGML_ASSERT' "$KEEPOUT/e_mul_mat_id.log")"
+            elif [ "$e_rc" -ne 0 ] || [ -z "$e_passed" ]; then
+                fail "test-backend-ops -o MUL_MAT_ID -p f8_e4m3 did not complete (exit $e_rc, log $KEEPOUT/e_mul_mat_id.log)"
+            else
+                note "e_mul_mat_id on ${d_arch}: $e_passed (BF16 compute, no out-of-order pool free)"
+            fi
+        fi
     fi
 fi
 
