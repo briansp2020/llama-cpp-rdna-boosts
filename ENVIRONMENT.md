@@ -346,7 +346,7 @@ tuning knobs for tile/shape selection and cache sizing.  The validated configura
 `GGML_CUDA_MMB`, `GGML_CUDA_MMB_BF16W`, `GGML_CUDA_MMB_CACHE`, `GGML_CUDA_MMB_CFG`,
 `GGML_CUDA_MMB_DENSE`, `GGML_CUDA_MMB_DENSE_TYPES`, `GGML_CUDA_MMB_DOWN16`, `GGML_CUDA_MMB_F32SPLIT`,
 `GGML_CUDA_MMB_F32SPLIT_MIN_K`, `GGML_CUDA_MMB_F32SPLIT_MIN_M`, `GGML_CUDA_MMB_GLU`,
-`GGML_CUDA_MMB_FP4_PERM`, `GGML_CUDA_MMB_GLU_THRESH`, `GGML_CUDA_MMB_HC16`, `GGML_CUDA_MMB_IQ3XXS`,
+`GGML_CUDA_MMB_FP4_PERM`, `GGML_CUDA_MMB_GLU_THRESH`, `GGML_CUDA_MMB_HC16`, `GGML_CUDA_MMB_HC16_SKIP_FILL`, `GGML_CUDA_MMB_IQ3XXS`,
 `GGML_CUDA_MMB_MIN_T`,
 `GGML_CUDA_MMB_RDNA3`, `GGML_CUDA_MMB_ROUTED`, `GGML_CUDA_MMB_ROUTED_THRESH`, `GGML_CUDA_MMB_SHADOW`,
 `GGML_CUDA_MMB_SHADOW_MB`, `GGML_CUDA_MMB_TALL`, `GGML_CUDA_MMB_TALL_MIN_M`, `GGML_CUDA_MMB_TILE`,
@@ -493,11 +493,31 @@ model and devices can actually take, and the advice is a WARN, not part of the e
 The KV cache's VRAM cost becomes a **resident window** of the newest `W` cells; the cells below it live in
 pinned system RAM in the same VA reservation, so no kernel and no op changes.  Default off — unset, the KV
 takes the plain device buffer and the run is byte-identical to a build without the block, including its OOM.
-Nothing is copied for a spilled cell: the attention kernel reads the host mapping **in place**, so the
-per-token cost is `spilled bytes / the in-place read rate`.  That rate is **calibrated at startup** per device
+Nothing is copied for a spilled cell **that the stage does not cover**: the ring stages the leading prefix of each KV layer, and any spilled cell beyond it is still read in place, so the per-token cost of the uncovered
+remainder is `spilled bytes / the in-place read rate`.  That rate is **calibrated at startup** per device
 and both the enable line and `--fit`'s per-token estimate divide by it, never by the copy-engine rate.  The
 spill is quantised to a whole map unit per tensor, so a window whose spill is under one unit costs nothing.
 **The figures are DECODE, and the prefill side is not settled** — measure both phases on your own hardware.
+
+**The stage (on by default for a windowed run).**  A windowed cache keeps a **pinned host mirror** of the spilled
+prefix and copies one KV layer's leading prefix into a small device **ring** one layer ahead, so the attention
+kernel reads a device-resident copy instead of the host mapping.  It is what makes a window worth taking at depth:
+on the dense 27B at 63 k it reads **24.7 t/s staged against 15.3 in place** on an x16 card (+61 %, 88 % of
+resident) and **12.5 against 9.4** on the 3-device x8 box.  It is selected **iff the graph owes no all-reduce** —
+a single GPU or a `-sm layer` split.  On a **row (`-sm tensor`) split** the KV is split by row, so every card
+reads its own slice of the spill **in place, in parallel, already overlapping the kernel**; the stage is a
+measured loss there (−15 % at 63 k, −24 % at a wide window) and declines with one INFO line naming the reason.
+A 1-device `-sm tensor` is not a row split (no all-reduce) and keeps the stage.
+
+| variable | default | class | what it does |
+|---|---|---|---|
+| `LLAMA_KV_STAGE_SLOTS` | **`2`** (1..8) | tuning | Ring depth: how many KV layers' staged prefixes the device holds at once.  Measured flat at 2/4/8 — the fill is link-bound, not pipeline-bound — so raise it only on an experiment |
+| `LLAMA_KV_STAGE_AHEAD` | **`1`** (1..slots−1) | tuning | How many KV layers ahead the fill is issued.  1 is the point of the mechanism (one layer's compute hides one layer's fill); more only adds slots for no measured gain |
+
+**A windowed run also implies `LLAMA_LOAD_ANON_MLOCK=1`** (the loader's own anon `mmap`+THP+`mlock` staging path):
+without it a non-mapped `--load-mode` (`dio`/`mlock`/`none`) destroys the stage's win — 9.4 t/s against 14.3 on
+the 3-device x8 box, the same 0.66 ratio the x16 box reads — because the loss was the loader's host staging, not
+the ring.  It is scoped to a windowed run and an explicit value always wins; see `DIAGNOSTIC.md` §17.0.
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -1024,11 +1044,14 @@ It is default-on because it is a fix, and it costs nothing where the problem doe
 allocation is ordinary VRAM on gfx1201 + Linux). This section exists only because the two catalogues share section
 numbers; it carries no end-user variable.
 
-## 39. (pointer) `GGML_CUDA_FUSE_NORM3`, `GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN` — kill switches, not end-user variables
+## 39. (pointer) the gemma4 decode-fusion kill switches — not end-user variables
 
-Both are catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §39, together with their two census variables
-(`GGML_CUDA_FUSE_NORM3_CENSUS`, `GGML_CUDA_QK_PAIR_CENSUS`): they are the A/B and bisect arms of the two default-on
-gemma4 decode fusions (block `0011`, r411), and they exist only to turn a beneficial default **off**.  There is no
+`GGML_CUDA_FUSE_NORM3`, `GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN` (r411) and `GGML_CUDA_FUSE_NORM_HUB`,
+`GGML_CUDA_QK_DEFER_PLAIN`, `GGML_CUDA_QK_PAIR_VNORM`, `GGML_CUDA_FUSE_NORM4` (r428) are catalogued in
+[`DIAGNOSTIC.md`](DIAGNOSTIC.md) §39, together with their census variables (`GGML_CUDA_FUSE_NORM3_CENSUS`,
+`GGML_CUDA_QK_PAIR_CENSUS`, `GGML_CUDA_FUSE_NORM_HUB_CENSUS`, `GGML_CUDA_FUSE_NORM4_CENSUS`): they are the A/B and
+bisect arms of the default-on gemma4 decode fusions (block `0011`), and they exist only to turn a beneficial default
+**off** (or to force the r428 ones **on** on an arch whose last-bit contraction nobody has compared).  There is no
 end-user variable here — the fusions are on, they are bit-identical to the launches they replace, and a consumer never
 needs to set either.  This section exists only because the two catalogues share section numbers.
 
@@ -1045,3 +1068,20 @@ Catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §41, with its `GGML_CUDA_FUSE_TR
 r415 Inkling 2 fusion that writes the K and V cache rows from the `l2_clip` kernel (kernel in block `0007`, matcher
 in `0011`), removing two `SET_ROWS` launches per layer.  It is bit-identical to the launches it replaces, so it stays
 on and a consumer never sets it.  This section exists only because the two catalogues share section numbers.
+
+## 42. (pointer) `LLAMA_LAYER_WEIGHTS` — a kill switch, not an end-user variable
+
+Catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §42: it restores the pre-r427 layer-split placement, which counted every
+KV cache slot as its own layer.  A model that repeats a layer set over shared weights (`inkling2_loop`, `nanbeige`,
+`metis16`) then puts every weight on the card that received the low half of the slots.  Every architecture that visits
+each layer once is unaffected by either arm, and the variable is read once at model load.  This section exists only
+because the two catalogues share section numbers.
+
+## 43. (pointer) the r430 Inkling decode switches — diagnostics, not end-user variables
+
+Catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §43: `GGML_CUDA_DEPTH_MIX_PRE` (unset = on for RDNA3_0/RDNA3_5/RDNA4,
+`=1` every arch, `=0` off), `GGML_CUDA_LOOP_CTRL_MSG_VIEW`, `GGML_CUDA_FUSE_FILL_PAD` (RDNA3_0-only
+`GGML_MMVQ_RDNA3_TWO_ROWS`, `GGML_CUDA_RDNA3_WAVE_PAD`).  Every one of them disables a default-on, bit-identical
+decode item (or forces the depth mix onto an arch whose default is off), so none is needed to run the delivery; the
+censuses (`GGML_CUDA_FUSE_TRACE`, `GGML_MMVQ_RDNA3_TWO_ROWS_TRACE`, `GGML_CUDA_GRID_STALL_PAD_DEBUG`) are what proves
+an arm took one.  This section exists only because the two catalogues share section numbers.

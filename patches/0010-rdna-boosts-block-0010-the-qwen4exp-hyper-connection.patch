@@ -1,4 +1,4 @@
-From 325fee9929be4586802eb6a69fed16b055a637ff Mon Sep 17 00:00:00 2001
+From 04af3cafaf5aa497a0376935bf304b4e0fbf93e5 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:51 -0600
 Subject: [PATCH 10/19] rdna-boosts: block 0010: the qwen4exp hyper-connection
@@ -109,7 +109,7 @@ index 92ffd7bb3..c2f892018 100644
      # per-(type_K,type_V,ncols) typed TU, which ggml_cuda_fattn_instances() globs in.  Build order only; no
      # runtime behaviour was carried by it.  The tile/mma globs themselves moved into that function.
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 5372c5bff..5afca490f 100644
+index 2bd00aac0..2ed3e025d 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -598,6 +598,8 @@ struct ggml_cuda_unroll<1> {
@@ -915,7 +915,7 @@ index 448aff13a..a590b4df8 100644
                  continue;
              }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 85c033ede..f171e949a 100644
+index 28a4f9583..1c650889e 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -29,7 +29,9 @@
@@ -973,7 +973,7 @@ index 85c033ede..f171e949a 100644
              break;
          case GGML_OP_RWKV_WKV7:
              ggml_cuda_op_rwkv_wkv7(ctx, dst);
-@@ -7980,6 +7995,8 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -7978,6 +7993,8 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
          std::vector<ggml_cuda_hc_combine_norm_args> comb;
          for (int i = 0; i < cgraph->n_nodes; ++i) {
              ggml_cuda_hc_combine_norm_args ca;
@@ -982,7 +982,7 @@ index 85c033ede..f171e949a 100644
          static const int blk_dbg = [] { const char * e = getenv("GGML_CUDA_HC_BLK16_DEBUG"); return e ? atoi(e) : 0; }();
          if (ggml_cuda_mmb_blk16()) {   // block_out (attention out-proj / MoE merge) is read only by the fused combine
              std::vector<const ggml_tensor *> blks;
-@@ -8064,6 +8081,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -8062,6 +8079,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
      if (ggml_cuda_mmb_res16()) {
          for (int i = 0; i < cgraph->n_nodes; ++i) {
              ggml_cuda_hc_combine_norm_args ca;
@@ -990,7 +990,7 @@ index 85c033ede..f171e949a 100644
                  ggml_tensor * rr = const_cast<ggml_tensor *>(ca.residual->view_src ? ca.residual->view_src : ca.residual);
                  params->add_alloc_dep(params->user_data, rr, ca.out_res);
                  params->add_alloc_dep(params->user_data, rr, ca.out_xn);
-@@ -8103,6 +8121,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -8101,6 +8119,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
          for (int i = 0; i < cgraph->n_nodes; ++i) {
              if (cgraph->nodes[i]->op != GGML_OP_UNARY) continue;
              ggml_cuda_idx_relu_sum_args ia;
@@ -998,7 +998,7 @@ index 85c033ede..f171e949a 100644
                  ggml_tensor * root = ia.score->view_src ? ia.score->view_src : const_cast<ggml_tensor *>(ia.score);
                  params->add_alloc_dep(params->user_data, root, ia.dst);
              }
-@@ -8365,8 +8384,13 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -8363,8 +8382,13 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                  }
                  ggml_cuda_gdn_conv_match gm;
                  if (ggml_cuda_gdn_conv_pattern_at_concat(cgraph, i, gm)) {
@@ -1014,7 +1014,7 @@ index 85c033ede..f171e949a 100644
                  }
                  continue;
              }
-@@ -8399,6 +8423,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -8397,6 +8421,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                  i += match.node_count - 1;
              }
                  ggml_cuda_topk_moe_args args;
@@ -1022,7 +1022,7 @@ index 85c033ede..f171e949a 100644
                  ops.reserve(13);  // max ops; avoids gcc -Wstringop-overflow false positive
  
                      ggml_tensor *       weights = nullptr;
-@@ -9554,8 +9579,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -9552,8 +9577,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                  op->src[4] != nullptr && op->src[4]->type == op->src[6]->type &&
                  op->src[5] != nullptr && op->src[5]->type == op->src[7]->type;
          case GGML_OP_INDEXER_TOPK:
@@ -6791,10 +6791,10 @@ index 6bf7b3f95..2f15c1fe2 100644
 +    return supports_indexer4(device, dst) || ggml_cuda_lightning_indexer_generic_supported(device, dst);
 +}
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index 35b91b27c..623df3e61 100644
+index ed72f5dd2..790f59031 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
-@@ -1750,6 +1750,7 @@ static uint16_t * mmb_cache_insert(ggml_backend_cuda_context & ctx, const ggml_t
+@@ -1757,6 +1757,7 @@ static uint16_t * mmb_cache_insert(ggml_backend_cuda_context & ctx, const ggml_t
      for (auto & e : mmb_state().cache) if (e.root == root && e.data == src1->data && e.n == n) return e.buf->get();
      // The qwen4exp prefill producers (hc_combine_norm's xn, dsv4_hc_pre's mixed stream, the hc_post_rms
      // norm) already write the RNE BF16 copy of their output into bf16_src1_cache for the cuBLAS BF16 GEMMs, with the
@@ -6802,7 +6802,7 @@ index 35b91b27c..623df3e61 100644
      // Only for the BF16-weight GEMMs routed here by mmb_bf16_dense() (producer_ok): every other caller keeps inserting
      // the activation into the MMB cache, where later lookups (the hc gate-mix fusion) expect it.
      // GGML_CUDA_MMB_PRODUCER_BF16=0: always convert (old).
-@@ -2453,6 +2454,7 @@ bool ggml_cuda_mmb_active() { return mmb_enabled(); }
+@@ -2462,6 +2463,7 @@ bool ggml_cuda_mmb_active() { return mmb_enabled(); }
  bool ggml_cuda_mmb_down16() { return mmb_down16_flag(); }
  bool ggml_cuda_mmb_blk16() { return mmb_policy<int>([](int d) { const char * e = getenv("LLAMA_HC_BLK16"); return e ? atoi(e) : mmb_cfg_for_device(d).blk16; }) != 0; }
  bool ggml_cuda_mmb_res16() { return mmb_policy<int>([](int d) { const char * e = getenv("LLAMA_HC_RES16"); return e ? atoi(e) : mmb_cfg_for_device(d).res16; }) != 0; }
@@ -6823,10 +6823,10 @@ index 485965564..52ab09f48 100644
            bool gate_beta = false, bool sig_mul_add = false, typename T_y = float>
  static __global__ void mul_mat_vec_f(
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 445077b6a..79eb7e9de 100644
+index d37e00d5c..2658a4f58 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -15,6 +15,7 @@
+@@ -17,6 +17,7 @@
  // HIP clang's default is -ffp-contract=fast-honor-pragmas, so a plain `a*b + c` becomes v_fmac_f32, and
  // `__fmul_rn` is NOT a fix: HIP lowers it to a plain op and contracts that too (GREEDY-PURITY.md §102.2).
  // An epilogue that stands in for two graph nodes (a MUL and an ADD, as the shared-expert output chain does)
@@ -6834,7 +6834,7 @@ index 445077b6a..79eb7e9de 100644
  // On a non-AMD backend __fmul_rn/__fadd_rn are the exact form (nvcc never contracts them, and clang-CUDA's
  // plain `fast` ignores the pragma, so this keeps CUDA's arithmetic as it was).
  #if defined(__HIP_PLATFORM_AMD__)
-@@ -946,6 +947,7 @@ static __global__ void mul_mat_vec_q(
+@@ -948,6 +949,7 @@ static __global__ void mul_mat_vec_q(
                      }
                  }
                  if (threadIdx.y > 0) {

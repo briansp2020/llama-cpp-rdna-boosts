@@ -146,6 +146,7 @@ kernel.  **Do not re-add any of it** (§13, `benchmarks/2026-11-01-host-expert-d
 | `LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K` / `_V` | unset = **follow the main `-ctk`/`-ctv`** | kill-switch | Env aliases for `--spec-draft-type-k` / `-v` (`-ctkd` / `-ctvd`).  Unset means the draft context uses the main model's KV type; upstream defaults both to **f16 unconditionally**, which is invisible VRAM on a deep context.  The delivery rejects a mixed pair except the one form of optional block `0101`, so set both if you set one.  Cannot change a generated token; a fast small model under `-sm tensor` pays ~2 %, 1 GPU and `-sm layer` are neutral. |
 | `LLAMA_SPEC_ALIGN` | **on** | kill-switch | Aligns the drafts of the sequences that verify in the **same** step to one length, so the target batch is one ubatch instead of one per distinct draft length.  The fixed `--spec-draft-n-max` path never produced a difference; `draft-mtp-adaptive` holds a per-sequence depth, so this is the multi-slot server shape and is invisible to every single-sequence gate.  The alignment lives inside that one drafter (a generic `min` cut of finished drafts measured −6 % on the n-gram-first chain and is gone).  `0` and `1` differ deterministically (a new numerics reference, `GREEDY-PURITY.md` §63), and a two-slot aligned pair is not reliably stable run to run — judge by the single-slot arms and the split count.  Gate `scripts/gate-spec-align.sh`. |
 | `LLAMA_DRAFT_SCHED2` | **on** | kill-switch | Runs the draft context's second graph on a second scheduler, so both alternating graphs stay allocated and are reused.  Which graph goes there is per arch (MTP sends the graphs with outputs; a DFlash draft sends its draft step, identified by batch kind).  Needs a per-scheduler meta view slot and a `slab_compute_plain` device-iface entry.  `0` restores the single scheduler. |
+| `LLAMA_META_VIEW_SLOT_ROLE` | unset | **bug-reproduction arm — never a configuration** | Posts the PRE-r424 role-derived Meta view slot (`alt ? 1 : 0`, i.e. "this is the `ctx_other` context's second scheduler") instead of the per-context identity this context owns, which makes a target and its MTP draft share one pair of view containers again.  A target + an in-model draft over a merged-layout hyper-connection GGUF on a 2-device `-sm tensor` split then reads incoherent text from the first verify step (issue #430: "The isT isT isT"); the graph's per-device view lookup resolves a recycled address to the other context's tensors.  It exists so `scripts/gate-meta-slot.sh` can prove its own arm is not vacuous without holding a pre-fix build; there is no other reason to set it. |
 | `LLAMA_DFLASH_DEV` | **on** | kill-switch | DFlash device-resident layer-input features; `0` uses the host path.  If the buffers cannot be allocated the target warns once and stays on the host path.  A **Meta (tensor-split)** layer-input buffer forces the host path regardless, and with host-resident MoE experts several sequences stay on the host path.  The target's graph writes the layer inputs into the device store itself, so the pinned host rows are only reserved when the host path runs. |
 | `GGML_LF_DFLASH_DEV_GRAPH` | **not read** | retired | No longer read by this tree — it named the in-graph store that `LLAMA_DFLASH_DEV` now always uses. |
 
@@ -162,6 +163,8 @@ kernel.  **Do not re-add any of it** (§13, `benchmarks/2026-11-01-host-expert-d
 | `LLAMA_LOAD_RELEASE_MMAP` | **on** | kill-switch | Unmaps each model-mapping range right after the tensor is copied to its device buffer (and `posix_fadvise(DONTNEED)`es it), and skips the up-front whole-file prefetch, so a `-ncmoe` load does not hold the full file mapping, the pinned master and the page cache at once.  Ranges a host-pointer tensor points into are preserved.  On **Windows** the range is dropped from the working set (`VirtualUnlock`) instead of unmapped.  `0` restores the prefetch-then-unmap-at-end behaviour. |
 | `LLAMA_OUTPUT_PINNED` | **on** | kill-switch | When the output device is a meta (tensor-split) device with no host buffer type of its own, the output buffer (logits/embeddings/MTP hidden state) uses the first simple device's pinned host type.  Without it those per-step D2H reads land in pageable memory and each blocks the host.  `0` restores the CPU-buffer fallback. |
 | `LLAMA_PLE_DIRECT` / `LLAMA_PLE_THREADS` / `LLAMA_PLE_DEBUG` | **on** / `8` (capped by `--threads`) / unset | kill-switch / tuning / diagnostic | The qwen4exp **host PLE gather**.  `DIRECT=0` routes the rows through the scratch vector + `ggml_backend_tensor_set` instead of dequantizing them straight into a graph input that lives in a host buffer (the same bytes either way).  `THREADS` is the fan-out **ceiling** — the width is the smallest of it, `hardware_concurrency()` and `cparams.n_threads_batch`, so `--threads` decides unless this is lower; `1` is the single-thread A/B.  `DEBUG=1` prints one INFO line per `set_input` (`-lv 4`), so an arm can be proved non-vacuous. |
+| `LLAMA_PLE_ADVISE_ONCE` | **on** | kill-switch | The same gather's `madvise(MADV_WILLNEED)` marks (r423, block 12; **Linux only**).  A prompt-sized batch (>= 4096 gathered rows) gives each page of the table to `MADV_WILLNEED` once instead of once per row, and forgets the marks whenever `/proc/vmstat` reports file-page reclaim (`pgsteal_file`, or the `pgsteal_*` sum, plus `page_cache_drop`) since the previous batch, or cannot be read — so under memory pressure the gather takes the per-row path again.  Decode steps keep the per-row call, and macOS/Windows never take the marked path at all.  `0` restores the per-row call everywhere: the A/B arm, and the gate's control (`scripts/gate-ple-advise-once.sh`).  The gathered bytes are the same either way, so a text difference is a bug. |
+| `LLAMA_PLE_CENSUS` | unset | diagnostic | The host PLE gather's teardown census: `madvise calls made`, `calls skipped (page given already)` and `resets after reclaim` (r423).  A call covers one page-aligned row group, so "skipped" counts groups, not rows.  **Not a text arm**: the line is a teardown `fprintf`, which `extract-generated.py` does not drop (it filters `<time> <LEVEL> <tag>` lines only), so a `llama-cli --single-turn` run whose output is hashed must not also set this — take the census from its own run.
 | `LLAMA_LAYER_INP_EARLY` | **on** | kill-switch | Moves an extracted DFlash/DSpark layer input's copy nodes (VIEW, RESHAPE, SET_ROWS and the index use) to just after the next layer's input node instead of appending them after the whole graph.  Only node **order** moves, so the allocator frees each extracted input after its last reader instead of holding them all to the end.  Skipped when the next layer's input is not a node of its own or its source is recorded later.  `0` restores upstream's order. |
 | `GGML_READBACK_SYNC` | **on** | kill-switch | Completes the per-ubatch device→host logits/embd readbacks before the next ubatch's graph reuses the same output tensor — ROCm's pinned async D2H copy is not ordered against the following compute, which otherwise lets an earlier ubatch's host rows receive a later ubatch's data (perplexity/KLD).  `0` restores the unordered readback.  A single-ubatch decode is unaffected. |
 | `LLAMA_STATE_ASYNC` | **on** | kill-switch | The save side (and the shared enable for both directions): deferred state-save reads are queued as `tensor_get_async` into one pinned staging buffer the context keeps, then each backend is synchronised once (a recurrent checkpoint is ~75 small ranges, so the old path paid ~150 device syncs before every prompt chunk).  `0` restores the synchronous path for both directions.  The staged bytes are identical. |
@@ -465,7 +468,8 @@ makes the pin cheap, and on a newer line nothing fires unless the user pins for 
 | `GGML_CUDA_MMB_TINY_BF16_XH` | **on** | kill-switch | That kernel reads the **bf16** copy of its activation rather than the F32 tensor.  **Not bit-identical** — it rounds the activation exactly as the dense tile does, so it is part of the pinned-mode family switch: judge it with the prefill-logit gate, never a text diff alone.  `=0` = F32 read. |
 | `GGML_CUDA_MMB_PRODUCER_BF16` | **on** | kill-switch | Takes the **RNE bf16 copy the qwen4exp prefill producers already wrote** instead of converting again.  Same rounding, same key as the cuBLAS lookup, **bit-identical**.  `=0` = always convert.  Only a BF16 weight routed here takes the producer copy. |
 | `GGML_CUDA_MMB_SMALL_TILE` | **on** (RDNA4) | kill-switch | A BF16 weight (no shadow) whose 256×128 grid is below `GGML_CUDA_MMB_SMALL_GRID` takes the first of 128×64 / 64×32 that reaches it.  Every output still sums K in the same order, so it is **bit-identical**.  `=0` = off. |
-| `GGML_CUDA_MMB_HC16` | on **RDNA3_5**, **off on RDNA4** | kill-switch | The hc gate's BF16 side copy.  Its readers only take it where the graph marks the output BF16-only, and those marking passes are RDNA3_5-gated, so on RDNA4 the copy was written and never read.  `=1` restores the write on RDNA4 (which buys nothing — the marks stay off there). |
+| `GGML_CUDA_MMB_HC16` | **off** on every arch | **opt-in** | The hc producers' BF16 side copies: a dense MMB GEMM reads the copy instead of converting its activation, and the fused `DSV4_HC_PRE` reads the copy of the hyper-connection stream.  The marking passes are RDNA3_5-gated, so the variable is inert elsewhere.  **OFF by default, and it stays off** -- it is a *numerics* arm (the fused pre op reads the RNE-rounded BF16 `xn`, mean KLD 0.015575 / same-top-p 95.259 % against the F32 chain on the pinned prefill-logit point at ctx 1024; measured to be exactly that one rounding -- 0.000000 / 100.000 % against an in-register-rounding oracle), and a divergent-numerics feature is never a default.  `=1` is coherent since r426 (a strided UNARY producer used to publish its slot unfilled: GitHub issue #431, r425 shipped it off to stop the corruption) and reads the same text as the default on the canonical 5268-token chat; measured win at 73,466 tokens **+4.4 %** prompt eval (+8.5 % at 5268).  The two marking passes read this per-device policy through `ggml_cuda_mmb_hc16()`, so the policy is the switch.  Gate `scripts/gate-mmb-hc16.sh` (a positive oracle since r426: `=1` coherent and equal to the default, with the fault hook below as the non-vacuity control). |
+| `GGML_CUDA_MMB_HC16_SKIP_FILL` | unset | **test hook / fault injection** | Reproduces, on purpose, the pre-r426 HC16 defect of GitHub issue #431: `ggml_cuda_op_unary`'s **strided** path publishes its BF16 producer slot and then writes no copy, so the consumer GEMM reads uninitialised memory (a run of one character from the first decoded token).  Needs `GGML_CUDA_MMB_HC16=1`.  It exists because a gate that only ever asserts "the shipped arm is coherent" cannot prove it would see the defect it pins, and the pre-fix build is gone: `scripts/gate-mmb-hc16.sh`'s `fault` arm MUST corrupt (run >= 32).  Never a supported configuration.  Precedent: `MOE_EXPERT_TAKEOVER_FAULT`. |
 
 **Known limitation.**  The switch reads `ROCBLAS_USE_HIPBLASLT` from the environment, so a box where hipBLASLt
 is absent entirely (the variable unset) is not detected and pays the Tensile cost with nothing taking over —
@@ -575,6 +579,17 @@ text against a build of the release that had it, plus `test-backend-ops` at the 
 | `LLAMA_KV_REGION_DUMP` | unset (path) | **diagnostic** | At region free, writes the whole mapped extent to this file and prints the maps/mapped/host totals.  `= /dev/null` is the cheap **spill proof** (`KVREGION_FREE … host=` > 0). |
 | `GGML_CUDA_VMM_REGION_SELFTEST` | unset (presence) | **diagnostic** | Runs the provider's selftest at backend init (prefix/span growth, a HOST-backed span, aligned window flips, the host-mapping hazard, the watermark contract).  The verdict is an **ERROR** on FAIL and a **WARN** on PASS.  Must print PASS, and must print FAIL with `LLAMA_KV_REGION_QUARANTINE=0` — `scripts/gate-kv-residency.sh` runs both arms itself. |
 | `LLAMA_KV_REGION_SPILL_SKIP` | unset (**diagnostic only**) | **diagnostic** | Comma-separated tensor indices of a windowed buffer that stay fully resident.  A bisect tool, not shipped behaviour. |
+| `LLAMA_KV_STAGE` | **on** (**kill switch**: `0` = today's in-place read) | kill-switch | Whether the spilled prefix may be staged at all.  `0` restores the pre-stage path byte for byte and is the A/B every stage claim is measured against; it is also the arm to use when the host link is so slow that the fill cannot hide.  The stage is declined by construction on a row (`-sm tensor`) split — see `ENVIRONMENT.md` §17.0. |
+| `LLAMA_KV_STAGE_MLOCK` | **on** (A/B: `0`) | A/B switch | `mlock()`s the stage's mirror.  `hipHostRegister` is **not** a pin on ROCm (rocm-systems #14771): the range stays a GUP/userptr BO that a reclaim path can evict mid-fill, so the pin it appears to take is taken explicitly.  `0` leaves the mirror a reclaimable registered range (one WARN if the lock itself fails).  **Linux only**: there the mirror is an anonymous `mmap`; off Linux both allocation arms are the driver's `cudaMallocHost` pool, which is pinned and device-mapped already, so neither the lock nor the registration runs (GitHub issue #426). |
+| `LLAMA_KV_STAGE_DEBUG` | unset = off | **diagnostic** | The per-slide line, the per-device fill-rate samples and the wait-exposure events, plus the teardown census (`REGISTRY`, `MIRROR`, `RING … staged N of M, fills, waits, declines, bad`).  A rate arm takes **no** `-lv`; a census arm takes `-lv 4`. |
+| `LLAMA_KV_STAGE_VERIFY` | unset = off | **diagnostic** | The oracle: every staged row is re-read from the region and compared byte for byte, counted as `bad` at teardown (expected 0).  It costs a second pass — never time this arm. |
+| `LLAMA_KV_STAGE_MIRROR_FAULT` | unset = off | **test hook** | Refuses every mirror fill, so a refused fill must DECLINE the stage (one WARN, the in-place path, text unchanged) instead of serving a hole. |
+| `LLAMA_KV_STAGE_ALIAS` | unset = off (A/B) | A/B switch | Fill from `hipHostRegister`'s **device alias** instead of the host pointer.  The alias is an aperture read the runtime routes; the host pointer is the pinned-host fast path §1.2 measured.  A/B only — it never changes an answer, and it measured no faster. |
+| `LLAMA_KV_STAGE_HOSTALLOC` | unset = off (A/B) | A/B switch | Allocate the mirror from the **driver's** host pool (`hipHostMalloc`) instead of anon `mmap`+THP+`hipHostRegister`.  Tells the two pin shapes apart in a load-mode A/B (a userptr BO's cost follows the process's other host pages; a driver-pool allocation cannot). |
+| `LLAMA_KV_STAGE_POISON` | unset = off | **test hook** | Overwrites each slot after its fill.  If the text does not change, the kernel is reading the region and the stage is decorative — the only honest way to prove the stage is consumed (a byte copy makes a wrong address correct-looking). |
+| `LLAMA_KV_STAGE_NO_SERVE` | unset = off | **test hook** | Keeps the fills running but never serves a slot.  Separates "the fills happened" from "the kernel read the staged rows": with `_POISON` it is how the stage's consumption was established. |
+| `GGML_CUDA_FA_STAGE_PROBE` | unset = off | **diagnostic** | The launcher's engagement probe: one line per distinct `(n_q, n_kv, sparse, native, need_f16, stage_ok)` shape, and the declare/`begin` refusal reason (`ggml_cuda_kv_stage_why`).  Use it to explain a launch that does not engage; it changes no decision. |
+| `LLAMA_LOAD_ANON_MLOCK` | **`1` when a window is requested**, unset otherwise | kill-switch | The loader's host staging path: read the GGUF into buffers **we** own (anon `mmap` + `MADV_HUGEPAGE` + `mlock`, page-aligned) instead of the per-tensor `malloc` staging block / driver upload ring.  **Implied by a windowed run** — `common_init_from_params()` sets it for `--kv-window != 0` (or the `LLAMA_KV_RESIDENT_CELLS` alias) unless you set it yourself — because a non-mapped `--load-mode` loses the stage's whole win without it (`ENVIRONMENT.md` §17.0).  `0` restores the shipped loader exactly; `1` on a non-windowed run opts in.  The wider host-allocation policy is `wip/host-memory-unification/` and nothing here activates it (synchronous upload, ring dropped). |
 
 *The opt-in and tuning rows for this section are in [`ENVIRONMENT.md`](ENVIRONMENT.md) §17.0.*
 
@@ -1111,7 +1126,7 @@ reproduction this delivery has; gfx1201 + Linux reads clean text in every visit 
 **Where it lands.**  `ggml/src/ggml-cuda/moe-expert-cache.cu` (`gather_mask_malloc` / `gather_mask_get`), block
 `0012`'s layer -- the block that owns the bitmap's allocation.  `MOE_GATHER_MASK` itself is block `0008`'s.
 
-## 39. The gemma4 decode fusions (`GGML_CUDA_FUSE_NORM3`, `GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN`) — block `0011`, r411
+## 39. The gemma4 decode fusions (`GGML_CUDA_FUSE_NORM3`, `GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN`, and the r428 three `GGML_CUDA_FUSE_NORM_HUB` / `GGML_CUDA_QK_DEFER_PLAIN` / `GGML_CUDA_QK_PAIR_VNORM` / `GGML_CUDA_FUSE_NORM4`) — block `0011`, r411 + r428
 
 **What they are.**  Two matchers in the fusion extension that claim a gemma4 layer's graph, both **on by default**
 because they are bit-identical to the launches they replace (the gate proves that with an exact-fallback A/B, not
@@ -1130,6 +1145,26 @@ with tolerance):
   moves the V projection and its plain norm in front of the Q chain with the other projections, which also lets the V
   projection row-concat with Q.
 
+* (r428, PR #402) `GGML_CUDA_FUSE_NORM_HUB` — `ggml_cuda_rms_norm_hub_try_fuse()` runs the attention tail as ONE
+  launch: the post-attention norm + residual `h = rms(a)*w0 + r`, the router input `(rms(h)*scale)*s`, and the two FFN
+  input norms `rms(h)*w1` / `rms(h)*w2` with their Q8_1 rows.  It is ONE switch for a structural pass and the launch:
+  the two FFN norms sit past the router and the expert chain, so `graph_optimize` first rotates those pairs behind the
+  router MUL (`NORM_HUB ORDER`), and `=0` leaves the node order stock as well as the hub out.
+* (r428, PR #402) `GGML_CUDA_QK_DEFER_PLAIN` — the plain V norm between the V and K projections is deferred behind the
+  Q chain like the Hadamard rotations, so V, K and Q project in one row-concat launch.  A reorder only: `=0` restores
+  the rotation's own order.
+* (r428, PR #402) `GGML_CUDA_QK_PAIR_VNORM` — the Q/K pair launch normalizes the raw V row itself for heads of at most
+  256 columns (one column per thread, so the partial square sum is one product) and writes both the norm's output and
+  the cache row.  The 512-wide global heads moved in the last bit and keep their standalone launch.  The fold is a
+  TEMPLATE value of the pair kernel, so a launch without it keeps the instructions it had.
+* (r428, PR #402) `GGML_CUDA_FUSE_NORM4` — `rms_norm3_f32` also runs the NEXT layer's input norm and its Q8_1 rows for
+  one row, after one more reduction.
+
+The r428 fusions are on by default for **RDNA3_0, RDNA3_5 and RDNA4** (the arches whose fused launches were compared
+byte for byte against the launches they replace, with the contributor's test-only per-call patch: 0 mismatches on
+gfx1100, gfx1151 and gfx1201); `=1` forces every arch and `=0` is off.  RDNA2, CDNA and the non-AMD backends stay off
+because nobody has compared the compiler's last-bit contraction there -- `=1` is the escape hatch for a tester.
+
 **Why they are switches and not "always on".**  Each one is a *shape* decision that a future graph change could make
 wrong silently, and each is the A/B arm the gate needs: `=0` restores the exact pre-r411 graph (the pair then takes
 the first `RMS_NORM` as K and declines on gemma4; the tail runs its four launches).  A kill switch that leaves the
@@ -1142,6 +1177,9 @@ fusion that stops matching reads the same text as one that runs):
 |---|---|---|---|
 | `GGML_CUDA_FUSE_NORM3_CENSUS` | unset = off | diagnostic | `NORM3 FUSE <out> nodes=<n> rows=<r> ncols=<c> graph=<single\|multi>`, once per output node and graph class per process.  The `graph=` term is the point: `single` is the decode graph, `multi` the verify/prefill one, and a build that fuses only one of them is a different claim. |
 | `GGML_CUDA_QK_PAIR_CENSUS` | unset = off | diagnostic | `QK_PAIR ARM <q> k=<k> skip_plain=<0\|1>`, once per Q chain per process.  `skip_plain=1` names the shape this delivery added; with the rotation on (the default) the plain V norm has already moved in front of the Q chain, so gemma4 reads `skip_plain=0` and the `skip_plain=1` path is proved with `GGML_CUDA_QK_ROTATE=0`. |
+| `GGML_CUDA_FUSE_NORM_HUB_CENSUS` | unset = off | diagnostic | `NORM_HUB FUSE <h> ncols=<n> q8_1=<a><b>` once per layer per process, and `NORM_HUB ORDER <h> from=<i> to=<j>` per graph build.  The ORDER lines are **not** deduped and must not be: they run in `graph_optimize` before the common logger is installed on the first graph, so the first graph's set is lost; count UNIQUE names (`29` on gemma-4-26B-A4B, which is what the hub also fuses). |
+| `GGML_CUDA_FUSE_NORM4_CENSUS` | unset = off | diagnostic | `NORM4 FUSE <d> ncols=<n> rows=<r> q8_1=<0\|1> graph=<single\|multi>`, once per layer per process (`27` on a layer split, `29` on a tensor split of gemma-4-26B-A4B: the "an ADD follows it" refusal sees a different node order). |
+| `GGML_CUDA_QK_PAIR_CENSUS` (extended r428) | unset = off | diagnostic | ... and `VNORM FOLD <v>`, once per layer whose V norm the pair launch takes (`25` on gemma-4-26B-A4B: the 5 global-attention layers have 512-wide heads and keep their launch).  The census line's `skip_plain=1` is now the DEFAULT decode shape on gemma4 -- the r428 deferral puts the norm behind the Q chain, where r411's rotation had moved it in front -- so a decode-inclusive run reads `30 direct + 30 plain`. |
 
 **The aliasing rule is load-bearing, and it is this block's own.**  `rms_norm3_f32` may write INTO its first norm's
 input (`dst == a`) and, with one row, into `b`; it may write exactly into the residual `r` but never partly, and never
@@ -1155,11 +1193,13 @@ between them) and each block owns its own row.  `INVARIANTS.md` r411 fact 3, `GR
 `ggml/src/ggml-cuda/ggml-cuda.cu` (the QK rotation's plain-norm term and its two-direction dependency check),
 `ggml/src/ggml-cuda/norm.cu` + `norm.cuh` (`rms_norm3_f32`, `ggml_cuda_rms_norm3_try_fuse`) — block `0011`'s layer.
 
-**Gate** `scripts/gate-gemma4-decode-fusions.sh` (MANIFESTS gate 52): the census in both graph classes, the
-`skip_plain=1` arm, the kill switches, greedy text on gemma4 MoE + dense gemma4 + a non-gemma4 control, the census
-firing in a `-sm tensor` split too, and the prefill-logit exact-fallback point **per split** (0.000000 / 100.000 %).
-Measured win: +12.1 % tg128 on gfx1201, +5.3 % on gfx1100, +5-6 % under `draft-mtp`; neutral on gfx1151 —
-`benchmarks/2026-12-02-gemma4-decode-fusions.md`.
+**Gate** `scripts/gate-gemma4-decode-fusions.sh` (MANIFESTS gate 11): the censuses (both graph classes, and the
+r428 three), the `skip_plain=1` arm, the kill switches, eight text arms per split on gemma4 MoE + a dense gemma4 + a
+non-gemma4 control, the censuses firing in a `-sm tensor` split too, and the prefill-logit exact-fallback point **per
+split** (0.000000 / 100.000 %).  Every arm pins `MOE_EXPERT_HEATMAP=load` (§89): the sidecar is written at exit, so an
+unpinned two-process arm re-seeds the expert arena and moves the MoE kernel set.  Measured: r411 +12.1 % tg128 gfx1201
+/ +5.3 % gfx1100 / neutral gfx1151 (`benchmarks/2026-12-02-gemma4-decode-fusions.md`); r428 +13.0 % gfx1201 / +15.7 %
+gfx1100 / +3.2 % gfx1151 (`benchmarks/2026-12-04-gemma4-decode2-fusions.md`).
 
 ## 40. The NVFP4 weight-scale fold (`GGML_CUDA_MMVQ_SCALE_FOLD`) — block `0001`, r415
 
@@ -1207,3 +1247,63 @@ not hand it, so it is exactly the shape a future graph change could make wrong s
 process, at WARN (`-lv 2`).  It is the non-vacuity proof: the fusion is bit-identical, so a text arm cannot tell a
 matcher that stopped matching from one that runs.  The other instrument is an `rocprofv3` `set_rows` count (1 536 → 0
 on the 13-graph Inkling arm described above).
+
+## 42. The layer-split placement (`LLAMA_LAYER_WEIGHTS`) — the A/B and bisect arm for issue #420, r427
+
+**What it is.**  The layer split places a cache slot on the device that holds the weights it reads.  That is the
+default since r427 (block `0012`): `llama_model::layer_weights(il)` names the layer whose weights slot `il` uses, and
+`load_tensors()` resolves one device per **placement unit** (the layers that carry weights, then the output layer)
+and maps every slot onto its unit.  A model that repeats a layer set over shared weights (`inkling2_loop`, `nanbeige`,
+`metis16`) has more cache slots than weight layers, so the split, `-ngl`, `-tensor-split`, `--fit` and `-ncmoe` all
+count the weight layers (`llama_model_n_layer_weights()`), not the slots.
+
+**Why a switch.**  It is a placement rule in the loader, so it changes no number that a text arm can read as "wrong":
+the pre-r427 placement still runs, just badly (Inkling 2 Mini: every weight on one card, the repeated passes' KV on the
+other, 0.55x the prefill / 0.47x the decode of one card, and `resolve_fused_ops` standing Flash Attention down for
+every layer whose cache moved).  `=0` is therefore what turns the gate's placement and attention checks into a
+positive oracle instead of a claim.
+
+| variable | default | class | what `=0` restores |
+|---|---|---|---|
+| `LLAMA_LAYER_WEIGHTS` | unset / `1` = on | **kill-switch / A-B** | the pre-r427 placement: every cache slot counted as its own layer, `n_layer_weights()` = `n_layer_all`, `layer_weights(il)` = `il`, and `-ngl`/`-tensor-split`/`-ncmoe` back in slot space.  For every architecture that visits each layer once the two arms are IDENTICAL (no such model is affected either way). |
+
+**Read it with.**  `-lv 5` prints the resolved placement: one `load_tensors: layer N assigned to device D` line per
+placement unit and one `load_tensors: slot N reads weights layer M on device D` line per repeated slot, which is what
+`scripts/gate-loop-layer-split.sh` (gate 55) parses.  The model-buffer sizes in the same log (`ROCm0/ROCm1 model
+buffer size = ... MiB`) are the byte-level statement: a default 50:50 split of two identical cards is ~50/50 with the
+fix and 25.6 GiB vs 0.5 GiB without it.
+
+## 43. The Inkling 2 decode items (`GGML_CUDA_DEPTH_MIX_PRE`, `GGML_CUDA_LOOP_CTRL_MSG_VIEW`, `GGML_CUDA_FUSE_FILL_PAD`, `GGML_MMVQ_RDNA3_TWO_ROWS`, `GGML_CUDA_RDNA3_WAVE_PAD`) — block `0011` + `0003` + `0001`, r430
+
+**What they are.**  Three decode fusions on the Inkling 2 chain and two RDNA3_0 launch-shape items, all **bit-identical**
+by construction: `depth_mix_pre_f32` issues every lane's loads of all rows before it adds them (same lanes, same order,
+same sums); the loop controller reads its cross-pass message column in place out of the depth-mix output instead of
+reading a `CONT` copy of it; a `FILL` followed by an independent right `PAD` runs as one kernel; the RDNA4
+two-rows-per-block Q8_0 GEMV rule reaches RDNA3_0 (rows are independent); and a gfx1100 launch in the last 32 waves
+below one full load takes empty blocks past the dispatch stall.
+
+**Why switches, and why censuses.**  Bit-identical means a matcher that stopped matching, or a rule that stopped
+firing, reads the SAME text as one that runs — the r411 class (`GREEDY-PURITY.md` §116).  So each item has exactly one
+kill switch and the census is what makes an arm an observation.
+
+| variable | default | class | what it is / what `=0` restores |
+|---|---|---|---|
+| `GGML_CUDA_DEPTH_MIX_PRE` | unset = **RDNA3_0, RDNA3_5, RDNA4**; `=1` every arch; `=0` off | force-on / **kill-switch** | the preloading depth mix for `T <= 8` (decode and verify; prefill keeps `depth_mix_f32`).  `=1` on an arch whose default is off is the A/B arm; RDNA2/CDNA and the non-AMD backends stay off because a contraction difference there is a last-bit answer change nobody has compared. |
+| `GGML_CUDA_LOOP_CTRL_MSG_VIEW` | unset / `1` = on | **kill-switch** | `0` restores the `CONT` copy: the message is read from a contiguous copy of the depth-mix column instead of through the view's element/token strides (one extra launch per controller). |
+| `GGML_CUDA_FUSE_FILL_PAD` | unset / `1` = on | **kill-switch** | `0` restores the two launches (`fill_kernel` then `pad_f32`). |
+| `GGML_MMVQ_RDNA3_TWO_ROWS` | unset / `1` = on, **RDNA3_0 only** | **kill-switch** | the two-rows-per-block rule for a short-K Q8_0 single-token GEMV on RDNA3_0 (up to 4096 rows, never a dense GLU gate/up launch).  The launcher **and** the row concat read it, so a concat's even-segment condition and the launch it predicts cannot disagree.  Inert on every other arch (`constexpr` table id). |
+| `GGML_CUDA_RDNA3_WAVE_PAD` | unset / `1` = on, **RDNA3_0 only** | **kill-switch** | `0` restores the unpadded ksplit launch.  The band is `[slots - 32, slots]` waves at ONE full load of the part (a 7900 XTX is 48 WGPs = 3072 wave32 slots) and only the first load is padded: at two loads a long-K launch loses (6144 rows at K 8192: 24.8 -> 27.6 us).  A different mechanism from `GGML_CUDA_GRID_STALL_PAD` (§7.4), which stays RDNA4-only. |
+
+**Censuses.**  `GGML_CUDA_FUSE_TRACE=1` prints `FUSE_TRACE DEPTH_MIX_PRE n=.. B=.. Q=.. T=..`,
+`FUSE_TRACE LOOP_CTRL_MSG_VIEW ne=.. n_tok=..` and `FUSE_TRACE FILL_PAD fill=.. pad=..x..` once per process per shape
+(WARN, so `-lv 2`); `GGML_MMVQ_RDNA3_TWO_ROWS_TRACE=1` prints `MMVQ_RDNA3_TWO_ROWS nrows=.. nwarps=.. K=..` (INFO,
+`-lv 4`); and the wave-band pad prints under the existing **`GGML_CUDA_GRID_STALL_PAD_DEBUG=1`** switch (§7.4) as
+`grid-stall-pad: mmvq_rdna3_wave_pad grid=(..) block=(..): N waves of S -> +K blocks` — the same observation the
+gfx1201 pad's debug line gives.  On a gfx1100 box with Inkling-2-Mini UD-Q4_K_M a 12-token run reads 27
+`DEPTH_MIX_PRE` shapes, 3 `LOOP_CTRL_MSG_VIEW`, 1 `FILL_PAD`, 3 `MMVQ_RDNA3_TWO_ROWS` (1024/2304/3072 rows at K
+2304/3072) and 576 wave-pad lines (e.g. `grid=(384,1,1) block=(32,8,1): 3072 waves of 3072`).
+
+**Gate** `scripts/gate-inkling-decode.sh`: one text across the switches, every census firing in the default arm and
+suppressed by its own switch, the non-Inkling control inert, `test-backend-ops` `DEPTH_MIX`/`LOOP_CTRL`/`PAD`/`FILL`
+against the CPU backend, and the arch split asserted BOTH ways (a gfx1100 box must fire the two RDNA3_0 items, any
+other arch must not).

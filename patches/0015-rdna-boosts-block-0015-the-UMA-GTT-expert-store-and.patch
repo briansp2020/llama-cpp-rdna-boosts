@@ -1,4 +1,4 @@
-From 672805601b73e101bdd212aa42aeedacf3da5834 Mon Sep 17 00:00:00 2001
+From 6562cde17fd29a2917352f80c6236bb3b6017b62 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:55 -0600
 Subject: [PATCH 15/19] rdna-boosts: block 0015: the UMA GTT expert store and
@@ -11,7 +11,7 @@ Subject: [PATCH 15/19] rdna-boosts: block 0015: the UMA GTT expert store and
  4 files changed, 725 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
-index df124c8b3..1751aa577 100644
+index 28decc72f..c59cc92d6 100644
 --- a/ggml/src/ggml-cuda/fattn.cu
 +++ b/ggml/src/ggml-cuda/fattn.cu
 @@ -358,6 +358,7 @@ static int ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(const int cc, const ggml_
@@ -670,7 +670,7 @@ index 21a980524..5e82bce9f 100644
 +}
  
 diff --git a/src/llama-expert-tier.cpp b/src/llama-expert-tier.cpp
-index 17666ca50..0310ef005 100644
+index 2792c412d..0564a1c14 100644
 --- a/src/llama-expert-tier.cpp
 +++ b/src/llama-expert-tier.cpp
 @@ -68,43 +68,139 @@ void llama_host_experts_mode_apply(llama_host_experts_mode host_experts_mode, co
