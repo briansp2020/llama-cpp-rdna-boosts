@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Fri, 4 Dec 2026 15:54:58 +0000
+Subject: [PATCH 18/25] ggml-cuda: the GDN direct conv takes x as a row view of
+ a merged qkv + z projection
+
+Qwen4-35B-A3B's GGUF merges the GDN qkv and z projections (wqkv_z): build_qkvz takes qkv_mixed as a row view at
+offset 0 of the [n_qkv + n_z, T] GEMV output.  gdn_conv_check read x as the transpose's view_src, i.e. that wider
+root, so `st->ne[1] != C` declined the direct conv in every GDN layer (decode, verify and prefill), and each layer
+ran the CONCAT, SSM_CONV and the q/k norm pair separately.  x is now the transposed tensor itself (a whole tensor,
+or a row view at offset 0 of an F32 root), the kernels (gdn_conv_direct_kernel, gdn_concat_tail) read it with its
+row stride, and the alloc deps hold the root.  Same arithmetic and order: bit-identical (greedy short / 22K / MTP
+texts unchanged).
+
+Qwen4-35B-A3B Q4_K_M, 2 x R9700 -sm tensor, ABBA against the parent of the hc combine change: tg128 114.6 ->
+121.1 (both changes; +2.7 % over the hc combine change alone), at 16K 109.8 -> 116.1, MTP greedy 148.4 -> 154.4 t/s.
+---
+ ggml/src/ggml-cuda/gdn-conv.cu  | 28 ++++++++++++++++------------
+ ggml/src/ggml-cuda/gdn-conv.cuh |  5 ++++-
+ ggml/src/ggml-cuda/ggml-cuda.cu |  4 ++--
+ 3 files changed, 22 insertions(+), 15 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/gdn-conv.cu b/ggml/src/ggml-cuda/gdn-conv.cu
+index daf2839b7b..11a1d076af 100644
+--- a/ggml/src/ggml-cuda/gdn-conv.cu
++++ b/ggml/src/ggml-cuda/gdn-conv.cu
+@@ -35,12 +35,12 @@ static bool gdn_conv_enabled() {
+ 
+ // tail-only materialization of the concat: columns [tail_from, T+3) of every channel row
+ static __global__ void gdn_concat_tail(const float * __restrict__ state, const float * __restrict__ x, float * __restrict__ out,
+-                                       const int C, const int T, const int tail_from, const int row_stride) {
++                                       const int C, const int T, const int tail_from, const int row_stride, const int64_t xs) {
+     const int ncols = T + 3 - tail_from;
+     const int64_t idx = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+     if (idx >= (int64_t) C * ncols) return;
+     const int c = (int) (idx / ncols), j = tail_from + (int) (idx % ncols);
+-    out[(size_t) c * row_stride + j] = (j < 3) ? state[c * 3 + j] : x[(size_t) (j - 3) * C + c];
++    out[(size_t) c * row_stride + j] = (j < 3) ? state[c * 3 + j] : x[(size_t) (j - 3) * xs + c];
+ }
+ 
+ struct gdn_conv_snap_args {
+@@ -65,7 +65,7 @@ template <bool apply_silu, int TT, bool fuse_norm = false>
+ // the writes inside one thread, but __restrict__ licenses the compiler to sink the loads past the stores.
+ static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float * state, const float * __restrict__ x,
+         const float * __restrict__ w, float * __restrict__ y, const int C, const int T, const gdn_conv_snap_args snap,
+-        const gdn_conv_norm_args norm, const int32_t * __restrict__ state_ids, const int64_t state_row) {
++        const gdn_conv_norm_args norm, const int32_t * __restrict__ state_ids, const int64_t state_row, const int64_t xs) {
+     const int c  = blockIdx.x * 256 + threadIdx.x;
+     const int t0 = blockIdx.y * TT;
+     if (c >= C) return;
+@@ -87,7 +87,7 @@ static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float
+ #pragma unroll
+             for (int j = 0; j < 3; ++j) {
+                 const int jp = snap.col[s] + j;
+-                snap.dst[s][c * 3 + j] = (jp < 3) ? st(jp) : x[(size_t) (jp - 3) * C + c];
++                snap.dst[s][c * 3 + j] = (jp < 3) ? st(jp) : x[(size_t) (jp - 3) * xs + c];
+             }
+         }
+     }
+@@ -96,7 +96,7 @@ static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float
+     for (int j = 0; j < 4; ++j) wr[j] = w[c * 4 + j];
+     float xw[4];
+ #pragma unroll
+-    for (int k = 0; k < 4; ++k) { const int jp = t0 + k; xw[k] = (jp < 3) ? st(jp) : x[(size_t) (jp - 3) * C + c]; }
++    for (int k = 0; k < 4; ++k) { const int jp = t0 + k; xw[k] = (jp < 3) ? st(jp) : x[(size_t) (jp - 3) * xs + c]; }
+     const float b = 0.0f;
+     const int tend = min(T, t0 + TT);
+     for (int t = t0; t < tend; ++t) {
+@@ -140,7 +140,7 @@ static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float
+             __syncthreads();
+         }
+         xw[0] = xw[1]; xw[1] = xw[2]; xw[2] = xw[3];
+-        const int jp = t + 4; xw[3] = (jp < 3) ? st(jp) : ((jp - 3) < T ? x[(size_t) (jp - 3) * C + c] : 0.0f);
++        const int jp = t + 4; xw[3] = (jp < 3) ? st(jp) : ((jp - 3) < T ? x[(size_t) (jp - 3) * xs + c] : 0.0f);
+     }
+ }
+ 
+@@ -231,8 +231,12 @@ static bool gdn_conv_check(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv
+     const ggml_tensor * st = cc->src[0]; const ggml_tensor * tr = cc->src[1];
+     if (!st || !tr || st->type != GGML_TYPE_F32 || tr->type != GGML_TYPE_F32) return false;
+     if (tr->op != GGML_OP_TRANSPOSE || !tr->view_src) return false;
+-    const ggml_tensor * x = tr->view_src;
+-    if (x->type != GGML_TYPE_F32 || !ggml_is_contiguous(x) || x->ne[2] != 1 || x->ne[3] != 1) return false;
++    // x is the transposed tensor: a whole [C, T] tensor, or a row view at offset 0 of a wider projection (a merged
++    // qkv + z GEMV, whose rows are qkv then z: Qwen4-35B-A3B).  The kernels read x with its row stride.
++    const ggml_tensor * x = tr->src[0];
++    if (!x || x->type != GGML_TYPE_F32 || x->nb[0] != sizeof(float) || x->nb[1] % sizeof(float) != 0 ||
++            x->nb[1] < (size_t) x->ne[0]*sizeof(float) || x->ne[2] != 1 || x->ne[3] != 1) return false;
++    if (x->view_src != nullptr && (x->view_offs != 0 || x->view_src->type != GGML_TYPE_F32)) return false;
+     const int64_t C = x->ne[0], T = x->ne[1];
+     if (st->ne[0] != 3 || st->ne[1] != C || st->ne[2] != 1 || st->ne[3] != 1 || !ggml_is_contiguous(st)) return false;
+     if (tr->ne[0] != T || tr->ne[1] != C || tr->view_offs != 0) return false;
+@@ -312,7 +316,7 @@ static bool gdn_conv_check(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv
+     if (su->op != GGML_OP_UNARY || ggml_get_unary_op(su) != GGML_UNARY_OP_SILU || su->src[0] != cv || su->type != GGML_TYPE_F32 || !ggml_is_contiguous(su)) return false;
+     for (int n = conv + 2; n < cgraph->n_nodes; ++n) { const ggml_tensor * t = cgraph->nodes[n];
+         for (int s = 0; s < GGML_MAX_SRC && t->src[s]; ++s) if (t->src[s] == cv || t->src[s]->view_src == cv) return false; }
+-    m.concat_idx = i; m.conv_idx = conv; m.x = x; m.state = st; m.concat = cc; m.w = w; m.conv_out = cgraph->nodes[conv + 1];
++    m.concat_idx = i; m.conv_idx = conv; m.x = x; m.x_root = x->view_src ? x->view_src : x; m.xs = (int64_t) (x->nb[1] / sizeof(float)); m.state = st; m.concat = cc; m.w = w; m.conv_out = cgraph->nodes[conv + 1];
+     m.C = C; m.T = T; m.tail_from = tail_from; m.silu = true;
+     m.n_snap = n_snap;
+     m.snap = snap_ok && n_snap > 0 && gdn_conv_snap_safe(cgraph, m, live);
+@@ -370,7 +374,7 @@ void ggml_cuda_gdn_conv_write_tail(ggml_backend_cuda_context & ctx, const ggml_c
+     if (ncols <= 0) return;
+     const int64_t n = m.C * ncols;
+     gdn_concat_tail<<<(unsigned) ((n + 255) / 256), 256, 0, ctx.stream()>>>((const float *) m.state->data, (const float *) m.x->data,
+-        (float *) m.concat->data, (int) m.C, (int) m.T, (int) m.tail_from, (int) (m.concat->nb[1] / sizeof(float)));
++        (float *) m.concat->data, (int) m.C, (int) m.T, (int) m.tail_from, (int) (m.concat->nb[1] / sizeof(float)), m.xs);
+     CUDA_CHECK(cudaGetLastError());
+ }
+ 
+@@ -402,10 +406,10 @@ void ggml_cuda_gdn_conv_direct(ggml_backend_cuda_context & ctx, const ggml_cuda_
+     }
+     if (norm) {
+         gdn_conv_direct_kernel<true, TT, true><<<grid, 256, 0, ctx.stream()>>>(state, (const float *) m.x->data,
+-            (const float *) m.w->data, (float *) m.conv_out->data, (int) m.C, (int) m.T, snap, *norm, state_ids, state_row);
++            (const float *) m.w->data, (float *) m.conv_out->data, (int) m.C, (int) m.T, snap, *norm, state_ids, state_row, m.xs);
+     } else {
+         gdn_conv_direct_kernel<true, TT><<<grid, 256, 0, ctx.stream()>>>(state, (const float *) m.x->data,
+-            (const float *) m.w->data, (float *) m.conv_out->data, (int) m.C, (int) m.T, snap, gdn_conv_norm_args{}, state_ids, state_row);
++            (const float *) m.w->data, (float *) m.conv_out->data, (int) m.C, (int) m.T, snap, gdn_conv_norm_args{}, state_ids, state_row, m.xs);
+     }
+     CUDA_CHECK(cudaGetLastError());
+ }
+diff --git a/ggml/src/ggml-cuda/gdn-conv.cuh b/ggml/src/ggml-cuda/gdn-conv.cuh
+index 125789024f..2c216f5d02 100644
+--- a/ggml/src/ggml-cuda/gdn-conv.cuh
++++ b/ggml/src/ggml-cuda/gdn-conv.cuh
+@@ -2,7 +2,10 @@
+ #include "common.cuh"
+ struct ggml_cuda_gdn_conv_match {
+     int concat_idx = -1, conv_idx = -1;   // node indices
+-    const ggml_tensor * x = nullptr;      // [C, T] F32 contiguous (root of the transpose view)
++    const ggml_tensor * x = nullptr;      // [C, T] F32, rows xs floats apart: the transposed tensor, or a row view of a wider
++                                          // projection (a merged qkv + z GEMV: Qwen4-35B-A3B)
++    const ggml_tensor * x_root = nullptr; // the tensor that owns x's memory (x itself when x is no view): the alloc deps hold it
++    int64_t xs = 0;                       // x row stride in floats (C when contiguous)
+     const ggml_tensor * state = nullptr;  // [3, C] F32 contiguous
+     const ggml_tensor * concat = nullptr; // [T+3, C] F32
+     const ggml_tensor * w = nullptr;
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 0617e49f91..df2184d392 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -12831,10 +12831,10 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+                     // too early and the allocator hands conv_out (and the SILU in place over it) the block x was
+                     // freed into -- then the kernel's 128-token tiles race, tile k reading what tile k-1 wrote
+                     // as y (issue #407).
+-                    params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x), gm.conv_out);
++                    params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x_root), gm.conv_out);
+                     params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state), gm.conv_out);
+                     if (ggml_tensor * until = ggml_cuda_gdn_conv_norm_hold_until(cgraph, gm)) {
+-                        params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x), until);
++                        params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x_root), until);
+                         params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state), until);
+                     }
+                 }
+-- 
+2.53.0
+

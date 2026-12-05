@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 9 Nov 2026 06:08:29 +0000
-Subject: [PATCH 09/15] ggml-cuda runtime: graph eviction on the active clock,
+Subject: [PATCH 09/25] ggml-cuda runtime: graph eviction on the active clock,
  queued row-block reads without per-row copies, graph chunks of 1024 nodes on
  RDNA3_0
 
@@ -48,10 +48,10 @@ Its grid stall pad on RDNA4 only (rdna-boosts PR #397) is in the release since r
  2 files changed, 145 insertions(+), 20 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index f60a3f1ddc..1fea6cf911 100644
+index f71e6542af..de04b1e485 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1897,12 +1897,13 @@ struct ggml_backend_cuda_context {
+@@ -1972,12 +1972,13 @@ struct ggml_backend_cuda_context {
      // graph per decode/verify width.
      std::unordered_map<ggml_cuda_graph_key, std::unique_ptr<ggml_cuda_graph>, ggml_cuda_graph_key_hash> cuda_graphs;
  
@@ -69,7 +69,7 @@ index f60a3f1ddc..1fea6cf911 100644
      // Check if any CUDA graph is enabled for this context (used by kernels that need to know
      // if graphs are in use without having access to the specific graph key)
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 18e26a1a79..da9755e63d 100644
+index cc4803cd88..8c4c28cff6 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -1847,16 +1847,19 @@ ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
@@ -102,7 +102,7 @@ index 18e26a1a79..da9755e63d 100644
          for (auto it = cuda_graphs.begin(); it != cuda_graphs.end(); ) {
              if (!(it->first == key) && time_now - it->second->last_used_time >= 10'000'000) {
                  it = cuda_graphs.erase(it);
-@@ -4118,6 +4121,94 @@ static void ggml_cuda_d2h_census(const char * name, const char * arm, int device
+@@ -5443,6 +5446,94 @@ static void ggml_cuda_d2h_census(const char * name, const char * arm, int device
              (double) span / 1048576.0, (int) sync);
  }
  
@@ -197,7 +197,7 @@ index 18e26a1a79..da9755e63d 100644
  static void ggml_cuda_rows_to_host(int device, const char * name, const char * src, void * data, size_t size,
          size_t n_copies, size_t stride_tensor, size_t stride_data, cudaStream_t stream, bool sync) {
      if (n_copies == 0 || size == 0) {
-@@ -4167,6 +4258,36 @@ static void ggml_cuda_rows_to_host(int device, const char * name, const char * s
+@@ -5492,6 +5583,36 @@ static void ggml_cuda_rows_to_host(int device, const char * name, const char * s
              return;
          }
      }
@@ -234,7 +234,7 @@ index 18e26a1a79..da9755e63d 100644
      for (size_t e = 0; e < n_copies; ++e) {
          check(cudaMemcpyAsync((char *) data + e * stride_data, src + e * stride_tensor, size, cudaMemcpyDeviceToHost, stream));
      }
-@@ -9795,12 +9916,15 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
+@@ -11137,12 +11258,15 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
  }
  
  // number of ggml nodes per CUDA graph chunk, 0 captures the whole ggml graph as one CUDA graph
@@ -256,7 +256,7 @@ index 18e26a1a79..da9755e63d 100644
  }
  
  // end the capture of chunk `idx`, update or create its executable and launch it
-@@ -9866,7 +9990,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11212,7 +11336,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
      // resolved by the caller from the graph key it already computed; null in a build without graph support
      // or when this call runs the node loop directly
      graph = use_cuda_graph ? graph : nullptr;

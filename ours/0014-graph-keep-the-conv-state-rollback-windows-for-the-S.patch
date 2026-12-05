@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 4 Dec 2026 04:44:58 +0000
-Subject: [PATCH 14/15] graph: keep the conv-state rollback windows for the
+Subject: [PATCH 14/25] graph: keep the conv-state rollback windows for the
  SSM-form archs (Inkling 2, LFM2/3, Nemotron-H)
 
 r417 removed the n_rs_seq > 0 branch of build_conv_state_store with the GDN snapshot engine: the delta-net and KDA
@@ -19,10 +19,10 @@ LLAMA_SHARE_SLOT_REV=0: per layer) -- and a replay context keeps the r417 no-op.
  2 files changed, 70 insertions(+), 7 deletions(-)
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index b9e6da4ded..221f190662 100644
+index e1a12e9401..b120acc562 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -4476,13 +4476,67 @@ void llm_graph_context::build_conv_state_store(
+@@ -4495,13 +4495,67 @@ void llm_graph_context::build_conv_state_store(
          return;
      }
  

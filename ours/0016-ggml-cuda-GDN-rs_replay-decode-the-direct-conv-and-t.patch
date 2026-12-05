@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Fri, 4 Dec 2026 12:57:11 +0000
+Subject: [PATCH 16/25] ggml-cuda: GDN rs_replay decode -- the direct conv and
+ the beta sigmoid fold take the replay graph
+
+r417 replaced the GDN snapshot engine with upstream's replay. Its graph builds the conv
+window as CONT(TRANSPOSE(GET_ROWS(history, rep_cols))) and keeps a second reader of the
+beta sigmoid (the pending-row store), so two decode fusions stopped matching:
+
+- gdn-conv: gdn_conv_check also accepts a CONCAT followed directly by its SSM_CONV (the
+  replay form; the contiguous [3, C] window is the state operand). The CONCAT branch then
+  runs the direct conv itself (the try_fuse count is the nodes skipped after the CONCAT,
+  so it cannot skip the CONCAT alone). The CONCAT must have no other reader.
+  GGML_CUDA_GDN_CONV_REPLAY=0: off.
+- gated_delta_net: on a replay op, a sigmoid with a second reader is fused when that
+  reader is the view of the beta store CPY that the cache fusion folds into the kernel
+  (the kernel stores the post-sigmoid beta, as the CPY would).
+  GGML_CUDA_FUSE_GDN_BETA_SIGMOID_KEEP=0: off.
+
+Per GDN layer per step: SSM_CONV, the q/k norm pair, the transposed concat and the
+sigmoid launches go, the direct conv comes back. Bit-identical (prod greedy, pdecs,
+midpf hashes and MTP acceptance unchanged). Flash-Next prod config, 4 ABBA pairs:
+midpf decode 152.4 -> 154.0 t/s, pf31 4248 -> 4305 t/s; pdecs within its load-to-load
+spread.
+---
+ ggml/src/ggml-cuda/gated_delta_net.cu | 28 ++++++++++++++++++++++++++-
+ ggml/src/ggml-cuda/gdn-conv.cu        | 24 ++++++++++++++++++++++-
+ 2 files changed, 50 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
+index 167240f461..102698f079 100644
+--- a/ggml/src/ggml-cuda/gated_delta_net.cu
++++ b/ggml/src/ggml-cuda/gated_delta_net.cu
+@@ -946,10 +946,36 @@ int ggml_cuda_gdn_beta_sigmoid_try_fuse(ggml_backend_cuda_context & ctx, const g
+     }
+     if (j < cgraph->n_nodes && cgraph->nodes[j]->op == GGML_OP_GATED_DELTA_NET && cgraph->nodes[j]->src[4] == node &&
+             cgraph->nodes[j]->src[2]->ne[2] <= 16 && cgraph->nodes[j]->src[2]->ne[3] == 1 &&
+-            ggml_node_get_use_count(cgraph, i) == 1 && !(node->flags & GGML_TENSOR_FLAG_OUTPUT)) {
++            !(node->flags & GGML_TENSOR_FLAG_OUTPUT)) {
+         ggml_tensor * gdn = cgraph->nodes[j];
++        const int uses = ggml_node_get_use_count(cgraph, i);
++        if (uses != 1 && !(uses == 2 && gdn->src[6] != nullptr && !disable_gdn_cpy)) {
++            return 0;
++        }
+         ggml_cuda_gated_delta_net_fused_cache fused_state_cpy;
+         const int nodes_to_skip = disable_gdn_cpy ? 0 : ggml_cuda_try_gdn_cache_fusion(cgraph, j, fused_state_cpy);
++        // rs_replay keep ubatch (2..n_pend tokens): the second reader of the sigmoid is the view that the beta store CPY
++        // copies into the pending rows.  The fused cache path takes that CPY into the kernel, which stores the beta it
++        // computed (the post-sigmoid value, as the CPY would), so the sigmoid output is never read.  Only when that CPY
++        // was folded and the view has no other reader.  GGML_CUDA_FUSE_GDN_BETA_SIGMOID_KEEP=0: off.
++        if (uses == 2) {
++            static const bool keep_ok = [] { const char * e = getenv("GGML_CUDA_FUSE_GDN_BETA_SIGMOID_KEEP"); return e == nullptr || atoi(e) != 0; }();
++            if (!keep_ok || nodes_to_skip <= 0 || fused_state_cpy.in_dst[3] == nullptr) {
++                return 0;
++            }
++            const ggml_tensor * st = cgraph->nodes[j + nodes_to_skip]; // the folded beta store, the last node skipped
++            const ggml_tensor * sv = st->src[0];
++            if (st->op != GGML_OP_CPY || sv == nullptr || sv->op != GGML_OP_VIEW || sv->src[0] != node || sv->view_src != node) {
++                return 0;
++            }
++            int sv_idx = -1;
++            for (int n = i + 1; n < j + nodes_to_skip; ++n) {
++                if (cgraph->nodes[n] == sv) { sv_idx = n; break; }
++            }
++            if (sv_idx < 0 || ggml_node_get_use_count(cgraph, sv_idx) != 1 || (sv->flags & GGML_TENSOR_FLAG_OUTPUT)) {
++                return 0;
++            }
++        }
+         ggml_cuda_op_gated_delta_net_beta_sigmoid(ctx, gdn, node->src[0], nodes_to_skip > 0 ? &fused_state_cpy : nullptr);
+         return (j - i) + nodes_to_skip;
+     }
+diff --git a/ggml/src/ggml-cuda/gdn-conv.cu b/ggml/src/ggml-cuda/gdn-conv.cu
+index 58d85c27f7..daf2839b7b 100644
+--- a/ggml/src/ggml-cuda/gdn-conv.cu
++++ b/ggml/src/ggml-cuda/gdn-conv.cu
+@@ -245,7 +245,17 @@ static bool gdn_conv_check(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv
+     const int  cc_verify = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+     const bool verify_ok = conv_verify && T >= 1 && (GGML_CUDA_CC_IS_RDNA4(cc_verify) || GGML_CUDA_CC_IS_RDNA3_0(cc_verify));
+     if ((T < 256 && !verify_ok) || C % 256 != 0) return false;
+-    if (i + 1 >= cgraph->n_nodes || cgraph->nodes[i + 1]->op != GGML_OP_VIEW || cgraph->nodes[i + 1]->view_src != cc) return false;
++    // The node after the CONCAT is its tail VIEW (the snapshot and plain forms), or the SSM_CONV itself: the rs_replay form
++    // (build_conv_state_replay) builds the window as CONT(TRANSPOSE(GET_ROWS(history, rep_cols))), a contiguous [3, C] state,
++    // and stores its committed columns from the window and x directly, so nothing else reads the CONCAT.
++    // GGML_CUDA_GDN_CONV_REPLAY=0: the replay form keeps the unfused chain.
++    static const bool conv_replay = [] { const char * e = getenv("GGML_CUDA_GDN_CONV_REPLAY"); return e == nullptr || atoi(e) != 0; }();
++    if (i + 1 >= cgraph->n_nodes) return false;
++    const ggml_tensor * nx = cgraph->nodes[i + 1];
++    const bool tail_view = nx->op == GGML_OP_VIEW && nx->view_src == cc;
++    const bool replay_conv = conv_replay && nx->op == GGML_OP_SSM_CONV && nx->src[0] == cc &&
++                             ggml_node_get_use_count(cgraph, i) == 1 && !(cc->flags & GGML_TENSOR_FLAG_OUTPUT);
++    if (!tail_view && !replay_conv) return false;
+     int64_t tail_from = T + 3; int conv = -1;
+     for (int n = i + 1; n < cgraph->n_nodes && n < i + 64; ++n) {
+         const ggml_tensor * t = cgraph->nodes[n];
+@@ -544,6 +554,18 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
+         return 0;
+     }
+     if (node->op == GGML_OP_CONCAT && ggml_cuda_gdn_conv_match_at_concat(cgraph, i, gm)) {
++        // the rs_replay form: the SSM_CONV is the very next node, so the CONCAT cannot be skipped on its own (the count
++        // returned here is the number of nodes skipped AFTER this one) -- the direct conv runs here, as at the SSM_CONV
++        if (gm.conv_idx == i + 1) {
++            gdn_conv_norm_args na;
++            const int last = gdn_conv_norm_match(cgraph, gm, na, &ctx);
++            if (last > 0) {
++                ggml_cuda_gdn_conv_direct(ctx, gm, &na);
++                return last - i;
++            }
++            ggml_cuda_gdn_conv_direct(ctx, gm);
++            return 2; // the SSM_CONV and its SILU
++        }
+         if (!gm.snap) {
+             ggml_cuda_gdn_conv_write_tail(ctx, gm);
+         }
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 12:09:53 -0800
-Subject: [PATCH 10/15] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
+Subject: [PATCH 10/25] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
  block for the one-wave types, the 1-token dense Q8_0 MLP in one launch on
  RDNA3_0, RDNA4 Q6_K weight prefetch at verify widths
 
@@ -38,106 +38,23 @@ and wider batches keep the old loop.
 
 Found with AMD Hyperloom KernelForge (bit-exact campaign on the Flash-Next per-GPU verify shapes), reviewed by hand.
 
-* pad gfx1100 GEMV grids past the full-load dispatch stall
-
-On the 7900 XTX (48 WGPs = 3072 wave32 slots) a launch whose total wave count lies in [slots - 32, slots] waits
-~10 us before it runs.  Q8_0 mmvq at K 2304: 380-384 rows of 8-warp blocks 13.4 us against 1.4-1.6 us either side,
-3056-3072 single-warp rows 12.8 us against 3.4 / 4.9 us.  The RDNA4 grid-stall rule (multiples of 256 blocks or
-65536 work-items) does not cover these sizes.
-
-ggml_cuda_rdna3_wave_stall_pad returns how many blocks take the wave count past the band; the mmvq ksplit launch adds
-them as empty blocks (the kernel already stops at nrows_loop).  Every row keeps its own dot product: bit-identical.
-Only the first full load is padded: at two loads a long-K launch loses (6144 rows, K 8192: 24.8 -> 27.6 us;
-Qwen3.8-27B's 6144-row GEMV 30.0 -> 35.5 us), at one load the padded launch was equal or faster at every K measured
-(K 2304 to 17408).  RDNA3_0 only; GGML_CUDA_RDNA3_WAVE_PAD=0: off.
-
-7900 XTX: Inkling-2-Mini (attn_rel 384 rows, attn_q / attn_gate 3072 rows) greedy shas off = on, tg128 +1.2 %;
-Qwen3.8-27B MXFP4 and gemma-4-26B-A4B tg128 unchanged.
-
-* two rows per block for Q8_0 short-K single-token GEMVs on RDNA3_0 too
-
-The RDNA4 rule (two rows of a short-K Q8_0 GEMV per block) now also applies on RDNA3_0 up to 4096 rows, except the
-dense GLU gate/up launch (fusion.glu_q8), whose two-row form takes the glu_down kernel.  Rows are independent:
-bit-identical.  Ported from the old Inkling tree (FINDINGS 1154), lost when that tree was replaced by upstream's
-Inkling.
-
-The mmvq row concat (sibling GEMVs sharing an input) predicts the launcher's rows per block from the total row
-count, so on RDNA3_0 a short-K Q8_0 concat now needs every segment even (as on RDNA4); odd segments run unconcatenated.
-
-GGML_MMVQ_RDNA3_TWO_ROWS=0: off.
-
-7900 XTX tg128 (alternating pairs):
-- Inkling-2-Mini UD-IQ4_XS: 77.3/77.9/77.9 -> 80.6/80.7/80.8 (+3.7 %), greedy shas off = on.
-- Sibling Q8_0 GEMVs (test-backend-ops, K 2304, rows 513+511, 512+255+257, 1025+1023, 512+512, 1536+512, 3071+1025):
-  OK with the rule on and off.
-- Qwen3.8-27B MXFP4: 44.56/44.64 -> 44.65/44.63 (flat).
-- gemma-4-26B-A4B MXFP4: 138.60/138.70 -> 138.44/138.12 (-0.2 %): its 2816-row GEMV is slower as 1408 two-row
-  blocks (kernel time +0.17 %).  Without the 4096-row cap and the GLU exclusion it lost 0.5 % (8192-row GEMV 29.2 ->
-  30.0 us; the glu_down kernel slower than the two launches it replaces).
+* the gfx1100 wave-stall pad and the RDNA3_0 Q8_0 two-row rule are in the release since r430 (rdna-boosts
+  PR #429). Here the two-row rule also stays off for the one-launch dense MLP (fusion.glu_q8), next to the
+  release's dense GLU gate/up exclusion (fusion.gate).
 ---
- ggml/src/ggml-cuda/common.cuh            |  38 +++++
  ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu |  10 ++
- ggml/src/ggml-cuda/mmvq-ksplit-body.inc  |  96 +++++++++++-
+ ggml/src/ggml-cuda/mmvq-ksplit-body.inc  |  96 ++++++++++++-
  ggml/src/ggml-cuda/mmvq-rdna-params.cuh  |  37 +++++
- ggml/src/ggml-cuda/mmvq.cu               | 183 ++++++++++++++++++++++-
+ ggml/src/ggml-cuda/mmvq.cu               | 170 ++++++++++++++++++++++-
  ggml/src/ggml-cuda/mmvq.cuh              |   3 +
- ggml/src/ggml-cuda/vecdotq.cuh           |  55 +++++++
- 7 files changed, 420 insertions(+), 2 deletions(-)
+ ggml/src/ggml-cuda/vecdotq.cuh           |  55 ++++++++
+ 6 files changed, 366 insertions(+), 5 deletions(-)
 
-diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 1fea6cf911..be40c2d48e 100644
---- a/ggml/src/ggml-cuda/common.cuh
-+++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1787,6 +1787,44 @@ static inline size_t ggml_cuda_fattn_stage_max_bytes() {
- // one-step pad ADDS: a grid whose x dimension is the row/tile count adds one block per extra y row, but a grid whose
- // x dimension is a token count adds that many (issue #277, get_rows).  The pad is refused when it would land on
- // another multiple of 256 -- launching an extra empty block row that cannot leave the condition is pure waste.
-+// The gfx1100 form of the dispatch stall (measured 2026-12-03 on the 7900 XTX, 96 CUs = 3072 wave32 slots at 16 waves
-+// per SIMD): a launch whose total wave count lies in the last 32 waves below one or two full loads of the GPU,
-+// [k*slots - 32, k*slots] for k = 1, 2, waits ~10 us before it runs (Q8_0 GEMV, K 2304: 384 rows 13.4 us, 386 rows
-+// 1.6 us; 3072 single-warp rows 12.8 us, 3074 rows 4.9 us; 3 and 4 full loads do not stall).  Padded past the band only
-+// for k = 1: there the padded launch wins at every K measured (384 rows 13.6 -> 3.2 us at K 2304, 14.8 -> 5.4 us at K
-+// 17408; 3072 rows equal or faster), while at k = 2 a long-K launch loses (6144 rows, K 8192: 24.8 -> 27.6 us; the
-+// Qwen3.8-27B 6144-row GEMV 30.0 -> 35.5 us).  Returns how many blocks to add along x (0: none); a caller that can take
-+// that many empty blocks adds them.  RDNA3_0 only (slots from the WGP count); GGML_CUDA_RDNA3_WAVE_PAD=0: off.
-+static inline int ggml_cuda_rdna3_wave_stall_pad(const dim3 & grid, const dim3 & block) {
-+#if defined(GGML_USE_HIP)
-+    static const bool on = [] { const char * e = getenv("GGML_CUDA_RDNA3_WAVE_PAD"); return e == nullptr || atoi(e) != 0; }();
-+    if (!on) {
-+        return 0;
-+    }
-+    const int64_t nthr = (int64_t) block.x * block.y * block.z;
-+    const int64_t wpb  = (nthr + 31) / 32;
-+    const int64_t gyz  = (int64_t) grid.y * grid.z;
-+    const int64_t nw   = (int64_t) grid.x * gyz * wpb;
-+    if (nw > 64*64) {   // past one load of any RDNA3_0 part (<= 64 WGPs): nothing to do (and no device lookup)
-+        return 0;
-+    }
-+    const auto & dev = ggml_cuda_info().devices[ggml_cuda_get_device()];
-+    if (!GGML_CUDA_CC_IS_RDNA3_0(dev.cc)) {
-+        return 0;
-+    }
-+    // nsm is the WGP count on RDNA3 under HIP (48 on the 7900 XTX): 2 CUs x 2 SIMDs x 16 waves each
-+    const int64_t slots = (int64_t) dev.nsm * 64;
-+    if (nw >= slots - 32 && nw <= slots) {
-+        return (int) ((slots - nw)/(wpb * gyz) + 1);
-+    }
-+    return 0;
-+#else
-+    GGML_UNUSED(grid);
-+    GGML_UNUSED(block);
-+    return 0;
-+#endif
-+}
-+
- static inline bool ggml_cuda_grid_stall_pad(const dim3 & grid, const dim3 & block,
-                                             const char * site = nullptr, const int64_t pad_blocks = 1) {
- #if defined(GGML_USE_HIP)
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index fcbe525e5b..255086f5e2 100644
+index a4c84ee107..27e320a992 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -3854,7 +3854,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3989,7 +3989,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                          moe_cache_repair_copy(src0, cuda_ctx->device, cuda_ctx->stream());
                          moe_cache_repair_copy(fusion_data.gate, cuda_ctx->device, cuda_ctx->stream());
                      }
@@ -337,10 +254,10 @@ index 03546082a7..15c72dfae4 100644
          return GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB;
      }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index aa2408b2c6..0d4646371e 100644
+index 660340bc68..ad483183c2 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1197,6 +1197,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
+@@ -1199,6 +1199,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
      }
  }
  
@@ -469,7 +386,7 @@ index aa2408b2c6..0d4646371e 100644
  
  template<ggml_type type, bool weight_rule = false>
  static std::pair<dim3, dim3> calc_launch_params(
-@@ -1322,6 +1444,34 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1324,6 +1446,34 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
              if (fusion.glu_q8 != nullptr && ids == nullptr) {
                  // 1-token dense gate/up + GLU publishing the down projection's Q8_1 (ggml_cuda_dense_glu_q8_1tok_on):
                  // its own instance, so every other launch keeps its code
@@ -504,34 +421,24 @@ index aa2408b2c6..0d4646371e 100644
                  ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit<type, c_ncols_dst, true, small_k, halve_iters, rows_per_block, long_k, small_m, false, false, true>, launch_params,
                       vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
                       channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
-@@ -1599,6 +1749,10 @@ static void mul_mat_vec_q_switch_ncols_dst(
-                     dims.first.x++;          // the kernel stops at nrows_loop
-                     nrows_loop = nrows_x;
-                 }
-+                if (const int extra = ggml_cuda_rdna3_wave_stall_pad(dims.first, dims.second)) {
-+                    dims.first.x += extra;   // extra blocks: past the rows they exit at nrows_loop
-+                    nrows_loop = nrows_x;
-+                }
-                 mul_mat_vec_q_switch_fusion_ksplit<type, c_ncols_dst, false, false, c_rpb, c_long_k, c_small_m>(
-                     vx, vy, ids, fusion, dst, ncols_x, nchannels_y_fd, stride_row_x, stride_col_y, stride_col_dst,
-                     channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst,
-@@ -1656,7 +1810,14 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1684,11 +1834,12 @@ static void mul_mat_vec_q_switch_ncols_dst(
                  // rows, as in r28. Rows are independent: bit-identical.
                  if constexpr (c_ncols_dst == 1 && (type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ||
                                                     type == GGML_TYPE_Q6_K || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_XS)) {
--                    const bool two_rows = table_id == MMVQ_PARAMETERS_RDNA4 && ids == nullptr && nrows_x % 2 == 0 &&
-+                    // RDNA3_0 (gfx1100): Q8_0 short-K up to 4096 rows without the dense GLU gate/up fusion, the shapes
-+                    // measured to gain there (Inkling-2 dense projections, 1024..3072 rows at K 2304 / 3072); the
-+                    // gemma-4 8192-row GEMV and its two-row dense GLU (which takes the glu_down kernel) lose on gfx1100.
-+                    // GGML_MMVQ_RDNA3_TWO_ROWS=0: off
-+                    static const bool rdna3_two = [] { const char * e = getenv("GGML_MMVQ_RDNA3_TWO_ROWS"); return e == nullptr || atoi(e) != 0; }();
-+                    const bool rdna3_q8 = rdna3_two && table_id == MMVQ_PARAMETERS_RDNA3_0 && type == GGML_TYPE_Q8_0 && !long_k &&
-+                        nrows_x <= 4096 && fusion.glu_q8 == nullptr;
-+                    const bool two_rows = (table_id == MMVQ_PARAMETERS_RDNA4 || rdna3_q8) && ids == nullptr && nrows_x % 2 == 0 &&
+-                    // RDNA3_0 (gfx1100): Q8_0 short-K up to 4096 rows, not for a dense GLU gate/up launch (fusion.gate),
+-                    // the shapes measured to gain there (Inkling-2 dense projections, 1024..3072 rows at K 2304 / 3072);
+-                    // the gemma-4 8192-row GEMV and its fused dense GLU gate/up lose on gfx1100 as two-row blocks.
++                    // RDNA3_0 (gfx1100): Q8_0 short-K up to 4096 rows, not for a dense GLU gate/up launch (fusion.gate) nor
++                    // the one-launch dense MLP (fusion.glu_q8, which takes the glu_down kernel), the shapes measured to gain
++                    // there (Inkling-2 dense projections, 1024..3072 rows at K 2304 / 3072); the gemma-4 8192-row GEMV and its
++                    // fused dense GLU gate/up lose on gfx1100 as two-row blocks.  GGML_MMVQ_RDNA3_TWO_ROWS=0: off
+                     const bool rdna3_q8 = ggml_mmvq_rdna3_two_rows_enabled() && table_id == MMVQ_PARAMETERS_RDNA3_0 &&
+-                        type == GGML_TYPE_Q8_0 && !long_k && nrows_x <= 4096 && fusion.gate == nullptr;
++                        type == GGML_TYPE_Q8_0 && !long_k && nrows_x <= 4096 && fusion.gate == nullptr && fusion.glu_q8 == nullptr;
+                     const bool two_rows = (table_id == MMVQ_PARAMETERS_RDNA4 || rdna3_q8) && ids == nullptr && nrows_x % 2 == 0 &&
                          nrows_x >= 2*GGML_MMVQ_RDNA4_WEIGHT_MIN_BLOCKS &&
                          (type == GGML_TYPE_Q8_0   ? !long_k :
-                          type == GGML_TYPE_Q6_K   ? long_k && nrows_x >= 2176 && nrows_x <= 3584 :
-@@ -1671,6 +1832,17 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1707,6 +1858,17 @@ static void mul_mat_vec_q_switch_ncols_dst(
                          return;
                      }
                  }
@@ -549,22 +456,6 @@ index aa2408b2c6..0d4646371e 100644
  #endif // defined(GGML_USE_HIP)
                  if (long_k) {
                      launch_ksplit_sm(ncols_tag, std::integral_constant<int, 0>{}, std::true_type{});
-@@ -3333,6 +3505,15 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
-             }
-         }
-     } else {
-+        // the launcher may take two rows per block for a short-K Q8_0 GEMV on RDNA3_0 too (GGML_MMVQ_RDNA3_TWO_ROWS),
-+        // chosen from the concatenated row count: every segment boundary must then be even
-+        if (type == GGML_TYPE_Q8_0 && !long_k) {
-+            for (int k = 0; k < n_mm; ++k) {
-+                if (mm[k]->ne[0] % 2 != 0) {
-+                    return 0;
-+                }
-+            }
-+        }
-         const bool small_m = mmvq_rdna3_0_small_m_weight(type, total);
-         const int rpb = calc_rows_per_block_weight(type, 1, MMVQ_PARAMETERS_RDNA3_0, false,
-                                                    calc_nwarps_weight(type, 1, MMVQ_PARAMETERS_RDNA3_0, long_k, small_m));
 diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
 index 55d39be187..db25ff3774 100644
 --- a/ggml/src/ggml-cuda/mmvq.cuh

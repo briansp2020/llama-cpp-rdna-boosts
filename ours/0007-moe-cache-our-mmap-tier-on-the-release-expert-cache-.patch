@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 03:54:06 +0000
-Subject: [PATCH 07/15] moe cache: our mmap tier on the release expert cache --
+Subject: [PATCH 07/25] moe cache: our mmap tier on the release expert cache --
  heat map, KV segment, remap and in-place prefill guards, prefill staging
 
 * moe cache: our mmap tier (moe-expert-tier*.inc), hooked into Stew's moe-expert-cache.cu
@@ -237,10 +237,10 @@ index 40a870416f..68a72f77d1 100644
      // issue #164: the byte size of device `dev`'s slice of `tensor` under `split_state`.  This is the
      // single definition of the meta split size -- `ggml_backend_meta_stage_input` sizes the H2D ring slot
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index da6b9746c3..e949c33175 100644
+index 1697cc14e1..57266a2d86 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -1091,6 +1091,14 @@ struct ggml_tensor * ggml_backend_meta_buffer_simple_tensor(const struct ggml_te
+@@ -1114,6 +1114,14 @@ struct ggml_tensor * ggml_backend_meta_buffer_simple_tensor(const struct ggml_te
      return it->second[index];
  }
  
@@ -382,10 +382,10 @@ index 9e08996af7..657d0875ad 100644
              if (pipe_off != (size_t) -1 && sched_stage_batch_tokens(split) > SCHED_STAGE_CAPTURE_SAFE_TOKENS) {
                  const int b = sched->pipe_cur;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index c263685723..ad77ae157e 100644
+index d3a23f9566..cc4803cd88 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -8048,7 +8048,19 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -9378,7 +9378,19 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
          // TODO #335/#336: the cache declined this table.  If a take-over hook had told the scheduler to skip
          // `input_cpy` for it (and the slab then took its arena before this launch), that buffer holds stale or
          // uninitialised bytes; re-fill it from the host master.  No promise outstanding -> no work.
@@ -5693,13 +5693,13 @@ index 0000000000..5b7dae6814
 +}
 +} // namespace
 diff --git a/src/llama-expert-tier.cpp b/src/llama-expert-tier.cpp
-index 83bb703fd4..6ea4feffe1 100644
+index 33f74164c6..e6642e87f9 100644
 --- a/src/llama-expert-tier.cpp
 +++ b/src/llama-expert-tier.cpp
-@@ -208,12 +208,25 @@ bool llama_model_loader::host_expert_selected(const std::string & name, int laye
- }
+@@ -212,12 +212,25 @@ void llama_model_loader::plan_host_expert_placement(int n_layer_trunk) {
+     // shared-pool device refuses the placement altogether (issue #420)
+     n_layer_trunk_tail = n_layer_trunk;
  
- void llama_model_loader::plan_host_expert_placement(int n_layer_trunk) {
 -    // ours: moe-expert-cache.cu stays at r206, which has no pool budget or heat ranking for the loader: no plan, the
 -    // historical mode-keyed decision per tensor (-lme has no effect).
 -    if (host_experts_limit_gib > 0) {
@@ -5889,10 +5889,10 @@ index fc41db0c9c..c25b6e0099 100644
  }
  
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index b362d94aed..97b760533b 100644
+index 1eae24e9a7..1938d7e448 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
-@@ -324,6 +324,7 @@ public:
+@@ -329,6 +329,7 @@ public:
      void lend_follow(const llama_kv_cache & owner);   // keys-only cache on owner's slot layout: lent by owner's line
      bool lend_follower = false;
      void lend_need(uint32_t at_least) const;   // the next write or read reaches up to row `at_least`

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 4 Dec 2026 06:40:05 +0000
-Subject: [PATCH 15/15] ggml-cuda: the fused BF16 hc mixer at low rank 256 too
+Subject: [PATCH 15/25] ggml-cuda: the fused BF16 hc mixer at low rank 256 too
  (Qwen4-35B-A3B)
 
 The BF16 hyper-connection mixer (GGML_OP_HC_MIX, three launches for the norm, the down + inject rows and the up rows
@@ -31,10 +31,10 @@ Decode launches per token 1536 -> 1127.  tg128 102.7 -> 114.6 (+11.6 %), at 16K 
  4 files changed, 47 insertions(+), 24 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 79367c3a99..a7713e8595 100644
+index d889358e60..0617e49f91 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -12684,11 +12684,12 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -14037,11 +14037,12 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                  op->type == GGML_TYPE_F32;
          case GGML_OP_HC_MIX:
              if (op->src[2]->type == GGML_TYPE_BF16) {
@@ -195,10 +195,10 @@ index 4d7d0fdbda..7c8722b65b 100644
      }
  }
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index c9a8d244e7..8c6a3678a2 100644
+index d63d399c13..54c3128000 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -941,7 +941,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_hc_mix(
+@@ -942,7 +942,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_hc_mix(
      // the buffer probe belongs to the tensor that OWNS the rows (a view has no buffer of its own at graph build)
      const ggml_tensor * w_down_buf = w_down != nullptr ? w_down : w_down_inject;
      // only the GPU backend implements the BF16 variant: hc weights in a host buffer (CPU-only, -ot) keep the chain

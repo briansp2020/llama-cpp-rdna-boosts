@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 9 Nov 2026 17:04:25 +0000
-Subject: [PATCH 02/15] qwen4exp: PLE page hints only for a cold table; the
+Subject: [PATCH 02/25] qwen4exp: PLE page hints only for a cold table; the
  qsa3 launcher packs straight from the Q8_0 cache views
 
 * qwen4exp: PLE page hints only when a mincore sample says the table is cold (LLAMA_PLE_ADVISE)
@@ -19,12 +19,12 @@ LLAMA_PLE_ADVISE=1: always advise (old), 0: never.
 
 * qwen4exp qsa3: the launcher packs straight from the Q8_0 cache views, no F16 copies in the graph (LLAMA_QSA3_PACK_Q8)
 ---
- ggml/src/ggml-cuda/cpy.cu        |  29 +++++++++
- ggml/src/ggml-cuda/fattn-qsa3.cu |  90 ++++++++++++++++++++++++----
- ggml/src/ggml-cuda/ggml-cuda.cu  |   3 +
- ggml/src/ggml.c                  |  10 +++-
- src/models/qwen4exp.cpp          | 100 +++++++++++++++++++++++++------
- 5 files changed, 200 insertions(+), 32 deletions(-)
+ ggml/src/ggml-cuda/cpy.cu        | 29 ++++++++++
+ ggml/src/ggml-cuda/fattn-qsa3.cu | 90 ++++++++++++++++++++++++++++----
+ ggml/src/ggml-cuda/ggml-cuda.cu  |  3 ++
+ ggml/src/ggml.c                  | 10 ++--
+ src/models/qwen4exp.cpp          | 64 +++++++++++++++++++----
+ 5 files changed, 172 insertions(+), 24 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/cpy.cu b/ggml/src/ggml-cuda/cpy.cu
 index 6e1fda1127..5a3dca7936 100644
@@ -209,10 +209,10 @@ index 93fc0641fd..ca8d03d01c 100644
      }
  
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 980b29a5aa..c9c87b345e 100644
+index 0c16d86e9e..fee6dc9817 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -12067,6 +12067,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -13499,6 +13499,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                  if (src0_type == GGML_TYPE_Q8_0 && src1_type == GGML_TYPE_F32) {
                      return true;
                  }
@@ -244,10 +244,10 @@ index 7316ad9124..6929cbe4fb 100644
      GGML_ASSERT(packed_keys->ne[0]   == k->ne[0] && packed_keys->ne[1]   == k->ne[2] && packed_keys->ne[2]   == k->ne[1] && packed_keys->ne[3]   == 1);
      GGML_ASSERT(packed_values->ne[0] == k->ne[0] && packed_values->ne[1] == k->ne[2] && packed_values->ne[2] == k->ne[1] && packed_values->ne[3] == 1);
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 1a2c5db268..c9a8d244e7 100644
+index 14939b8ad6..d63d399c13 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -386,7 +386,8 @@ static bool qsa_derived_vis_supported(const llama_model & model, const llama_hpa
+@@ -387,7 +387,8 @@ static bool qsa_derived_vis_supported(const llama_model & model, const llama_hpa
  // will not read them is pure waste (issue #60's r17+qsa3-off headroom).  Under -sm tensor
  // model.dev_layer() is the Meta device, whose supports_op() requires EVERY child to accept, so
  // the probe is also the tensor-parallel safety condition.
@@ -257,7 +257,7 @@ index 1a2c5db268..c9a8d244e7 100644
      ggml_backend_dev_t dev = model.dev_layer(il);
      if (dev == nullptr) {
          return false;
-@@ -413,8 +414,9 @@ static bool qsa3_op_supported(const llama_model & model, const llama_hparams & h
+@@ -414,8 +415,9 @@ static bool qsa3_op_supported(const llama_model & model, const llama_hparams & h
      ggml_tensor * v   = ggml_new_tensor_4d(ctx, type_kv,       D,       n_kv, 1,  1);
      ggml_tensor * idx = ggml_new_tensor_4d(ctx, GGML_TYPE_I32, 1,       128, 1,  1);
      ggml_tensor * msk = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, n_kv,    128, 1,  1);
@@ -269,7 +269,7 @@ index 1a2c5db268..c9a8d244e7 100644
  
      ggml_tensor * op = ggml_flash_attn_qsa(ctx, q, k, v, idx, msk, 1.0f, 0.0f, nullptr, nullptr);
      ggml_flash_attn_qsa_set_packed(op, pk, pv);
-@@ -2520,14 +2522,18 @@ static bool qwen4exp_qsa3_kv_type(ggml_type type) {
+@@ -2521,14 +2523,18 @@ static bool qwen4exp_qsa3_kv_type(ggml_type type) {
  // layout before any permute: a quantized tensor cannot be permuted, and the backend dup only
  // dequantizes to F32, so those route through an F32 intermediate.  The permute/cont that follows
  // is then a plain F16 copy.
@@ -291,7 +291,7 @@ index 1a2c5db268..c9a8d244e7 100644
      if (!ggml_is_contiguous(t)) { t = ggml_cont(ctx0, t); }
      return t;
  }
-@@ -2676,13 +2682,30 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+@@ -2677,13 +2683,30 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
          // backend probe: never materialise the F16 packs when the acting device's qsa3 predicate
          // will not read them (the runtime arch/env policy lives there; issue #59/#60).
          constexpr bool qsa3_pack = LLAMA_QSA3_ENABLE != 0;
@@ -326,7 +326,7 @@ index 1a2c5db268..c9a8d244e7 100644
          }
  
          ggml_flash_attn_qsa_set_prec(cur, GGML_PREC_F32);
-@@ -2883,6 +2906,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+@@ -2884,6 +2907,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
          ggml_element_size(Qcur_full) * n_embd_head);
      gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
      cb(gate, "gate_reshaped", il);
@@ -342,7 +342,7 @@ index 1a2c5db268..c9a8d244e7 100644
  
      Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
  
-@@ -3257,7 +3289,7 @@ void llm_graph_input_ple::set_input(const llama_ubatch * ubatch) {
+@@ -3290,7 +3322,7 @@ void llm_graph_input_ple::set_input(const llama_ubatch * ubatch) {
          // CPU get_rows would (same to_float dequant), so that no CPU get_rows node cuts
          // the graph into GPU/CPU/GPU splits with a launch + sync per ubatch. The mmap
          // pages are random-access, so queue every distinct page with one WILLNEED batch
@@ -351,7 +351,7 @@ index 1a2c5db268..c9a8d244e7 100644
          const ggml_tensor * tab = pmodel.per_layer_tok_embd;
          const size_t  row_size = ggml_row_size(tab->type, tab->ne[0]);
          const int64_t dim      = tab->ne[0];
-@@ -3268,17 +3300,47 @@ void llm_graph_input_ple::set_input(const llama_ubatch * ubatch) {
+@@ -3301,6 +3333,16 @@ void llm_graph_input_ple::set_input(const llama_ubatch * ubatch) {
  
  #if defined(__linux__) || defined(__APPLE__)
          {
@@ -366,47 +366,8 @@ index 1a2c5db268..c9a8d244e7 100644
 +                return e != nullptr ? atoi(e) : 2;
 +            }();
              const long page = sysconf(_SC_PAGESIZE);
--            if (page > 0) {
-+            if (page > 0 && advise_mode != 0) {
-                 const uintptr_t base = (uintptr_t) tab->data;
-                 const uintptr_t mask = ~((uintptr_t) page - 1);
--                uintptr_t prev_page = 0;
--                for (const int32_t r : idx) {
--                    const uintptr_t a0 = (base + (size_t) r * row_size) & mask;
--                    const uintptr_t a1 = base + (size_t) r * row_size + row_size;
--                    if (a0 != prev_page) {
--                        madvise((void *) a0, a1 - a0, MADV_WILLNEED);
--                        prev_page = a0;
-+                bool advise = true;
-+                if (advise_mode == 2) {
-+                    const size_t step = std::max<size_t>(1, idx.size() / 200);
-+                    int n_miss = 0;
-+                    for (size_t k = 0; k < idx.size() && n_miss <= 2; k += step) {
-+                        const uintptr_t a0 = (base + (size_t) idx[k] * row_size) & mask;
-+#if defined(__APPLE__)
-+                        char v = 0;
-+#else
-+                        unsigned char v = 0;
-+#endif
-+                        // a page mincore cannot report counts as missing, so the advise below still runs
-+                        if (mincore((void *) a0, (size_t) page, &v) != 0 || (v & 1) == 0) {
-+                            n_miss++;
-+                        }
-+                    }
-+                    advise = n_miss > 2;
-+                }
-+                if (advise) {
-+                    uintptr_t prev_page = 0;
-+                    for (const int32_t r : idx) {
-+                        const uintptr_t a0 = (base + (size_t) r * row_size) & mask;
-+                        const uintptr_t a1 = base + (size_t) r * row_size + row_size;
-+                        if (a0 != prev_page) {
-+                            madvise((void *) a0, a1 - a0, MADV_WILLNEED);
-+                            prev_page = a0;
-+                        }
-                     }
-                 }
-             }
+             if (page > 0) {
+                 const uintptr_t base  = (uintptr_t) tab->data;
 -- 
 2.53.0
 
