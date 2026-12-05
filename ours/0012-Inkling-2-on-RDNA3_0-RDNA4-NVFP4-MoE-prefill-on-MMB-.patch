@@ -2922,10 +2922,10 @@ index bd69b58656..064bf03099 100644
          if constexpr (type == GGML_TYPE_IQ4_NL && !CFUSE) {
              if (pf4nl) {
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index ad483183c2..b958de2168 100644
+index bda9e2ffdd..42e6835c27 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -2314,19 +2314,25 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -2337,19 +2337,25 @@ void ggml_cuda_mul_mat_vec_q(
          }
      }
  
@@ -2955,7 +2955,7 @@ index ad483183c2..b958de2168 100644
              GGML_ASSERT(ctx.mwr_fold_ids != nullptr);
              fusion_local.red_ids        = (const int32_t *) ctx.mwr_fold_ids->data;
              fusion_local.red_ids_stride = (uint32_t) (ctx.mwr_fold_ids->nb[0] / sizeof(int32_t));
-@@ -3600,6 +3606,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3623,6 +3629,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
  
  // MoE down fold: ffn_moe_weighted = moe_down * topk_weights.  Fold the MUL into the matmul epilogue
  // via the x_scale_channel_dst path.  Returns 1 when fused.  GGML_CUDA_DISABLE_MOE_DOWN_FOLD=1 off.

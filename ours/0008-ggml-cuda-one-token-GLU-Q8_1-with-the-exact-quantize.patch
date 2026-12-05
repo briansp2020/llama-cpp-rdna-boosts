@@ -267,7 +267,7 @@ index cddbe73b01..bd69b58656 100644
              static const int pfiq_u = getenv("GGML_CUDA_MOE_PFIQ_U") ? atoi(getenv("GGML_CUDA_MOE_PFIQ_U")) : 2;
              if (pfiq_u == 2) { kern = dedup ? mul_mat_vec_q_moe<type, RPB, CFUSE, false, 2, true> : mul_mat_vec_q_moe<type, RPB, CFUSE, false, 2>; }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 73819428af..660340bc68 100644
+index 965678dd06..4ff2de725f 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1139,7 +1139,7 @@ static __device__ __forceinline__ float mmvq_gdn_epi(const float v, const int se
@@ -319,7 +319,7 @@ index 73819428af..660340bc68 100644
              ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit<type, c_ncols_dst, true, small_k, halve_iters, rows_per_block, long_k, small_m>, launch_params,
                   vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
                   channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
-@@ -2062,6 +2079,7 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -2085,6 +2102,7 @@ void ggml_cuda_mul_mat_vec_q(
                  fusion_local.glu_q8 = (block_q8_1 *) q8;
                  fusion_local.glu_q8_cnt = ctx.moe_glu_q8_counters();
                  fusion_local.glu_q8_stride_channel = (uint32_t) (ne0_padded/QK8_1);
@@ -327,7 +327,7 @@ index 73819428af..660340bc68 100644
                  fusion_local.glu_q8_stride_token   = (uint32_t) (dst->ne[1]*ne0_padded/QK8_1);
              }
              // the shared-expert lane too (its counters after the routed lanes'): the shared down projection then skips
-@@ -3773,9 +3791,13 @@ int ggml_cuda_match_shared_expert_try_fuse(ggml_backend_cuda_context & ctx, cons
+@@ -3796,9 +3814,13 @@ int ggml_cuda_match_shared_expert_try_fuse(ggml_backend_cuda_context & ctx, cons
  // GLU -> Q8_1 for a MUL_MAT_ID consumer: the conditions under which ggml_cuda_mul_mat_id hands it to the MoE MMVQ path
  // (which quantizes src1 through the Q8_1 cache).  src1->ne[1] is the expert count here, not the batch, so the dense
  // MMVQ band check does not apply.

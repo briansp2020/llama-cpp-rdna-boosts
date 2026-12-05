@@ -256,7 +256,7 @@ index 1697cc14e1..57266a2d86 100644
  static size_t ggml_backend_meta_inner_extent(const struct ggml_tensor * tensor, int skip_dim) {
      size_t extent = 0;
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 9e08996af7..657d0875ad 100644
+index 4480a91072..b1f2019824 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -1568,6 +1568,11 @@ struct ggml_backend_sched_split {
@@ -271,7 +271,7 @@ index 9e08996af7..657d0875ad 100644
  };
  
  // The staging transport's buffer count is at most GGML_SCHED_PIPE_MAX_BUFS (the scheduler's per-buffer arrays are
-@@ -2054,6 +2059,29 @@ static bool sched_pf_prefetch_on() {
+@@ -2060,6 +2065,29 @@ static bool sched_pf_prefetch_on() {
      return on;
  }
  
@@ -301,7 +301,7 @@ index 9e08996af7..657d0875ad 100644
  static int64_t sched_moe_cache_band(ggml_backend_t backend) {
      return backend->iface.moe_cache_band != NULL ? backend->iface.moe_cache_band(backend) : 8;
  }
-@@ -2423,6 +2451,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2429,6 +2457,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
          }
          split->i_start = 0;
          split->n_inputs = 0;
@@ -309,7 +309,7 @@ index 9e08996af7..657d0875ad 100644
          int cur_backend_id = split->backend_id;
          // wip/moe-expert-cache: the layer of the routed expert weights the current split already owns.
          // Used to keep the gate/up/down (and the GLU between them) of ONE layer in one split - see the
-@@ -2449,6 +2478,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2455,6 +2484,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
              // `MOE_EXPERT_CACHE_MIB=0` (streamed) arm of 35B-A3B Q8_0 reads different text from the
              // arena arm, while r327 -- which has this condition -- reads one text on both.
              int  next_moe_layer = -1;
@@ -317,7 +317,7 @@ index 9e08996af7..657d0875ad 100644
              if (node_backend_id == cur_backend_id && split->n_inputs > 0) {
                  for (int j = 0; j < GGML_MAX_SRC; j++) {
                      struct ggml_tensor * src = node->src[j];
-@@ -2470,7 +2500,13 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2476,7 +2506,13 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                              // layer change still lets the input copies be reused across layers).
                              // `ggml_backend_offload_op` is true for a decode `MUL_MAT_ID` exactly when the
                              // cache is enabled (the CUDA offload relaxation), so it is the cache-active test.
@@ -332,7 +332,7 @@ index 9e08996af7..657d0875ad 100644
                                  ggml_backend_offload_op(sched->backends[cur_backend_id], node);
                              if (cache_op) {
                                  const int L = moe_name_layer(src);
-@@ -2496,6 +2532,8 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2502,6 +2538,8 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                                  if (!(cur_moe_layer >= 0 && L == cur_moe_layer) || staged_here) {
                                      need_new_split  = true;   // first routed op of a new layer, or a re-stage
                                      next_moe_layer  = L;
@@ -341,7 +341,7 @@ index 9e08996af7..657d0875ad 100644
                                  }
                              } else {
                                  need_new_split = true;
-@@ -2534,6 +2572,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2540,6 +2578,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                  }
              }
  
@@ -352,7 +352,7 @@ index 9e08996af7..657d0875ad 100644
              if (node_backend_id != cur_backend_id || need_new_split) {
                  split->i_end = i;
                  i_split++;
-@@ -2551,6 +2593,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2557,6 +2599,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                  split->backend_id = node_backend_id;
                  split->i_start = i;
                  split->n_inputs = 0;
@@ -360,7 +360,7 @@ index 9e08996af7..657d0875ad 100644
                  cur_backend_id = node_backend_id;
                  cur_moe_layer = next_moe_layer;   // -1 unless this split starts at a routed op
              }
-@@ -3161,6 +3204,11 @@ static int sched_pipe_choose_bufs(ggml_backend_sched_t sched, const char ** sour
+@@ -3167,6 +3210,11 @@ static int sched_pipe_choose_bufs(ggml_backend_sched_t sched, const char ** sour
  // Does this split carry a host-resident weight that would be STAGED (a gatherable input is left to the gather)?
  static int sched_pipe_split_set(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split,
                                size_t * bytes) {
@@ -372,7 +372,7 @@ index 9e08996af7..657d0875ad 100644
      int n = 0;
      size_t total = 0;
      ggml_backend_t split_backend = sched->backends[split->backend_id];
-@@ -3947,7 +3995,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -3987,7 +4035,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
          // wip/flash-next-prefill: in PIPELINE mode the split input IS an offset inside the current buffer -- wait
          // for that buffer's fill, point the input at it, and consume it in place.  No lookup, no drain, and the
          // capture-safety width check below.

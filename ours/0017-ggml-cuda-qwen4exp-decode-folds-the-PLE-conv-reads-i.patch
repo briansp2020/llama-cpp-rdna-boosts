@@ -153,7 +153,7 @@ index 7e18fbb52a..9269ce3eda 100644
                  }
                  // the one-kernel GDN conv step (gdn-conv-store.cu) reads x and the state until it writes the q / k norm outputs
 diff --git a/ggml/src/ggml-cuda/hc-mix.cu b/ggml/src/ggml-cuda/hc-mix.cu
-index 91c3da6d7a..8e321a4f84 100644
+index e3d083242e..e01a3c7b3f 100644
 --- a/ggml/src/ggml-cuda/hc-mix.cu
 +++ b/ggml/src/ggml-cuda/hc-mix.cu
 @@ -19,6 +19,8 @@
@@ -289,7 +289,7 @@ index 91c3da6d7a..8e321a4f84 100644
              }
              dt[col] = xr[k];
              tmp += xr[k]*xr[k];
-@@ -1573,7 +1636,8 @@ static __global__ void __launch_bounds__(4*32, 1) hc_mix_bf16_up_collapse2(
+@@ -1676,7 +1739,8 @@ static __global__ void __launch_bounds__(4*32, 1) hc_mix_bf16_up_collapse2(
      }
  }
  
@@ -299,7 +299,7 @@ index 91c3da6d7a..8e321a4f84 100644
      const ggml_tensor * x        = dst->src[0];
      const ggml_tensor * w_norm   = dst->src[1];
      const ggml_tensor * w_down   = dst->src[2];
-@@ -1623,14 +1687,15 @@ static void ggml_cuda_op_hc_mix_bf16(ggml_backend_cuda_context & ctx, ggml_tenso
+@@ -1726,14 +1790,15 @@ static void ggml_cuda_op_hc_mix_bf16(ggml_backend_cuda_context & ctx, ggml_tenso
          const ggml_tensor * block_out = comb->src[1];
          const ggml_tensor * inject    = comb->src[2];
          const ggml_cuda_kernel_launch_params launch_params = {dim3(hc, n_tokens), dim3(1024), 0, stream};
@@ -317,7 +317,7 @@ index 91c3da6d7a..8e321a4f84 100644
          const ggml_cuda_kernel_launch_params launch_params = {dim3(hc, n_tokens), dim3(1024), 0, stream};
          ggml_cuda_kernel_launch(hc_mix_rms_gamma_quant, launch_params,
                  (const float *) x->data, (const float *) w_norm->data, xn, (block_q8_1 *) nullptr, (int) n_embd, eps,
-@@ -1717,7 +1782,8 @@ static void ggml_cuda_op_hc_mix_bf16(ggml_backend_cuda_context & ctx, ggml_tenso
+@@ -1820,7 +1885,8 @@ static void ggml_cuda_op_hc_mix_bf16(ggml_backend_cuda_context & ctx, ggml_tenso
  
  // Q8_0 hc weights.  comb != nullptr: the HC_COMBINE whose result is x (ggml_cuda_hc_combine_mix_fusable), computed
  // here together with the norm (hc_mix_combine_rms_gamma_q8) instead of by its own launch.
@@ -327,7 +327,7 @@ index 91c3da6d7a..8e321a4f84 100644
  
  void ggml_cuda_op_hc_mix(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      if (dst->src[2]->type == GGML_TYPE_BF16) {
-@@ -1727,7 +1793,8 @@ void ggml_cuda_op_hc_mix(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+@@ -1830,7 +1896,8 @@ void ggml_cuda_op_hc_mix(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      ggml_cuda_op_hc_mix_q8(ctx, dst);
  }
  
@@ -337,7 +337,7 @@ index 91c3da6d7a..8e321a4f84 100644
      const ggml_tensor * x         = dst->src[0];
      const ggml_tensor * w_norm    = dst->src[1];
      const ggml_tensor * w_down    = dst->src[2];
-@@ -1837,14 +1904,15 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
+@@ -1940,14 +2007,15 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
          const ggml_tensor * block_out = comb->src[1];
          const ggml_tensor * c_inject  = comb->src[2];
          const ggml_cuda_kernel_launch_params launch_params = {dim3(hc, n_tokens), dim3(1024), 0, stream};
@@ -355,7 +355,7 @@ index 91c3da6d7a..8e321a4f84 100644
          const dim3 block_nums(hc, n_tokens);
          const dim3 block_dims(1024);
          const ggml_cuda_kernel_launch_params launch_params = {block_nums, block_dims, 0, stream};
-@@ -2152,14 +2220,135 @@ bool ggml_cuda_hc_combine_mix_fusable(const ggml_tensor * comb, const ggml_tenso
+@@ -2308,12 +2376,133 @@ bool ggml_cuda_hc_combine_mix_fusable(const ggml_tensor * comb, const ggml_tenso
          n_embd <= 8*1024;
  }
  
@@ -367,9 +367,9 @@ index 91c3da6d7a..8e321a4f84 100644
      } else {
 -        ggml_cuda_op_hc_mix_q8(ctx, mix, comb);
 +        ggml_cuda_op_hc_mix_q8(ctx, mix, comb, shg);
-     }
- }
- 
++    }
++}
++
 +// The shared-expert gate chain at i -- MUL_MAT(w F32 [K, 1], y) -> UNARY(SIGMOID) -> MUL(x, .) -> ADD(r, .) -- whose ADD
 +// is the block_out of an HC_COMBINE that the combine+mix fusion takes: the index of that HC_COMBINE (and of the HC_MIX
 +// in *mix_idx), or -1.  Structure only, so graph_optimize can keep the chain's inputs alive until the combine.
@@ -486,14 +486,12 @@ index 91c3da6d7a..8e321a4f84 100644
 +            seen[nt > 1] = true;
 +            GGML_LOG_INFO("hc_shexp_fold: %s %s tokens %d K %d\n", comb->name, ggml_type_name(mix->src[2]->type), (int) nt, (int) K);
 +        }
-+    }
+     }
 +    ggml_cuda_op_hc_combine_mix(ctx, comb, mix, &shg);
 +    return j - i;
-+}
-+
+ }
+ 
  void ggml_cuda_op_hc_combine(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-     const ggml_tensor * residual  = dst->src[0];
-     const ggml_tensor * block_out = dst->src[1];
 diff --git a/ggml/src/ggml-cuda/hc-mix.cuh b/ggml/src/ggml-cuda/hc-mix.cuh
 index 457eb3e55d..06c73ead04 100644
 --- a/ggml/src/ggml-cuda/hc-mix.cuh
@@ -621,7 +619,7 @@ index 3b5a6adec9..f0dd51bd24 100644
 +// mul_mat_vec_f's block size for a row of ncols values (the launch's own picker)
 +int64_t ggml_cuda_mmvf_block_size(int64_t ncols, int cc, int warp_size);
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index b958de2168..23740d9b34 100644
+index 42e6835c27..dedce407ec 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -4,6 +4,9 @@
@@ -634,7 +632,7 @@ index b958de2168..23740d9b34 100644
  #include "quantize.cuh"
  #include "unary.cuh"
  #include "vecdotq.cuh"
-@@ -2512,7 +2515,7 @@ void ggml_cuda_op_ssm_gate_beta(
+@@ -2535,7 +2538,7 @@ void ggml_cuda_op_ssm_gate_beta(
          ggml_backend_cuda_context & ctx,
          const ggml_tensor * src0_alpha, const ggml_tensor * src0_beta, const ggml_tensor * src1,
          const ggml_tensor * dt, const ggml_tensor * ssm_a,
@@ -643,7 +641,7 @@ index b958de2168..23740d9b34 100644
      GGML_ASSERT(src0_alpha->type == GGML_TYPE_Q8_0 && src0_beta->type == GGML_TYPE_Q8_0);
      GGML_ASSERT(src1->type == GGML_TYPE_F32 && dst_gate->type == GGML_TYPE_F32 && dst_beta->type == GGML_TYPE_F32);
      GGML_ASSERT(src0_alpha->ne[0] == src0_beta->ne[0] && src0_alpha->ne[1] == src0_beta->ne[1]);
-@@ -2565,7 +2568,8 @@ void ggml_cuda_op_ssm_gate_beta(
+@@ -2588,7 +2591,8 @@ void ggml_cuda_op_ssm_gate_beta(
      // wip/nwarps: this kernel replaces the standalone dense mmvq weight launch, so it takes
      // the same row-scoped nwarps (M = the weight's row count; the launch dims of the kernel
      // it replaces are chosen by calc_nwarps_weight(..., small_m) in mul_mat_vec_q_switch_ncols_dst).
@@ -653,7 +651,7 @@ index b958de2168..23740d9b34 100644
      const int nwarps = calc_nwarps_weight(GGML_TYPE_Q8_0, ncols, get_device_table_id(cc), long_k, small_m);
      const dim3 block_nums(nrows);
      const dim3 block_dims(32, nwarps);
-@@ -3684,6 +3688,146 @@ int ggml_cuda_moe_down_fold_try_fuse(ggml_backend_cuda_context & ctx, const ggml
+@@ -3707,6 +3711,146 @@ int ggml_cuda_moe_down_fold_try_fuse(ggml_backend_cuda_context & ctx, const ggml
      }
      return 0;
  }
