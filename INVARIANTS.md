@@ -2486,3 +2486,227 @@ call site, block `0001` (F1) the `ggml_cuda_rdna3_wave_stall_pad()` helper.  `re
    model-side change), as r428 did for the gemma4 fusions; RDNA2/CDNA and the non-AMD backends stay off (`=1` is the
    escape hatch).  `-sm tensor` cannot be an arm for this model: upstream refuses `LLAMA_SPLIT_MODE_TENSOR` for
    `inkling2_loop`, so the split arms are layer-split (1 GPU and 2 GPUs, text identical).
+
+## r431 (2026-12-04, issue #422 + the issue #423 measurements, release r431, `WORKLOG.md` 261204.017) — a scheduler copy tensor's `data` pointer is PASS state: the staging pipeline's repoint must be undone, and the expert cache hid the omission for a release
+
+1. **`ggml_backend_sched_copy_input` mutates a PERSISTENT tensor for the benefit of ONE pass.**  The pipeline points a
+   split input's copy tensor at its ring slot (`input_cpy->data = pipe_base + off`) so the consumer reads the staged
+   bytes in place.  The copy tensor is cached by the scheduler, keyed by (input, backend, copy slot), and is reused by
+   every later graph -- so the pointer is per-pass state that must be restored, exactly like the Meta staging path's
+   redirect restore.  `sched_pipe_unrepoint()` puts back the recorded pointer once the split's compute is ENQUEUED (the
+   launcher has read it, and a captured graph is never repointed: the repoint is gated on the capture-safe width).
+2. **The failure signature is `hipMemcpyAsync: invalid argument`, and its tell is `data` outside the tensor's own
+   buffer.**  With the pointer left in the ring, a later non-staged pass copies the expert table to `ring + expert_off`;
+   once the ring is released at decode that range is not mapped, so the upload is refused (not a segfault, and not a
+   wrong answer).  `ggml_backend_tensor_alloc` asserts placement inside the buffer at allocation, so an out-of-range
+   `data` can only have been written after allocation: the repoint is the only mutation of that field in
+   `ggml-backend.cpp`.
+3. **`pipe_cur` must be `-1` for a split the pipeline does not stage.**  It was only assigned for staged splits, so a
+   serial split read (and could repoint) the buffer a PREVIOUS split had filled.  Both lookups now refuse `-1`.
+4. **The expert cache masks this class of defect, so a gate must run with it OFF.**  With `MOE_EXPERT_CACHE_MIB` armed,
+   the take-over serves the routed op and the whole-table upload never runs; with it explicitly `0` (a documented kill
+   switch) the upload is the only path, and every build up to r430 aborted on the FIRST prefill (35B-A3B Q4_K_M
+   `-ncmoe 20` at `-p 64`, Inkling IQ3_S `-ncmoe 6`).  `gate-host-pool.sh`'s new `cacheoff` arm is the oracle: it must
+   run, must print NO `MoE expert cache (auto)` line (non-vacuity) and must give `ref`'s text byte for byte.  **A kill
+   switch that no gate exercises is a configuration nobody has run.**
+5. **The fix is inert where the transport does not exist**, which is what makes the bit-identity claim cheap: `pipe_on`
+   is false on a CPU-only build and on any backend without the stage slots, and same-seed greedy text is unchanged on
+   single-device, resident-dense and 3-GPU `-sm tensor`/`-sm layer` arms alike (measured pre/post on six arms).
+
+## r432 (2026-12-05, issue #433, release r432, `WORKLOG.md` 261205.001) — the qwen4exp up path's low rank is a DISPATCH KEY, and a merged HC weight's VIEW nodes hide a fusion from an `i + 1` matcher
+
+1. **A bit-identical fusion's admission is its own failure mode.**  `hc_mix_up_collapse_q8`'s quantize-once path
+   admitted `blocks_up == 10` (low rank 320) only, so Qwen4-35B-A3B's `blocks_up == 8` / `rpb_up == 8` silently took
+   the generic `hc_mix_up_silu_dot<8, 8>` + collapse launches — the same text, 81 extra launches per token.  Nothing
+   observed it: the delivery's own gates compared text, and the shape is worth 5-10 % of decode.  The layer changed the
+   shape's *kernel*, so the observation has to be a **census** (`GGML_CUDA_HC_UP_CENSUS=1`) or an op oracle at the
+   shape (`test-backend-ops` at 2048/4/256, 40/40 and 18/18) — neither existed before r432.
+2. **`QI8_0` is 8, not 32, so `calc_rpb(8)` is 8.**  The item geometry is `n_groups = nwarps*32*vdr/QI8_0 = 64` at
+   vdr 2; `blocks_per_row = 8 < n_groups` gives `rpb = max(ceil(64/8), 64/gcd(8,64)) = 8`.  A row's 8 Q8_0 blocks are
+   `it = 8*i + g` in ONE warp with `lane = 4*kblock + phase`, which is also how the rpb-16 reference blocks of
+   `hc_mix_up_collapse_q8` reduce them (`8*warp + g` and `8*warp + g + 64` -> rows `warp` and `warp + 8`).  That is why
+   the 8/2 instantiation is exact: same item -> thread map, same leaves `0.0f + dot`, same butterfly, same warp-0 +
+   1..7 sum.
+3. **The rows kernels' hard-coded butterfly is only the double-precision of one arm.**  Both (`_rows` for 320 and
+   `_rows8` for 256) keep the g-levels in registers and the phase levels in two lane xors, i.e. the offsets 16,8,4,2,1
+   order of the RDNA DPP arm and of the plain `__shfl_xor` fallback.  `-DGGML_HIP_WARP_REDUCE_UPSTREAM` applies
+   1,2,4,8,16 and moves the last bits, so that build must take the reference-block emulation (which calls
+   `warp_reduce_sum<32>`, i.e. the compiled arm).  The gap was latent on the 320 kernel before r432 and is now a
+   compile-time gate, not a note.
+4. **A post-#31028 merged `[hc_down | hc_inject]` tensor puts two `ggml_view_2d` nodes between HC_COMBINE and HC_MIX**,
+   so a matcher that looks at `nodes[i + 1]` fuses only the head mixer (1 of 80 per token on Qwen4-35B-A3B).  The
+   idiom is the one `hyperconn.cu`/`gated_delta_net.cu` already use: step over `ggml_cuda_is_view_or_noop()` non-empty
+   nodes and return `k - i`, so the graph loop advances past every node the fusion consumed.  The fused kernel is
+   bit-identical to the chain (`gate-hc-fusions.sh`: every HARD arm one text on this file), and
+   `GGML_CUDA_FUSE_HC_COMBINE_MIX=0` is the control.
+5. **A verifier's own arm list is a shape gate.**  32 unit cases, 1k/32k teacher-forced logits, greedy server texts and
+   a 500k-token haystack all passed on the reporter's box and none of them is a *delivery* gate: the delivery's oracle
+   for this class is the op test at the shape plus `gate-hc-fusions.sh` on a real GGUF, and the draft-acceptance line
+   (identical to the last digit, 17/89, same per-position rates) is the cheapest verify-band proof there is.
+
+## r433 (2026-12-05, the KV-type campaign, release r433, `WORKLOG.md` 261205.002) — a KV cache type is chosen on measured quality-per-byte at DEPTH, and its KLD grows faster the coarser it is
+
+The evidence is `benchmarks/2026-12-05-kv-type-size-speed-quality.md`; the decision it supports is r433's cut of
+`GGML_CUDA_FA_QUANTS` from nine diagonal pairs to seven (`q4_1`, `q5_0` dropped).
+
+1. **A KV-type comparison at short context ranks nothing.**  Same build, same 16,374 scored tokens, only the
+   cache depth changed (mean KLD vs an f16-cache base, Qwen3.5-4B Q8_0 / wikitext): q4_0 0.00614 at 2k ->
+   **0.01138** at 16k (**+85 %**), iq4_nl 0.00589 -> 0.00743 (+26 %), q8_0 0.00077 -> 0.00092 (+19 %).  The
+   divergence compounds with depth and compounds *faster for the coarser types*, so a near-tie at a short
+   cache (iq4_nl vs q4_0 are within 4 % at 2k) is not a tie at long context (35 % apart at 16k).  Measure at
+   the depth the user runs; `gate-prefill-logits.sh --kv` recorded at `-c 512` cannot rank cache types.
+2. **Perplexity is noise-limited for this class; KLD is the instrument.**  At 65,536 scored tokens on a 4B the
+   PPL standard error is +-0.18 and every type lands within 0.5 % of f16; an earlier pass of this campaign on
+   PPL alone read `iq4_nl` as the *worst* 4-bit type, and the KLD contradicts it (it is the best at 4.5 bpw).
+   A type ranking needs `llama-perplexity --kl-divergence --kl-divergence-base <f16 base>`, not PPL.
+3. **The quality ordering is not monotone in bits, and the codebook matters.**  At 16k depth: iq4_nl (4.5 bpw)
+   0.00743 < q4_1 (5.0) 0.00998 and < q4_0 (4.5) 0.01138, i.e. the non-linear 16-entry codebook beats a linear
+   scale at equal or fewer bytes; q5_0 (5.5) 0.00596 is beaten by q5_1 (6.0) 0.00278; f8_e4m3 (8.0) 0.00285 is
+   q5_1's quality at 33 % more memory.  `bf16` is **not** lossless (0.00081, = q8_0's 0.00092 at 1.9x the bytes).
+4. **Decode speed at depth is not monotone in bits either — kernel coverage decides.**  27B Q4_K_M, 2 GPUs
+   `-sm tensor`, tg128 @ d98304: q8_0 **27.73** > q4_1 27.49 ~ q4_0 27.43 > q5_1 26.60 > q5_0 25.98 > iq4_nl
+   25.22 > f16 25.04.  q8_0 is fastest because it is the only pair with the band's `fetch-ahead` variant
+   compiled (3 TUs); among the rest the order tracks dequant cost (q4_0's linear scale < iq4_nl's codebook).
+   Every quantised type beats f16 at depth (smaller footprint = less DRAM traffic); at d0 all seven are
+   33.7-34.1 t/s, so a short-context speed benchmark distinguishes nothing either.
+5. **The band's fetch-ahead payoff tracks BYTES PER KV ROW, so it cannot fix a 4.5-bpw type.**
+   `archive/work/fa-band-fetch-ahead-quant/` widened it to iq4_nl (3 TUs, symbols verified) and measured
+   **+1.1 %** (25.46 +- 0.01 against 25.18 +- 0.02, interleaved `-r 5`, text byte-identical, prefill flat).
+   q8_0's rows are 272 B against 144 B for a 4.5-bpw type, so q8_0 has 1.9x the bytes to overlap and its kernel
+   is latency-bound (the variant was ~13 % there) while the 4.5-bpw kernel is dequant/issue-bound.  Widening a
+   variant predicate is not a way to close a dequant gap; q4_0 (also 144 B rows) would gain the same ~1 %.
+6. **The pair set is a compile-and-file cost, not a VRAM cost, and changing it is a full-backend rebuild.**
+   gfx1201-only, same box/command set: 220 -> **172** FA template TUs and 363 -> **315** `ggml-cuda` TUs,
+   `libggml-hip.so` 641.0 -> **505.6 MB** (the image's five pairs read 401.9 MB), a clean build 7m47s / 118 min
+   CPU.  The per-pair `GGML_CUDA_FA_<K>_<V>` defines are `add_compile_definitions` (target-global), so *any*
+   change to `GGML_CUDA_FA_QUANTS` invalidates ccache for every backend TU, not just the FA ones — decide the set
+   once, and never iterate it to compare arms.
+7. **A dropped pair is still the r404 class for whoever uses it, which is why the cut stops where a measurement
+   does.**  r433 drops only the two types that are dominated on every axis (`q4_1`: 11 % more KV than iq4_nl for
+   a 34 % higher KLD, no speed difference; `q5_0`: beaten by q5_1 on size, quality and 2.4 % decode).  An
+   uncompiled pair costs the F16-staging fallback (-22.4 % decode at d98304 on the issue-#412 shape), so the
+   pairs a consumer has a reason to pick stay compiled even when a sibling is better.
+8. **The working `~/llama.cpp` chain can be OLDER than the delivery repo, and exporting from it silently drops
+   the previous release's amendments.**  The r433 cut was first exported from a chain still at r431 (the box had
+   been measuring on it while `main` moved to r432), and the result lost r432's block-0010 amendment (`HC_UP_FUSE_K1`,
+   `HC_UP_ROWS8`, `GGML_CUDA_HC_UP_CENSUS`, and 8 lines of its `test-backend-ops.cpp` hunk) while the *tree*
+   check still passed, because the canonical apply and the working chain agreed with each other.  The file-set
+   reconciliation (`check-rung-file-sets.py`, gate 38) was the only thing that saw it — `3 LOSS + 1 SHRUNK` —
+   which is exactly the class it was built for.  **Rule:** before amending a block, rebuild the working chain
+   from the CURRENT `patches/` at `release.json.base` (`git checkout <base>` + `scripts/apply-all.sh`), never
+   continue from the chain a previous session left; and read the rung check's `defines`/`envs` counts, not just
+   its final OK.
+
+## no release (2026-12-05, issue #434, `WORKLOG.md` 261205.003) — a small host<->device copy costs what the PLATFORM charges for the handoff, and on Linux that is the destination's host-memory SHAPE; the ring's snapshot-at-issue contract is a scheduler fact nothing in the interface can state
+
+1. **The reporter's number is a platform number, and it does not reproduce here.**  Issue #434 (Windows HIP, TheRock
+   10.3, RX 7900 XTX / gfx1100) measures 40-70 us of copy-engine handoff per small copy: one CPU-layer round trip
+   (H2D + a small kernel + D2H, synced per iteration) is **331 us** with DMA copies, 245 us with copy KERNELS through a
+   pinned host range's device alias, and 232 us with no transfer at all.  Measured on gfx1201 / ROCm 10.2.0
+   (1 x R9700, 2026-12-05) the same round trip is **28.8 us** (DMA) / 32.0 us (kernel) / 27.9 us (no transfer) at
+   4 KiB, i.e. the marginal cost of the transfer is **0.98 us** with DMA and **4.14 us** with a kernel copy, and the
+   enqueue-only cost of two back-to-back copies is 5.9 us (DMA) against 11.7 us (kernel).  So on Linux the copy engine
+   IS the cheapest transport for a small copy, and the kernel-through-the-alias arm is a ~4x regression on the copy
+   itself.  **A shape or transport conclusion never transfers across the Windows/Linux line**: say which platform a
+   per-copy number came from (`ENVIRONMENT.md`/`DIAGNOSTIC.md` numbers and the campaign records alike).
+2. **What DOES transfer is the host-memory shape of the DESTINATION.**  Same box, 16 KiB: a D2H into a PINNED
+   destination is 20.6 us and into a PAGEABLE one (`malloc`, i.e. what the CPU buft is) 31.9 us, +11.3 us per copy;
+   H2D is neutral (pageable 19.5 vs pinned 18.9); a bounce (DMA into the pinned chunk, sync, host memcpy) is 19.2 us;
+   and 16 copies batched into pinned slots behind ONE sync, then memcpy'd out, are **5.0 us per copy**.  This is the
+   same lever `wip/host-memory-unification` owns at bulk size (its §S3.9 arm moves staged decode 16.5 -> 24.7 t/s and
+   the copy overlap 62.7 % -> 86.5 % by changing only the loader's host allocation), and issue #434 is its
+   **latency-bound regime**: a handful of KiB per decoded token, per hosted layer, where per-copy overhead and the
+   destination's residency dominate and bandwidth does not matter.  A shape that wins the bulk number can lose this
+   one (dropping the async-upload ring is exactly that trade).
+3. **The async D2H read is the one site in the tree with NO shape policy.**  `ggml_backend_cuda_get_tensor_async`
+   (the prefetch a CPU split's input arrives through) is a bare `cudaMemcpyAsync` D2H, with no bounce and no residency
+   rule, while its synchronous neighbours (`ggml_backend_cuda_buffer_get_tensor`, `ggml_cuda_rows_to_host` with
+   `sync = true`) have bounced through the per-device pin chunk since `GGML_CUDA_BOUNCE_MIN` (the r-`bounce` finding:
+   a pageable host copy runs at ~2 GB/s, and a small one still costs ~25 us 1-D / ~57 us 2-D on gfx1201).  It is the
+   one place where a pageable destination is the DEFAULT, so it is where item 2's +11.3 us is paid.  Owed to the
+   campaign, not fixed here (`wip/host-memory-unification/README.md` §8.2, U7).
+4. **The async-upload ring SNAPSHOTS a host source at issue, and the scheduler pays a full drain because nothing says
+   so.**  `ggml_backend_cuda_set_tensor_async`'s ring path memcpys the caller's bytes into its slot BEFORE it returns
+   (which is why the fast host-input path is safe at all), but the backend interface cannot express that, so the
+   scheduler's only safe reading of `caps.fast_async_host_input` is upstream's conservative one: the input copy
+   reports a pending host read and the caller runs `ggml_backend_synchronize(split_backend)`.  Measured on
+   `-ncmoe 8` (Qwen3.6-35B-A3B Q3_K_M, 1 GPU): **2 full drains per decoded token**, 133 of them and **539 ms of host
+   time across a 64-token decode** — and **0.0 % end to end** (`llama-bench` tg128 105.39 +- 0.43 against
+   105.42 +- 0.58 t/s; pp512 4871 +- 213 against 4915 +- 197, both inside each other's interval) because the GPU is the
+   limit on this box and the host simply waits somewhere else.  Do NOT "fix" that by dropping the drain: the r90
+   defect class is exactly a source rewritten while a copy still reads it.  The fix is an interface statement of the
+   contract (a capability the backend can answer, plus the synchronous fallback when its ring cannot be armed), and it
+   belongs to the campaign's U7 — where the ring is being re-shaped, so the contract must survive the re-shape.
+5. **Zero-byte split inputs are real and currently paid for.**  33 of them in a 32-token `-ncmoe 8` decode
+   (~1 per graph on shapes with an empty routing tensor), each a `set_tensor_async` of size 0 into the ring: an
+   enqueue of nothing.  They are inert on the compute side (nothing to copy), so skipping them is a safe cleanup; it is
+   NOT a fix for issue #434 (the reporter's `GGML_SCHED_FASTXFER` bit 1) and it is not shipped by this entry.
+
+## r434 (2026-12-05, GitHub issue #435, release r434, `WORKLOG.md` 261205.004) — a memory-fit check compares what the load makes RESIDENT, not what the FILE holds; and a kill switch that is read after a refusal cannot avoid it
+
+1. **The GTT store's fit arithmetic summed `weights_map`, i.e. the file.**  A tensor the arch marks
+   `TENSOR_READ_LAZY` under a mode that really reads its rows on demand is served from the read-only model
+   mapping, so its pages are *reclaimable page cache* and belong to neither `weights_total` nor the shortfall it
+   feeds.  Measured on a 26 GiB ceiling + 8 MiB `RLIMIT_MEMLOCK` (the reporter's 30 GiB box, scaled: Qwen4-35B-A3B
+   UD-IQ4_NL, whose shard 2 is `per_layer_token_embd.weight` alone): the file's weights read **31558.1 MiB** and
+   both refusals fire (the lock policy's `shortfall 7596.5 MiB`, and `weights_total > fit_cap_now` when the store is
+   off), while the RESIDENT total is **20005.1 MiB of 23961.6 MiB** (10986.6 MiB on demand + 566.4 MiB of
+   `blk.40.*`, an in-file MTP head the load did not ask for) and the load runs.  Text is byte-identical to the
+   unconstrained arm and to the r433 build (`651 chars sha=0a6147fd1039`), and the dense 4B anchor
+   (`1c5d32ac537d`) is unchanged.
+2. **The exclusion is MODE-gated, never name-gated.**  `off` (read into RAM) and `mlock`/`mlockr` (populated and
+   pinned) make the whole table resident, and both must still be charged in full: at the same 26 GiB ceiling they
+   read 30991.7 MiB and refuse, which is correct because 30.9 GiB cannot fit 23.96 GiB.  A NAME alone is not the
+   predicate either -- gemma3n builds the same `per_layer_token_embd.weight` as a whole resident table while
+   gemma4/deepseek41/hy_v4_flash/qwen4exp mark it lazy -- so the arch is asked, and a marking the predicate does not
+   know is counted as resident (the safe direction) with one warning.
+3. **A kill switch has to be read where its own brakes are applied.**  `MOE_EXPERT_GTT=0` was consulted only at the
+   store's open, which is *after* the lock policy that can throw, so `=0` changed nothing on the reporter's box and
+   the load still failed.  Reading it at the top of the plan removes the sizing, the lock policy and the arena; it
+   does NOT remove the over-commit refusal for a model whose resident weights do not fit and that has nowhere to
+   stream from (that guard is not a property of the store: 2026-10-19 measured 121 GiB resident + 13 GiB swap), and
+   the refusal then names the switch as the reason instead of advising `-lme`.
+4. **An in-file MTP/nextn head the load does not ask for is skipped, not read.**  With `load_mtp` false and a trunk
+   present, `blk.<n_layer>` and up are `TENSOR_SKIP`, so 566.4 MiB of this file was still counted.  The exclusion
+   is keyed on a trunk existing (a STANDALONE drafter file is all head, and excluding the only tensors a file has
+   would switch the fit check off) and on `load_mtp` (a `--mtp`/speculator load really reads it).
+5. **The excluded bytes are PRINTED.**  The decline/refusal lines carry `(of which X MiB is read on demand from the
+   model mapping and is NOT resident)`, which is what makes the arithmetic checkable from a log: `lazyon`'s
+   `weights` + its note == `lazyoff`'s `weights` (the gate's `lazyon`/`lazyoff` pair, issue #435; the pre-fix binary
+   prints no note at all).
+
+Record: `WORKLOG.md` 261205.004.
+
+## r435 — the RDNA3_0 verify-band two-row policy on the three IQ types (issue #432, block `0003`)
+
+1. **The IQ types gain from the two-row block for a different reason than the K-quants, and by more.**  Q4_K / Q5_K
+   pair with a dense 32-element dot product (`vec_dot_q4_K_q8_1_vdr4_dense`); the three IQ types have no
+   `_vdr4_dense` counterpart, so the submission predicted "little or nothing" and was right about the mechanism and
+   wrong about the size: gfx1100, ROCm 10.2, the 27B's own shapes, n = 2/4/8, us/call one row -> two — IQ3_S
+   `10240x5120` **30.50/42.10/65.42 -> 24.80/31.78/47.67** (-18..-27 %), `17408x5120` 49.28/70.65/111.52 ->
+   40.08/52.26/80.31, `5120x17408` 49.80/69.59/114.15 -> 40.67/52.56/83.41; IQ2_S -18..-21 %; IQ3_XXS -9..-20 % (its
+   dot product is the most expensive of the three).  What pays is that a block reads its **two weight rows once** in
+   addition to the q8_1 columns, which the dense-dot argument does not predict.  End to end (27B UD-IQ3_S, q8_0 KV):
+   `llama-batched-bench` B=1 unchanged, **B=2 +1.9 %, B=4 +8.4 %, B=8 +10..12 %**; MTP decode **+2.5 % / +6.5 %** at
+   `n_max` 2/4; plain tg128 and pp512 unchanged.  Do not size a row-count win from the dot-product argument alone —
+   measure the launch.
+2. **`llama-bench` cannot see a `ncols_dst >= 2` rule at all.**  Its decode step is one token per step at every `-n`,
+   so the verify band (2..`MMVQ_MAX_BATCH_SIZE`) is never launched and a `-p 0 -n 2..8` sweep reads flat in *both*
+   arms — the PR's suggested test would have concluded "a wash" by construction.  The instruments that reach the band
+   are `llama-batched-bench -npl` (B = the column count), an MTP `draft-mtp` verify batch (n_max+1 = the width), and
+   `test-backend-ops perf -o MUL_MAT` at `ne11` 2..8 (this is `benchmarks/mtp-adaptive-methodology.md`'s "llama-bench
+   tg decodes 1 token/step" note applied to a launch-shape rule rather than to a MTP regression).
+3. **The rows-per-block band has a 1024-row floor, and the model arms include it.**  `launch_ksplit` only takes the
+   multi-row launch for an even row count of at least `GGML_MMVQ_RDNA4_WEIGHT_MIN_BLOCKS * 2`; a 27B at 1024 rows
+   (Qwen3.8-27B GQS-RCO-IQ3_S has 7 IQ3_S, 2 IQ3_XXS and 1 IQ2_S such tensors) is exactly on it, so the end-to-end MTP
+   arm above covers the floor rather than only the large shapes — no separate floor sweep is owed while it does.
+4. **A launch-shape rule needs a census, because it is bit-identical.**  `GGML_MMVQ_RDNA3_TWO_ROWS_TRACE=1` now prints
+   `MMVQ_RDNA3_WEIGHT_RPB type=.. nrows=.. cols=.. K=.. rpb=..` for every launch that really takes rpb > 1 (all
+   RDNA3_0 types, not only the new three).  Nothing in the text can tell a build whose rule stopped firing from one
+   that runs it: the review added the line rather than shipping a rule nobody can observe (`GREEDY-PURITY.md` §116's
+   r411 class, the same reason r430's items carry their censuses).
+5. **The rule is RDNA3_0-only and arch-gated in the table, so RDNA4/RDNA3_5 are inert by construction** — the census
+   prints nothing there, and the `#if defined(GGML_USE_HIP)` multi-row instantiation is unchanged (the three IQ types
+   were already instantiated for the multi-row path by RDNA4's own per-type rows, so no new kernel pair is compiled).
+
+Record: `WORKLOG.md` 261205.005, `benchmarks/2026-12-05-r435-rdna3-iq-two-row.md`.

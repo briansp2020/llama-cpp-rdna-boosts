@@ -8,9 +8,38 @@ never contains it.  Only `scripts/apply-all.sh --include-optional` (asks `[y/N]`
 `--include-optional-all` applies it, on top of the verified default tree.
 
 * `0101-mixed-kv.patch` — the artifact.  sha256
-  `a978abf3cd7a794aaaf26af41ab64cfa4a5961a803c90faa332e29288e21684d` (the current cut; every earlier cut is
+  `b5f40e4c86a8318e602bcaa575f011b2b4f7e03af53b6dbd3c2695834f3c9772` (the current cut; every earlier cut is
   recorded below)
-* **r428 re-cut verification (current)**: applies strictly at the **r428** default tree
+* **r434 re-cut verification (current)**: applies strictly at the **r434** default tree
+  `8e669436875a9991269306d41a8c49345b6d9dcb` (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default
+  tip `79a21bc99`, base `81a22ceb7`) with no re-cut needed and the sha256 unchanged -- r434 amends blocks `0012`
+  (`src/llama-model-loader.{h,cpp}`) and `0015` (`src/llama-expert-gtt.cpp`), neither of them this artifact's files,
+  so only the producing tree moves: `5a0fc011057b534eedc4261416c3027c2e63f3e3` alone,
+  `81777b081f20e89b8976fa038990fc3266beaa36` cumulative with `0100` (re-derived by `scripts/validate-set.sh`
+  check 8; gate 47's build was NOT re-run on this cut -- the artifact's hunks are untouched, so the r421 PASS
+  carries).
+* **r433 re-cut verification**: applies strictly at the **r433** default tree
+  `f7786681a90d0de15eac29d181be97a82e4645a6` (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, base
+  `81a22ceb7`) with no re-cut needed and the sha256 unchanged -- r433 amends blocks `0000`
+  (`ggml/CMakeLists.txt`'s `GGML_CUDA_FA_QUANTS` default) and `0017` (`docs/build.md`), neither of them this
+  artifact's files, so only the producing tree moves: `1d2e5a3cab97fb00866c9ee89cc34e7a17b5b4e3` alone,
+  `addb58c2099969ca1371bdcda70a37b3c08117c5` cumulative with `0100` (re-derived by `scripts/validate-set.sh`
+  check 8; gate 47's build was NOT re-run on this cut -- the artifact's hunks are untouched, so the r421 PASS
+  carries).
+* **r432 re-cut verification**: applies strictly at the **r432** default tree
+  `28abd80ee9c95c471284a6da8269950f87ba7558` (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, base
+  `81a22ceb7`) with no re-cut needed -- r432 amends block `0010` only (`ggml/src/ggml-cuda/hc-mix.cu`,
+  `tests/test-backend-ops.cpp`), so the sha256 is unchanged and only the producing tree moves:
+  `28324352b70c0ccccb29bc8c3eb30bc370deb75b` alone, `f5d2d671fc06504a7a4c3e420633fa72b5b85527` cumulative with
+  `0100` (re-derived by `scripts/validate-set.sh` check 8 and built by gate 47).
+* **r431 re-cut verification**: applies strictly at the **r431** default tree
+  `97ed70e88fb785471101e1d6ceada2bf51858950` (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default
+  tip `46188a79d`, base `81a22ceb7`), sha256 `b5f40e4c86a8318e602bcaa575f011b2b4f7e03af53b6dbd3c2695834f3c9772`,
+  producing tree `b9f81f981d60a60fb62cbbf3f7f80dffb1ad741d` alone and
+  `9ebf8ba3d65e1340d0511fd7573a7ee3bad84bf4` cumulative with `0100`.  Re-cut because r431 amends blocks `0012` and
+  `0017`; this artifact's hunks touch neither block's files, so it applied strictly and only context moved
+  (`scripts/validate-set.sh` check 8 re-verifies the trees every run).  Gate 47 (build) is owed on this cut.
+* **r428 re-cut verification**: applies strictly at the **r428** default tree
   `bfcbe3ff5998f6036ceac914e21b045abd82718a` (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default
   tip `96265d6dd`, base `81a22ceb7`), sha256 `a978abf3cd7a794aaaf26af41ab64cfa4a5961a803c90faa332e29288e21684d`,
   producing tree `3977e1559878a3ded50050a3ec940a966e8d976c` alone and

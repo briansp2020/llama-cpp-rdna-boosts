@@ -1,6 +1,24 @@
 # `two-lane-prefill` — `LLAMA_PREFILL_LANES`: consecutive-ubatch prefill overlap
 
-**Optional artifact, not part of the delivery.  Optional block `0100`; RE-CUT onto `r428` (2026-12-04).**
+**Optional artifact, not part of the delivery.  Optional block `0100`; RE-PORTED onto `r431` (2026-12-04).**
+r432 (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
+`28abd80ee9c95c471284a6da8269950f87ba7558`, base `81a22ceb7`): no re-cut needed -- r432 amends block `0010`
+(`ggml/src/ggml-cuda/hc-mix.cu` and `tests/test-backend-ops.cpp`, the issue #433 hyper-connection work), and this
+artifact's own files are untouched.  The same patch applies **strictly** on the new tree and only the producing tree
+moves: sha256 (unchanged) `dfbb2e89d68bd0f11f7181abfef7b843c22877db2faaf9f0c9d352067ce53103`, producing tree
+`12840d04274761aa4aed7450cb678dbdedfa3a23` alone and `f5d2d671fc06504a7a4c3e420633fa72b5b85527` cumulative with
+`0101` (both re-verified by `scripts/validate-set.sh` check 8; gate 47 rebuilt the cumulative tree on this cut).
+r431 (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
+`97ed70e88fb785471101e1d6ceada2bf51858950`, default tip `46188a79d`, base `81a22ceb7`): this cut needed a **re-port**,
+not a re-cut -- the release amends block `0012` in `ggml/src/ggml-backend.cpp` (the pipeline's staged-repoint
+restore), i.e. the scheduler region this artifact's own hunks sit in, so the artifact's patch no longer applied to
+the new tree.  It merged with `git apply --3way` and **no conflict** (the `pipe_ent` struct's context is what moved),
+the artifact's own hunks are unchanged, and the cut is regenerated against the new tree.  sha256
+`dfbb2e89d68bd0f11f7181abfef7b843c22877db2faaf9f0c9d352067ce53103`; producing tree
+`970a15a36f475ed23b8b58d97e06788f6aa5d489` alone and `9ebf8ba3d65e1340d0511fd7573a7ee3bad84bf4` cumulative with
+`0101` (both re-verified by `scripts/validate-set.sh` check 8).  Gate 47 (build) is owed on this cut -- the
+artifact's `copy_input` hunks and the delivery's reject change the same function -- and is run before the next
+promotion attempt.  r428 (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
 r428 (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
 `bfcbe3ff5998f6036ceac914e21b045abd82718a`, default tip `96265d6dd`, base `81a22ceb7`): re-cut because block `0011`
 was amended (PR #402, three more gemma4 decode fusions) and its `ggml-cuda.cu` hunks share this artifact's file --
@@ -126,7 +144,19 @@ are in the PRs; this file records what *this repo* verified, what it measures he
 * `0100-two-lane-prefill.patch` — the artifact.  sha256
   `420c9fd1d0e0524ac5647e70138e59b5e4bf285c501457fcd8afc7900b4eeeb9` (the r369 PORT; every earlier cut is
   recorded below)
-* **r376 re-cut verification (current)**: applies strictly at the r376 default tree `223fbb80b1f2340b9bac698f5da8820d29d8f8f8` (18 official
+* **r434 re-cut verification (current)**: applies strictly at the r434 default tree
+  `8e669436875a9991269306d41a8c49345b6d9dcb` (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default
+  tip `79a21bc99`), sha256 unchanged (`dfbb2e89d68bd0f11f7181abfef7b843c22877db2faaf9f0c9d352067ce53103`).  r434
+  amends blocks `0012` (`src/llama-model-loader.{h,cpp}`) and `0015` (`src/llama-expert-gtt.cpp`), neither of them
+  this artifact's files, so only the producing tree moves: `2553b43ecd6b9acc2ba27d53688d167583645fff` alone,
+  `81777b081f20e89b8976fa038990fc3266beaa36` cumulative with `0101` (`scripts/validate-set.sh` check 8).
+* **r433 re-cut verification**: applies strictly at the r433 default tree `f7786681a90d0de15eac29d181be97a82e4645a6` (18 official
+  blocks `0000`-`0017` + temporary `0300` + `0301`, default tip `22fef3835`), sha256 unchanged
+  (`dfbb2e89d68bd0f11f7181abfef7b843c22877db2faaf9f0c9d352067ce53103`) -- r433 amends blocks `0000`
+  (`ggml/CMakeLists.txt`, the FA pair default) and `0017` (`docs/build.md`), neither of them this artifact's
+  files, so only the producing tree moves: `8a388c23465b13296125b069ddec6c8635eaa704` alone,
+  `addb58c2099969ca1371bdcda70a37b3c08117c5` cumulative with `0101` (`scripts/validate-set.sh` check 8).
+* **r376 re-cut verification**: applies strictly at the r376 default tree `223fbb80b1f2340b9bac698f5da8820d29d8f8f8` (18 official
   blocks `0000`-`0017` + temporary `0300`, default tip `01eb98010`), sha256
   `420c9fd1d0e0524ac5647e70138e59b5e4bf285c501457fcd8afc7900b4eeeb9` -- the sha moved because the exported commit id did, not the diff: r376 amends blocks 05 and 06,
   neither of which touches this artifact's files (`ggml/include/ggml-backend.h`,

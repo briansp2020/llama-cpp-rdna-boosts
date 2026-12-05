@@ -375,14 +375,16 @@ All of it is default-on; each piece keeps its own kill switch.  Text is byte-ide
 |---|---|---|---|
 | `GGML_CUDA_HC_DONE_PERSIST` | **on** | kill-switch | `0` restores a per-call pool buffer zeroed by `cudaMemsetAsync` for `hc_mix_down_dots`' row counters.  The default keeps them in per-stream slots zeroed once at allocation and has the finishing block reset the counter it completes, so a decode band costs no memset launch. |
 | `GGML_CUDA_HC_Q8_EPI` | **on** | kill-switch | `0` restores the separate `quantize_q8_1` launch for the matmuls that read `hc_mixed`: the collapse (or the fused up+collapse) also writes the mixed rows' Q8_1 with `quantize_q8_1`'s arithmetic.  Taken only where the consumers key on the `HC_MIX` dst itself, for a row length that is a multiple of `MATRIX_ROW_PADDING`. |
-| `GGML_CUDA_HC_UP_PRELOAD` | **on** | kill-switch | `0` restores the previous up band kernel (weights read inside the dot, runtime `blocks_per_row`).  The default loads each thread's weight ints and scales into registers before the prologue barrier; the dot is the same on the same values.  Stands down on its own if the compile-time shape ever needs the old one. |
+| `GGML_CUDA_HC_UP_PRELOAD` | **on** | kill-switch | `0` restores the previous up band kernel (weights read inside the dot, runtime `blocks_per_row`).  The default loads each thread's weight ints and scales into registers before the prologue barrier; the dot is the same on the same values.  Stands down on its own if the compile-time shape ever needs the old one.  **Since r432 it also gates the low rank-256 admission** (`blocks_up == 8`, Qwen4-35B-A3B), so `0` puts that shape back on the generic `hc_mix_up_silu_dot` + collapse launches -- the arm the up-kernel census is compared against. |
 | `GGML_CUDA_HC_INJECT_DOWN` | **on** | kill-switch | `0` gives the F32 inject rows their own small launch instead of running them as the **first** blocks of the down grid (they read a whole `hc_dim` row, so at the tail they stretched the grid).  Inert unless the up+collapse launch was fused; a Q8_0 inject is already on the down grid. |
 | `GGML_CUDA_HC_DOWN_MT` | **on** | kill-switch | `0` restores the per-`(row, token)` down grid: the default runs **one block per weight row for the whole band**, so `w_down` is read once per call instead of once per token (the op is band-only, `nt <= 8`).  Per token the item order, the dp4a dot, the warp butterfly and the fixed-order sum are the per-token kernel's; the inject rows keep one block per `(row, token)`; and `v = silu(lo/hc)`'s quantize uses one completion counter per q8_1 **group**.  Bit-identical output. |
-| `GGML_CUDA_HC_UP_ROWS` | **on** | kill-switch | `0` restores the fused up+collapse kernel's reference-block **emulation** (eight reference blocks per fused block, 16 KB of LDS partials).  The default computes each row's gate directly from the two 8-item chunks' xor trees, one thread per `(row, p)` preloading the row's weights, with only the gates going through LDS.  Bit-identical output.  While this is on, `GGML_CUDA_HC_UP_FUSE` no longer selects the sub-block count. |
+| `GGML_CUDA_HC_UP_ROWS` | **on** | kill-switch | `0` restores the fused up+collapse kernel's reference-block **emulation** (eight reference blocks per fused block, 16 KB of LDS partials).  The default computes each row's gate directly from the two 8-item chunks' xor trees, one thread per `(row, p)` preloading the row's weights, with only the gates going through LDS.  Bit-identical output.  While this is on, `GGML_CUDA_HC_UP_FUSE` no longer selects the sub-block count.  **Since r432 it covers both low ranks**: `hc_mix_up_collapse_q8_rows` for 320 and `_rows8` for 256.  Both hard-code the butterfly order the default warp-reduce arms apply (16,8,4,2,1), so a `-DGGML_HIP_WARP_REDUCE_UPSTREAM` build ignores this switch and takes the emulation, which calls `warp_reduce_sum`. |
+| `GGML_CUDA_HC_UP_CENSUS` | **off** | census | `1` prints one INFO line per `(up kernel, n_tokens)` actually taken (`hc up: up=lowrank256-rows8 nt=8 n_embd=2048 hc_lr=256 rpb_up=8 blocks_up=8 fuse=1`).  Every up kernel in this op is bit-identical to the generic silu-dot it replaces, so an admission that silently stops matching reads the **same text** -- this line is the only oracle for the decision.  One line per shape per process, `LLAMA_LOG_INFO`, so it needs `-lv 4` and never touches a text arm.  `scripts/gate-hc-fusions.sh` runs it with its `GGML_CUDA_HC_UP_PRELOAD=0` control on the file under test. |
 
 Two existing switches cover both hc weight classes: `GGML_CUDA_FUSE_HC_COMBINE_MIX` (the fused combine+norm,
 both weight classes) and `LLAMA_HC_MIX_PLANAR` (the planar output, both ops).  Gates:
-`scripts/gate-hc-fusions.sh` plus `test-backend-ops -o HC_MIX -o HC_COMBINE -o HC_COMBINE_MIX`.
+`scripts/gate-hc-fusions.sh` (which also runs the up-kernel census and its kill-switch control) plus
+`test-backend-ops -o HC_MIX -o HC_COMBINE -o HC_COMBINE_MIX`.
 
 ---
 
@@ -637,7 +639,7 @@ text against a build of the release that had it, plus `test-backend-ops` at the 
 
 | variable | default | class | what it does |
 |---|---|---|---|
-| `MOE_EXPERT_GTT` | `1` | **kill-switch** | `0` = no GTT store at all: the previous behaviour and log, byte for byte. |
+| `MOE_EXPERT_GTT` | `1` | **kill-switch** | `0` = no GTT store at all: the previous behaviour and log, byte for byte.  It removes every brake the STORE adds, not only its open: the sizing, the lock policy (`RLIMIT_MEMLOCK`) and the arena are all skipped, so it cannot be reached by a refusal that fires before the store is opened (r434, issue #435).  The one check it does not remove is the over-commit refusal for a model whose RESIDENT weights do not fit RAM and that has nowhere to stream from, which then names this switch as the reason. |
 | `MOE_EXPERT_GTT_RO` | `1` | **kill-switch** | `0` registers the region writable instead of `ReadOnly` (a large measured loss). |
 | `MOE_EXPERT_GTT_MLOCK` | `1` | **kill-switch** | `0` = do not `mlock`.  A registered-only region is RECLAIMABLE: under pressure the kernel splits its huge pages and swaps parts out, and the next GPU read stalls badly while the driver faults them back.  Diagnostic/bisection only. |
 | `MOE_EXPERT_GTT_PREFILL` | `1` | **kill-switch** | `0` = the per-expert used-expert copy for the prefill band instead of the streaming read. |
@@ -1297,7 +1299,10 @@ kill switch and the census is what makes an arm an observation.
 **Censuses.**  `GGML_CUDA_FUSE_TRACE=1` prints `FUSE_TRACE DEPTH_MIX_PRE n=.. B=.. Q=.. T=..`,
 `FUSE_TRACE LOOP_CTRL_MSG_VIEW ne=.. n_tok=..` and `FUSE_TRACE FILL_PAD fill=.. pad=..x..` once per process per shape
 (WARN, so `-lv 2`); `GGML_MMVQ_RDNA3_TWO_ROWS_TRACE=1` prints `MMVQ_RDNA3_TWO_ROWS nrows=.. nwarps=.. K=..` (INFO,
-`-lv 4`); and the wave-band pad prints under the existing **`GGML_CUDA_GRID_STALL_PAD_DEBUG=1`** switch (§7.4) as
+`-lv 4`) — and since r435 the same knob also prints the verify-band **weight** rule as
+`MMVQ_RDNA3_WEIGHT_RPB type=.. nrows=.. cols=.. K=.. rpb=..`, once per process per shape (the rows-per-block rule for
+Q4_K / Q5_K / IQ4_XS / Q6_K and the three IQ types; it had no observation at all before r435, and a launch-shape rule
+that stopped firing reads the same text as one that runs); and the wave-band pad prints under the existing **`GGML_CUDA_GRID_STALL_PAD_DEBUG=1`** switch (§7.4) as
 `grid-stall-pad: mmvq_rdna3_wave_pad grid=(..) block=(..): N waves of S -> +K blocks` — the same observation the
 gfx1201 pad's debug line gives.  On a gfx1100 box with Inkling-2-Mini UD-Q4_K_M a 12-token run reads 27
 `DEPTH_MIX_PRE` shapes, 3 `LOOP_CTRL_MSG_VIEW`, 1 `FILL_PAD`, 3 `MMVQ_RDNA3_TWO_ROWS` (1024/2304/3072 rows at K
