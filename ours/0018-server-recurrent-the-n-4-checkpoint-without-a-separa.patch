@@ -1,8 +1,18 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
-Date: Sat, 5 Dec 2026 05:14:30 +0000
-Subject: [PATCH 25/25] server, recurrent: keep-tail -- the n - 4 checkpoint
- without a separate 4-token pass
+Date: Sat, 5 Dec 2026 03:54:26 +0000
+Subject: [PATCH 18/18] server, recurrent: the n - 4 checkpoint without a
+ separate pass -- short remainders in one pass, keep-tail on a replay memory
+
+* server: no checkpoint tail break when a batch starts with at most LLAMA_CKPT_SHORT_TAIL (64) prompt tokens left
+
+The n - 4 tail break costs a whole extra forward pass plus a recurrent state copy (Qwen4 MTP-3 on
+2 x R9700: ~30 ms per request). For a short remainder the checkpoint taken (or kept) before the
+batch serves the restore instead; the next turn recomputes at most 64 more tokens. Not after an
+mtmd chunk in the same fill (that batch takes no checkpoint). Outputs equal --ctx-checkpoints 0
+for such prompts. LLAMA_CKPT_SHORT_TAIL=0 restores the old split.
+
+* server, recurrent: keep-tail -- the n - 4 checkpoint without a separate 4-token pass
 
 The server split every prompt so its last 4 tokens ran as a pass of their own, to checkpoint the
 recurrent state at n - 4 (prefix reuse when a template re-renders the tail). On a replay memory
@@ -26,17 +36,17 @@ Qwen4 MTP-3 on 2 x R9700 -sm tensor: prompt time -22 ms per request from 64 word
  ggml/include/ggml.h                   |   8 +-
  ggml/src/ggml-cpu/ggml-cpu.c          |   3 +-
  ggml/src/ggml-cpu/ops.cpp             |  14 +++-
- ggml/src/ggml-cuda/gated_delta_net.cu |  43 +++++++++--
+ ggml/src/ggml-cuda/gated_delta_net.cu |  43 ++++++++--
  ggml/src/ggml.c                       |   7 ++
  include/llama.h                       |  12 +++
  src/llama-context.cpp                 |  29 +++++++
  src/llama-graph.cpp                   |   7 ++
  src/llama-graph.h                     |   1 +
  src/llama-memory-recurrent.cpp        |  46 +++++++++--
- src/llama-memory-recurrent.h          |   9 ++-
- src/models/delta-net-base.cpp         |  27 ++++---
- tools/server/server-context.cpp       | 107 ++++++++++++++++++++++++--
- 13 files changed, 276 insertions(+), 37 deletions(-)
+ src/llama-memory-recurrent.h          |   9 +-
+ src/models/delta-net-base.cpp         |  27 ++++--
+ tools/server/server-context.cpp       | 113 +++++++++++++++++++++++++-
+ 13 files changed, 286 insertions(+), 33 deletions(-)
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
 index f57aee771f..25661632a7 100644
@@ -624,7 +634,7 @@ index db2f44a65c..e658bafc77 100644
      }
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 8503bf3c91..081eeb385e 100644
+index 75ce87be08..081eeb385e 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -317,6 +317,11 @@ struct server_slot {
@@ -751,15 +761,21 @@ index 8503bf3c91..081eeb385e 100644
                      // TODO: do the same for all models, then remove process_mtmd_chunk()
                      if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
                          if (!add_prompt_mixed(slot)) {
-@@ -5518,15 +5570,15 @@ private:
-                         // batch takes no checkpoint (has_mtmd), so the tail break is its only end-of-prompt one.  The
-                         // ubatch split changes (one chunk instead of two), so the outputs change like any ubatch change
-                         // (= --ctx-checkpoints 0).
--                        static const int ckpt_short_tail = [] {
--                            const char * e = getenv("LLAMA_CKPT_SHORT_TAIL");
--                            return e != nullptr ? std::max(0, atoi(e)) : 64;
--                        }();
--                        if (do_checkpoint && (has_mtmd || (int32_t) slot.task->n_tokens() - n_prompt_start > ckpt_short_tail)) {
+@@ -5508,11 +5560,25 @@ private:
+                         //  - 4 + n_ubatch
+                         //  - 4
+                         // ref: https://github.com/ggml-org/llama.cpp/pull/20288
+-                        if (do_checkpoint) {
++                        // LLAMA_CKPT_SHORT_TAIL=K (local, default 64, 0 = off): no break when this batch started with at
++                        // most K prompt tokens left.  The tail break costs a whole extra forward pass plus a state copy
++                        // (Qwen4 MTP-3 on 2 x R9700: ~30 ms per request, FINDINGS 1329), while a restore that needs the
++                        // n - 4 state can use the checkpoint taken (or kept, after a restore) before this batch
++                        // (near_prompt_end, at most K tokens earlier): the next turn whose prefix diverges near the end
++                        // recomputes up to K more tokens inside a pass it runs anyway.  A fresh prompt that short gets
++                        // no checkpoint at all and is recomputed whole.  Not after an mtmd chunk in this fill: that
++                        // batch takes no checkpoint (has_mtmd), so the tail break is its only end-of-prompt one.  The
++                        // ubatch split changes (one chunk instead of two), so the outputs change like any ubatch change
++                        // (= --ctx-checkpoints 0).
 +                        const bool kt_fill = kt_slot && !has_mtmd;
 +                        if (do_checkpoint && (kt_fill || has_mtmd || (int32_t) slot.task->n_tokens() - n_prompt_start > ckpt_short_tail())) {
                              static const int checkpoint_offsets[] = {4 + n_ubatch, 4};
@@ -772,7 +788,7 @@ index 8503bf3c91..081eeb385e 100644
                                  const int n_last = std::min(n_batch, offset);
                                  if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
                                      should_break = true;
-@@ -5585,6 +5637,11 @@ private:
+@@ -5571,6 +5637,11 @@ private:
  
                          slot.stats.n_gen = 0;
                          slot.i_batch     = batch.size() - 1;
@@ -784,7 +800,7 @@ index 8503bf3c91..081eeb385e 100644
  
                          slot.init_sampler();
                      } else {
-@@ -5728,6 +5785,21 @@ private:
+@@ -5714,6 +5785,21 @@ private:
  
          // yield to the queue, so we can still handle metrics tasks while decoding
          // note: the sync is done here too, so that the wait is also covered by the yield
@@ -806,7 +822,7 @@ index 8503bf3c91..081eeb385e 100644
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {
              {
-@@ -5741,6 +5813,8 @@ private:
+@@ -5727,6 +5813,8 @@ private:
              }
          });
  
@@ -815,7 +831,7 @@ index 8503bf3c91..081eeb385e 100644
          if (ret != 0) {
              {
                  std::string err;
-@@ -5811,6 +5885,23 @@ private:
+@@ -5797,6 +5885,23 @@ private:
              }
          }
  
