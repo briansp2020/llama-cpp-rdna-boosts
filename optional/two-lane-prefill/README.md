@@ -1,7 +1,29 @@
 # `two-lane-prefill` — `LLAMA_PREFILL_LANES`: consecutive-ubatch prefill overlap
 
+**r440** (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
+`91d350c750351502ee5735b09092c3c433f2c0b5`, default tip `0d2629cb7`, base `81a22ceb7`): **re-cut** on the tree of the issue #440 fix (which does
+not touch a file this artifact patches, so its own hunks are unchanged and the cut is a parent/tree re-cut).  sha256
+`e98324c83b5c57c4f6c48ffe94e295f474756d886e83a489c2083ca2ffee8c48`; producing tree
+`26140375df236ca524a70f89ff2b6ceb27d42200` alone and `8f0f8cef9f34db5a3a0762fd833281a1a57a291a` cumulative with `0101`.
+
+**r439** (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
+`5ac23338dd11fdef48c7867999fb1c7ae661235a`, default tip `5d8bba0a4`, base `81a22ceb7`): **re-cut** against
+the re-attributed default tree (`TODO` #422's rung repair); the artifact's hunks are unchanged and only the
+`index`/parent ids moved.  sha256 `9f167eadba5bbf75aeb368a9f37ce0947d759fbfc3b2ced3c1f2655b7023d9d2`; producing tree
+`bf7a5ada20e51bacc14e4675bbe4b0726bf1d060` alone (unchanged) and
+`08d083dfda9075c7ce3593a1ce1094fac1c0d1b9` cumulative with `0101` (unchanged).
+
 **Optional artifact, not part of the delivery.  Optional block `0100`; RE-PORTED onto `r431` (2026-12-04).**
-r432 (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
+r436 (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
+`b73d481023f1d3c9166913c0ab6c2bec7bb2136c`, default tip `195580514`, base `81a22ceb7`): **re-cut**, because r436
+amends `ggml/src/ggml-backend-impl.h` and `ggml/src/ggml-cuda/ggml-cuda.cu` -- the two files this artifact appends
+its own `event_elapsed_time` iface member and registration to (issue #439's `mem_pool_separate`).  `git am -3` merged
+both with a **conflict at the append point only** (two members/registrations added at the same end of the same
+struct), resolved by keeping both, the delivery's first; the artifact's own hunks are otherwise unchanged.  sha256
+`dfae0987c35df8f002b67d14f639516b6111f6540874cbe2dca6d5b6f115face`; producing tree
+`a35807da44f61f3abdff1d28c47896304b57b2a6` alone and `0c513306c6b6b72dabfb82951639fa22b967cfde` cumulative with
+`0101` (both re-derived by `scripts/validate-set.sh` check 8, and gate 47 rebuilt the cumulative tree on this cut,
+both targets).  r432 (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
 `28abd80ee9c95c471284a6da8269950f87ba7558`, base `81a22ceb7`): no re-cut needed -- r432 amends block `0010`
 (`ggml/src/ggml-cuda/hc-mix.cu` and `tests/test-backend-ops.cpp`, the issue #433 hyper-connection work), and this
 artifact's own files are untouched.  The same patch applies **strictly** on the new tree and only the producing tree

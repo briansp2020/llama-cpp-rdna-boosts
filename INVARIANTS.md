@@ -2710,3 +2710,218 @@ Record: `WORKLOG.md` 261205.004.
    were already instantiated for the multi-row path by RDNA4's own per-type rows, so no new kernel pair is compiled).
 
 Record: `WORKLOG.md` 261205.005, `benchmarks/2026-12-05-r435-rdna3-iq-two-row.md`.
+
+## r436 — a device allocation is not always SYSTEM RAM: the fit arithmetic charges each pool for what it holds (issue #439, blocks `0000`/`0001`/`0012`/`0015`)
+
+1. **The reporter's box is the proof, and the number that decides it is not the model's size.**  gfx1151, Windows 11,
+   **32 GB set as dedicated VRAM in the BIOS**, 64 GB of RAM: the adapter reports **44 920 MiB** free and the OS
+   reports **10 737 MiB** of `MemAvailable`, because a fixed carve-out is not part of the RAM the CPU can allocate.
+   `plan_gtt_expert_store` charged every resident weight against 90 % of `MemAvailable`, so a **33 983.7 MiB** model
+   whose bytes the device could hold was refused as unfittable (`llama-completion -ngl 999 -fa on -c 4096`), and no
+   switch got past it: `MOE_EXPERT_GTT=0` still refuses (that guard is not the store's, r434), and `-lme auto` reports
+   `the GTT store is a POSIX/mmap shape and needs one address for host and device`.  With the check bypassed the model
+   loads, answers correctly and benches 51.5 t/s decode against Vulkan's 50.4 on the same file.
+2. **A weight's pool is a placement question, not a platform mood, and only the backend can answer it.**
+   `ggml_backend_dev_mem_pool_separate()` (block `0000`'s interface, block `0001`'s CUDA/HIP implementation) answers
+   *"does a weight placed on this device come out of a pool of its own?"*: **true** for a discrete card's VRAM and for
+   an integrated device under **Windows/WDDM** (a dedicated frame-buffer segment: the CPU cannot allocate from it and
+   `MemAvailable` does not describe it), **false** for an integrated device on **Linux/amdgpu**, whose device
+   allocations are **GTT pages -- the same system RAM the CPU allocates from**.  A backend that does not answer reads
+   as false, i.e. today's assumption, because the other default would let an unknown backend drop the over-commit
+   guard.  It is a DEVICE query and not a `#if defined(_WIN32)` in the loader for one practical reason: it is what
+   makes the WDDM answer reachable as an A/B arm on a UMA box (`MOE_EXPERT_GTT_DEV_POOL`).
+3. **The rule is a two-pool charge with an OVERFLOW term, and the overflow term is what keeps the guard.**
+   `weights_dev` (the resident bytes the load places on a GPU device, from the placement `load_tensors` resolved in
+   `layer_on_device`/`output_on_device`) is charged to the device pool's free memory; `weights_host` plus
+   `max(0, weights_dev - 90 % dev_free)` is charged to 90 % of `MemAvailable`, and THAT is what the refusal compares.
+   Without the split, `-ngl 0`/`-ngl N` on a 44 GiB adapter would pass a 34 GiB model as "fits" while 27 GiB of it
+   lands in the host pool; without the overflow term a model larger than the device pool would pass a pool it cannot
+   fill.  A non-layer weight (the input embedding, the PLE/Engram table -- `dev_input` is the CPU by default) is
+   charged to the HOST pool: over-charging can only refuse a load, which is the safe direction.
+4. **A separate pool also declines the STORE, and with one line instead of two misleading ones.**  The resident tier
+   has nothing to buy there (a device buffer IS that pool, already resident and directly addressable) and the ARENA
+   needs ONE registered host region that host and device both address, which WDDM does not provide.  The decline is
+   the loader's now, so `-lme` on Windows is told it has no effect instead of being answered with a message about
+   `mmap`; `MOE_EXPERT_GTT=0` still returns silently, byte for byte.
+5. **On Linux the arithmetic is unchanged, digit for digit.**  The backend answers *shared*, the device pool is 0,
+   the two terms collapse to `weights_total`, and every refusal reads exactly as it did on r435 -- reproduced by
+   `MOE_EXPERT_GTT_DEV_POOL=0`, which is the pre-#439 code path and therefore the negative control (no second binary
+   is needed to A/B it).  The whole set's anchors are unmoved: dense 4B `1c5d32ac537d`, the 27B pair, the Qwen4 lazy
+   arms.
+6. **The reporter's DEFAULT arm is still refused, and that is correct rather than a leftover.**  Their model keeps a
+   ~11 GiB PLE/Engram table on the HOST by design (`per_layer_token_embd` gets the CPU buffer type), and an 11.6 GiB
+   resident total cannot fit a 9.66 GiB ceiling -- r434 accepted exactly this (`-lzm off` refuses on a memory-tight
+   APU).  What the fix changes is that the refusal now names the right fixes: `-lzm on` (the table becomes reclaimable
+   page cache, which is the arm that then loads: 22 997.1 MiB resident, ~22 GiB of it in the device pool) and
+   `-ot per_layer_token_embd.weight=ROCm0` (place the table in the pool that has room).  Neither was reachable before,
+   because the refusal fired on the TOTAL against RAM.
+7. **Not validated on Windows here, and the instrument is the forced arm.**  No Windows runner exists in this repo, so
+   the WDDM half is the backend's one-line answer plus the forced-separate arms on gfx1151 (load / still-refuse /
+   still-refuse-under-1-GiB / kill-switch, all with a faked `MemAvailable`, one text).  The reporter's own re-test is
+   the confirmation that the automatic answer is the right one there.
+
+Record: `WORKLOG.md` 261205.007 (r436); `DIAGNOSTIC.md` §20 (`MOE_EXPERT_GTT_DEV_POOL`); `ENVIRONMENT.md` §20;
+`scripts/gate-uma-experts.sh` (`devpool*`); GitHub issue #439.
+
+## r437
+
+1. **The r417 replay graph builds a GDN conv window that no tail-`VIEW` matcher can match, and a merged qkv+z
+   projection hides the conv input behind a row view.**  `rs_replay` (`src/models/delta-net-base.cpp`,
+   `build_recurrent_attn_replay`) builds `CONT(TRANSPOSE(GET_ROWS(history, rep_cols)))`, so the `CONCAT` the conv fold
+   matches against is followed **directly by its `SSM_CONV`** -- the delivery's `gdn_conv_check` required the next
+   node to be a `VIEW` of the CONCAT, so the fold declined in **every** GDN layer of every delta-net arch on the
+   replay engine (measured: `ssm_conv_f32` 990 launches on one Qwen4 MTP-3 arm, `gdn_conv_direct_kernel` 0).  And
+   qwen4exp merges the qkv and z projections (`wqkv_z`), so the conv input `x` is a **row view at offset 0 of the
+   wider GEMV output**: the matcher read `tr->view_src` (the root) and declined on `ne[1] != C` in decode, verify
+   *and* prefill.  The matcher now takes a CONCAT followed directly by its `SSM_CONV` (no other reader, not an
+   output) and takes `x` from `tr->src[0]` -- the transposed tensor itself, a whole tensor or a row view at offset 0
+   of an F32 root -- with the kernels reading its row stride, and the allocator deps hold the **root** (`x_root`)
+   until the conv output is written.  Both are bit-identical (greedy text on six model/shape arms; prefill logits
+   0.000000 KLD / 100.000 % top-p at `--ub 1`, `--ub 4` and the merged-qkvz 3-device point against
+   `GGML_CUDA_DISABLE_FUSION=1`).  Record: `WORKLOG.md` 261205.008, `DIAGNOSTIC.md` §44.
+2. **The beta-sigmoid fold's "second reader" does not exist on this tree, and a reader count is not something to
+   infer from a missing launch.**  Contributor PR #436 carried a second part that relaxed
+   `ggml_cuda_gdn_beta_sigmoid_try_fuse`'s `uses == 1` to allow a sigmoid whose second reader is the pending-row store
+   `CPY`'s `VIEW` (the rs_replay keep ubatch).  Instrumented on r436: that graph **does** have the
+   `VIEW(beta_sigmoid)` -> `CPY(cache_spgb)` pair after the GDN, but `ggml_node_get_use_count` reads **1** for the
+   sigmoid, so the existing `uses == 1` fold already fires there and its kernel already writes the pending beta store
+   (`in_dst[3]`); the relaxation never executes on Qwen4 / Qwen3.6-35B / 27B across plain decode, prefill,
+   `draft-mtp n3`/`n7`, `draft-mtp-adaptive`, `ngram-mod` and `draft-simple`.  On **qwen4exp** it is unreachable for
+   a second reason: the pre-sigmoid beta is a **non-contiguous** row view of the merged gate/beta projection
+   (`ggml_is_contiguous(node->src[0]) == 0`, 1 260/1 260 visits), which the function's own pre-check rejects before
+   any reader logic.  The part was **dropped at promotion** as unvalidatable dead code, and the rule to carry is:
+   *an environment-gated relaxation that no arm can reach is a configuration nobody has run* (`GREEDY-PURITY.md`
+   §118's sibling).  If it is ever wanted it needs the graph shape that reaches it, which today means the Qwen4
+   decode PR #437's merged gate/beta launch landing first.
+3. **A fusion that takes several nodes' outputs at one position owes a BETWEEN-members rule, not only an overlap
+   test.**  `ggml_cuda_get_rows_batch_try_fuse` runs up to four consecutive F32 `GET_ROWS` (same index tensor) as one
+   launch, i.e. it writes member *j*'s destination at node *i*'s position.  That is safe only because the scan
+   accepts nothing between members except views, no-ops and **empty** nodes -- a non-empty `FILL` (a cleared state)
+   stops it, so no writer can land between the members' original positions and the fused one -- and because every
+   member's destination is checked against every member's source, every other destination and the ids, and because it
+   declines inside a concurrent region (whose branches own their streams).  It also has to ask the graph loop's own
+   GDN deferral question for a *later* member (the loop's state is published on the context for exactly that), or it
+   would fuse a gather the loop meant to defer into the conv/store kernel.  Measured: 897 batched launches on one
+   Qwen4 MTP-3 arm, 78 444 -> 74 880 launches (-4.5 %), and byte-identical text with the switch on or off.
+4. **A prefill A/B on a 37 GiB model needs alternating repeats; a single pair is noise.**  The first 5 246-token
+   prompt pair on the Qwen4 Q8_0 3-device arm read 1 806.7 -> 1 937.0 t/s (+7.2 %), which three further alternating
+   pairs did **not** reproduce (1 958.4 / 1 958.3 / 1 959.3 vs 1 958.4 / 1 964.7 / 1 953.6).  The decode arms were
+   stable to ~0.2 % over the same three pairs (+2.4 % tg128, +2.6 % MTP-3), so the noise was in the prefill arm's
+   first-run state (page cache / clocks), not in the change.  Quote prefill only from alternating repeats.
+
+## r438 (2026-12-05, `TODO` #425 closed, release r438, `WORKLOG.md` 261205.009) — a REQUIRED offline test that fails deterministically on a delivery build and passes on the base IS a regression: block `0016` re-stubbed the conv-state writer block `0012` restores, and the tip is what is wrong
+
+1. **The A/B is the whole argument.**  `test-llama-context` (all 19 cases, the 154 generated models) on one CPU-only
+   test build: base `81a22ceb7` **154/154**, delivery tip r437 **148/154**, the 6 being `rollback` + `replay` on
+   `inkling2-moe`, `lfm2`, `lfm2moe`, `lfm3`, `nemotron_h`, `nemotron_h_moe`.  "Deterministic on this box" was
+   recorded at r421 as an accepted limitation; it was a regression.  A gate-49 failure is never a flake until this
+   A/B has been run.
+2. **The six are the SNAPSHOT rollback form**, not the delta-net replay form: mamba/SSM (`nemotron_h`), the LFM
+   shortconv (`lfm2`/`lfm3`), Inkling 2.  The replay whitelist (`qwen35`, `qwen4exp`, `clover-moe`, the KDA archs)
+   never reaches `build_conv_state_store` with `n_rs_seq > 0` -- which is why the delta-net port's "nothing reaches
+   it" was true for those and false for the rest.
+3. **A block is a LAYER, so a rung can lose a function the tip needs.**  r437's PR #436 restored
+   `llm_graph_context::build_conv_state_store`'s `[TAG_RECURRENT_ROLLBACK_SPLITS]` body in block `0012`'s tree;
+   block **`0016`** (the server layer) carried a hunk that deletes it again, so every rung from `0016` on --
+   including the shipped tip -- is the r417 stub.  Only the tip is ever built, so no build, gate or `validate-set`
+   check could see it.  `scripts/check-block-syntax.py` (check 13) does not catch it either: a stub is valid C++.
+   **A semantic loss needs the behavioural arm (the CPU `test-llama-context`), not the syntax scan.**
+4. **The fix keeps upstream's writer, not r437's variant.**  Block `0016`'s tree gets the base version of the
+   function (`arange` + `scale_bias` + `cast` + `SET_ROWS` per conv layer): r437's `share_slot_rev` form is block
+   `0012`'s and reads members a `0016`-rung tree does not have (compile-verified: splicing it faults on
+   `share_slot_rev` / `s_slot_rev_cache`).  The delivery's own gated shapes are on the replay whitelist, so their
+   graphs are byte-identical and no delivery measurement moves.
+5. **`TODO` #418's levers are measured, and the prune it asked for does not exist.**  The `fattn-mma-f16` tiling
+   axis is already the reachable set: every emitted `(head, ncols1, ncols2)` is selectable by
+   `switch_ncols2`/`switch_ncols1`/`switch_head_size` and every TU carries at least one reachable head, because the
+   head-size `continue` rules in `generate_cu_files.py` *are* the reachability prune.  `GGML_CPU_ALL_VARIANTS` is
+   not a free knob: upstream rejects `GGML_BACKEND_DL=ON` without it and r401's per-arch `ggml-hip` library needs
+   `GGML_BACKEND_DL` -- measured 17 objects/1.3 s (OFF pair) vs 252/91.4 s (ON pair, warm ccache), ~12 % of one
+   arch's cold HIP compile.  Record: `benchmarks/2026-12-05-build-cost-levers.md`.
+6. **A rung-level parse check is cheap enough to be a release check** (~12 s: only the files each rung changes) and
+   it must be a RATCHET with an EXCLUDED list, not a pass/fail-from-day-one: 13 files' tip versions do not balance
+   (preprocessor conditionals), and a scan that silently passed them would be an oracle that shrinks.
+
+## r439 (2026-12-06, `TODO` #422 closed, release r439, `WORKLOG.md` 261206.001) — a rung is bracket-CLOSED by construction when every bracket PAIR is atomic, and the closure property of the blocks is a SEPARATE pass (a re-cut re-attributes lines and silently breaks it)
+
+1. **The sufficient condition for a parseable rung is pair atomicity, and it is provable.**  Every bracket
+   character of a balanced file belongs to exactly one pair whose closer follows its opener, so if both ends of
+   every pair are present at a rung or both absent, the running depth is exactly "the number of open pairs whose
+   closer has not been reached yet" — never negative, zero at the end.  Presence is a threshold (`add` present
+   from its block on, `del` until it), so the condition is simply **the pair's two ends carry the same block**.
+   Measures: r439's re-cut closes every construct the delivery owns this way (R7), and the gate count falls
+   422 -> 76.
+2. **A line can end TWO pairs** (`} else {` closes one and opens the next), so the ends must be merged with
+   union-find and each CONNECTED COMPONENT equalised in one pass; equalising pair by pair oscillates on exactly
+   those lines (measured: four lines flip-flopping every round, for ever).
+3. **A component that spans more than one construct is a CHAIN, not a construct.**  Because of the `} else {`
+   links, a file's whole body can fall into one component, and equalising it moves the FILE to the block that last
+   touched it — measured on the first uncapped cut: block `0006` gained 2 533 lines of `ggml-cuda-try-fuse.cu` and
+   block `0000` lost the file it created.  The cap (`RECUT_GROUP_SPAN`, 400 lines) is what keeps the repair
+   local; the per-violation oracle handles what is left.
+4. **The blocks' CLOSURE is not preserved by a rung repair — it must be re-established as its own pass.**  A
+   re-cut moves lines between blocks and created **41** inversions (an earlier block using a later block's
+   symbol) where the shipped r438 set read 0.  The r383 methodology's **R2(c)** ("a line arrives with the block
+   that defines the symbols it uses") is the rule, applied as a pass driven by `check-block-closure.py`'s own
+   findings: **41 -> 2** (within the ratchet of 32).  Do not re-derive the symbol table inside the re-cut tool —
+   that would be a second copy of the checker's rules.
+5. **A non-C text file must be owned per LINE, never byte-copied whole at the rung that first carries it.**  The
+   byte-copy put every generated `tools/*/README.md` in block `0000` while the env names inside them are
+   introduced by blocks `0008`/`0012`/`0014` — 29 of the 41 inversions above.  A file is byte-copied only when it
+   is BINARY; the bracket oracle still applies to the C family alone (a markdown table and a CMake list are not
+   nesting, so `no_oracle` files are owned by blame and never scanned).
+6. **The rung count is INSTRUMENT-dependent — quote the gate's number.**  `scripts/check-block-syntax.py` (the
+   gate) and `scripts/recut-chain.py` (the repair) lex differently: they disagree about 9 C-family files (raw
+   strings / digit separators), so the tool EXCLUDES them and reads 53 where the gate reads 76.  The ratchet and
+   every record use the gate's number; a tool-side "0" would be a claim about a different file set.
+7. **A git blob must be read WITHOUT newline translation.**  `subprocess(..., text=True)` rewrites bare CRs to
+   LF, so a captured log read 253 lines to the tool and 11 to `git blame`, and the tool refused the file.  The
+   reader decodes the bytes itself and the materialisation writes with `newline=""`.
+8. **An EMPTY file has ZERO lines, not one.**  The entry model cannot carry it (no line to own), so it takes the
+   raw path; before that fix the re-cut silently DELETED `.gitmodules`, `py.typed` and two more placeholders —
+   caught only by the tip-tree assertion, which is why that assertion is not optional.
+9. **A repair oracle must be bounded to stay local.**  The first cut accepted an equal-count move into any unseen
+   state, which wandered for thousands of line moves per file for no gain (measured: 9 492 lines moved vs 3 739
+   for the strict form, with the same residual).  Strict decrease of the file's unbalanced-rung count, candidates
+   filtered by the bracket sign the rung is missing, nearest-line-first, and a single call per file.
+
+## r440 (2026-12-06, issue #440, release r440, `WORKLOG.md` 261206.002) — the slab's reserve is a term in the expert cache's fit, and a SPECULATOR is one of its terms: the arena on a card where the experts overflow depends on a feature that is not the cache
+
+Measured on one RX 7900 XTX (gfx1100, 24 560 MiB, the reporter's own card class), Qwen4-35B-A3B UD-Q4_K_M,
+`-ncmoe N -c 32768 -ctk q8_0 -ctv q8_0 -fa on -b 2048 -ub 512 --load-mode mmap`, MTP n2 where named.  One binary
+throughout: the pre-change arms are reproduced with the knob that set the old value
+(`MOE_EXPERT_CACHE_AUX_RESERVE_MIB=3584`), so no second build is needed for the A/B.
+
+1. **An embedded MTP head was charged a SEPARATE draft's weights.**  `common_draft_reserve_derive` required an
+   active `--spec-draft-kv-window` before it would derive, so a window-less embedded-head MTP run kept
+   `LLAMA_MOE_CACHE_AUX_RESERVE_MIB_DEFAULT` (3 584 MiB) — a constant whose own comment says it is *the FIELD
+   draft's footprint*, 2 647 MiB of which is draft WEIGHTS.  An embedded head runs the target's weights, which are
+   already resident, already inside the `free_b` the slab measures, and therefore charged twice.  Aux
+   3 584 -> 1 068 MiB, reserve 5.00 -> 2.54 GiB, arena **3 042.8 -> 5 545.3 MiB** (41.8 -> 76.2 % residency),
+   decode **102.9 -> 113.0 t/s (+9.8 %)**, prefill **1 231 -> 1 383 t/s (+12.4 %)**, greedy text identical
+   (`1fd947851197`, 128 tokens).  The window now only SHRINKS the KV term; a `-md` draft GGUF was never affected
+   (it takes the other branch and is estimated from its own file).
+2. **The transport region must yield to the arena, never the reverse.**  `work + arena floor + transport` failing
+   is not a reason to lose the cache: the region is a prefill throughput feature and the arena is a decode
+   multiplier.  Measured `-ncmoe 4`: the slab used to DECLINE (STREAMING, 73.4 t/s) and now yields the 640 MiB
+   region and keeps **arena 2 212.9 MiB at 98.4 % residency, 96.7 t/s (+32 %)**, same text.  This is the trade the
+   issue #440 reporter made by hand with `GGML_SCHED_STAGE=0` on issue #117, and it reproduces that arm to the MiB.
+3. **The priming sizing cannot reclaim the reserve, and after (1) what it withholds is small.**  `r74`'s
+   skip-extend is still correct (the extension runs before the first wide prefill's graph exists, which is the
+   `hipGraphInstantiate` abort), so `MOE_EXPERT_CACHE_SIZE_AT_PRIME=1` leaves the reserve's unused part unmapped for
+   the whole run: **5 545.3 -> 6 483.8 MiB** of arena (76.2 -> 89.1 %) and 112.5 -> 117.4 t/s (**+4 %**) at
+   `-ncmoe 14`.  The same comparison BEFORE (1) was 3 042.8 -> 6 483.8 MiB (a 2.1x arena), which is why the knob
+   read as mandatory on an MTP config: the withheld VRAM was mostly the double-charged draft weights, not the
+   estimate's error.  The priming sizing now prints the withheld size, so the trade is no longer invisible.
+4. **A fit failure must print the LADDER, not one knob.**  The reporter of issue #440 swept `-ncmoe` values for a
+   session because the decline named `GGML_CUDA_SLAB_RESERVE_MIB` (the shape of the ladder) while the binding term
+   was another feature's reserve.  The one-shot message now names every term with its size, marks the draft term
+   as the speculative context's, and prints the `GGML_CUDA_SLAB_MIN_ARENA_MIB` value that would have fitted
+   (computed, not suggested) — on the reporter's own arithmetic that is `1019`, the value they offered to measure.
+   A message that names one knob is a message that costs a sweep.
+5. **`-ncmoe` + MTP is a JOINT fit, and every term is an operator decision.**  Order of preference, measured or
+   mechanical: `MOE_EXPERT_CACHE_SIZE_AT_PRIME=0` (recovers the reserve's unused part), `--spec-draft-kv-window`
+   (shrinks the draft KV), `GGML_CUDA_SLAB_MIN_ARENA_MIB` (a smaller arena — below the shipped floor, so A/B it
+   against `GGML_CUDA_SLAB=0`), `-ncmoe` (less device weight bytes), and `GGML_CUDA_SLAB_HEADROOM_MIB` last (it is
+   the cushion every later outside allocation draws on: spending it is what r343's abort looks like).
+   `COMMUNITY-CONFIG.md` carries the consumer-facing version.

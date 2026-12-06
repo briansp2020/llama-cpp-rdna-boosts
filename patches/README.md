@@ -26,6 +26,14 @@ that layer plus whatever foundational infrastructure that feature needs.  Two co
   `scripts/check-block-closure.py` (`validate-set.sh` check 11, ratcheted; `BLOCK_CLOSURE_STRICT=1` is the
   acceptance form and the r383 set reads **0**).
 
+**Since r439 the line ownership is RE-CUT** (`TODO` #422, option (b); `scripts/recut-chain.py`, `WORKLOG.md`
+261206.001): the repair moves individual LINES between blocks so that every block rung's tree parses, so a block no
+longer carries exactly the lines it carried between r383 and r438.  **The content is unchanged** -- the applied set's
+tree is byte-identical -- and each move is a decision row in [`FILE-SET-RETIREMENTS.tsv`](FILE-SET-RETIREMENTS.tsv)
+(124 rows for the r438 -> r439 transition, naming where every moved line went).  The rung syntax gate is
+`scripts/check-block-syntax.py` (ratchet **76**, was 422) and the blocks' closure reads **2** inversions against a
+ratchet of 32.
+
 The blocks are applied in filename order: the 18 official `0000`-`0017`, then the temporary `0300` and `0301`.  The optional
 `0100`/`0101` are **not** in this set and never in the default apply — see [`../optional/README.md`](../optional/README.md).
 
@@ -195,6 +203,13 @@ carries (a replay op owns `src[6..9]`; the snapshot form passes `K` only), and s
 `gate-node-budget.sh`.
 
 **Credit** @overdoingism (the in-place GLU), @slavap (the per-copy input event on this iface).
+
+**r436 — one interface addition (issue #439).**  `ggml_backend_dev_mem_pool_separate()` + the
+`mem_pool_separate` device-interface callback: does a weight PLACED ON THIS DEVICE come out of the device's
+own memory pool (memory the CPU cannot allocate from, which the platform's system-RAM figure does not
+describe)?  Declared and defaulted to "no answer = the shared pool" here, answered by block `0001`'s CUDA/HIP
+device and consumed by block `0012`'s loader arithmetic; the default is chosen so a backend nobody taught
+about pools keeps the pre-#439 charge, which is the guard-preserving direction.
 
 ### `0001` — F1 · the CUDA backend scaffolding
 *+14627 / −2588 · 90 files · absorbed r382 10 (30 %), 14 (26 %), 12 (7 %)*
@@ -382,6 +397,20 @@ read identical text.
 arch default of PR #397), @DanoPTT (the reports
 behind the r369 transport), @Nyshone (issue #409: the Windows `path::native()` build stop), @julianlam (issue #413:
 the duplicate device names the per-arch split introduced).
+
+**r436 — the CUDA/HIP answer (issue #439).**  `ggml_backend_cuda_device_mem_pool_separate` returns TRUE for a
+discrete device's VRAM (any platform) and for an integrated device under **Windows/WDDM**, where the BIOS/UMA
+carve-out is a dedicated frame-buffer segment; FALSE for an integrated device on **Linux/amdgpu**, whose device
+allocations are GTT pages, i.e. the same system RAM `MemAvailable` describes — counting those against a pool of
+their own would drop the over-commit guard that stops a >RAM load.  The number the loader then needs from such
+a device is its LOCAL segments' free memory, which is what `cudaMemGetInfo` already returns on Windows
+(`ggml_hip_mem_get_info` takes the smaller of HIP's and WDDM's, `wddm-mem.cu`).
+
+**r437 (PR #436, co-author @briansp2020): the graph loop publishes its GDN gather-deferral state.**  Two fields on
+`ggml_backend_cuda_context` (`gdn_gather_index_cur`, `gdn_gather_mode_cur`, default `nullptr` / `-1`), set for the
+duration of a graph evaluation by block `0011`'s batch-gather matcher so a *later* member of a fused `GET_ROWS`
+group is asked the same deferral question the loop asked the first one, and reset by an RAII guard.  Nothing reads
+them unless that fusion is armed (`DIAGNOSTIC.md` §44).
 
 ### `0002` — F1 · the hybrid HIP all-reduce
 *+1679 / −6 · 3 files · absorbed r382 01 (51 %)*
@@ -779,6 +808,16 @@ initialises its members in DECLARATION order (`mask_heads`/`mask_padded` before 
 which silences the `-Wreorder-ctor` warning the release tree emitted at `tests/test-backend-ops.cpp:10687` -- a
 warning, no behaviour.
 
+**r440 (issue #440): the priming sizing says how much of the slab's reserve it is NOT handing to the arena.**  The
+`MOE_EXPERT_CACHE_SIZE_AT_PRIME=1` default cannot run `slab_extend` (r74: the extension would map the reserve before
+the first wide prefill's graph exists), so whatever the reserve did not need stays unmapped for the whole run and
+nothing said so -- which is why `MOE_EXPERT_CACHE_SIZE_AT_PRIME=0` read as a mandatory workaround rather than a trade.
+`alloc_all_locked` now logs the withheld size once, with the knob that reclaims it, when it is at least 512 MiB.
+Measured after the r440 reserve fix (one RX 7900 XTX, Qwen4-35B-A3B UD-Q4_K_M, MTP n2, `-ncmoe 14`): arena
+5545.3 -> 6483.8 MiB and 112.5 -> 117.4 t/s decode with `=0`, i.e. **+4 % for paying the sizing and seed on the first
+request** -- the same comparison read 3042.8 -> 6483.8 MiB before it, because the withheld VRAM was mostly the
+double-charged draft weights (`INVARIANTS.md` r440 item 3).
+
 **Gate** `gate-host-pool.sh` (13 arms incl. the fill faults and the placement read queue), `gate-moe-promise.sh`
 (a promise's lifetime), `gate-fusion-alias-copy.sh`, `gate-kv-residency.sh`'s multi-device section,
 `gate-prefill-logits.sh` on the MoE shape.
@@ -961,6 +1000,21 @@ per split read one hash, the dense/control arms stay inert, and the prefill-logi
 **Credit** @Nyshone (the Q8_1 MUL fusion's view-aware reader count), @briansp2020 (the gemma4 decode fusions, PR
 #396 and PR #402 -- `Co-authored-by` in this block's message).
 
+**r437 (PR #436, co-author @briansp2020): consecutive `GET_ROWS` on one index tensor in one launch.**  The rs_replay
+GDN layer gathers its pending k / v / gate-beta rows with three `build_rs` gathers on the same `s_copy` ids, one
+`k_get_rows_float` launch each, per layer per step (3 510 launches per 256-token reply on Qwen4-35B-A3B under MTP).
+`ggml_cuda_get_rows_batch_try_fuse` — **last** in `ggml_cuda_try_fuse`, after every other arm has seen the node —
+takes up to four consecutive F32 `GET_ROWS` that share their index tensor (only view / no-op / empty nodes between
+them; a non-empty `FILL`, i.e. a cleared state, stops the scan) provided no member is one the graph loop would defer
+as a GDN gather and no member's destination overlaps any member's source, destination or the ids, and copies every
+member's rows in one `k_get_rows_batch_f32` (a plain F32 copy, the same values as `k_get_rows_float`).  The graph
+loop's deferral state (index and mode) is published for the matcher by block `0001`.  `GGML_CUDA_FUSE_GET_ROWS_BATCH=0`
+restores the per-gather launches; `GGML_CUDA_FUSE_TRACE=1` prints
+`FUSE_TRACE GET_ROWS_BATCH members=<n> rows=<r> cols0=<c> device=<d>` (at most four lines per process, WARN).
+Measured on gfx1201 3x R9700 `-sm tensor` (Qwen4 Q8_0, MTP-3): 897 batched launches, 78 444 -> 74 880 launches
+(-4.5 %), MTP decode +2.6 %.  The PR also carried a *second-reader* relaxation of the beta-sigmoid fold; it was
+dropped at promotion because it never fires on the delivery's graphs (`DIAGNOSTIC.md` §44, `INVARIANTS.md` r437).
+
 ### `0012` — F5 · the model/loader/graph/context seams
 *+17467 / −100 · 169 files · absorbed r382 12 (30 %), 00 (24 %), 09 (13 %)*
 
@@ -979,6 +1033,16 @@ per split read one hash, the dense/control arms stay inert, and the prefill-logi
 
 … plus 150 smaller edits: the BF16 KV cache type, `llama-cparams.h`, `llama-graph.h`, the `llama-ext` API, the
 `tests/` additions and the four delivery tests.
+
+**r436 — the loader records WHERE each weight lands (issue #439).**  The memory-fit arithmetic charges a weight to
+the pool it will occupy, so `load_tensors` now records the resolved placement before the `-lme` plan runs
+(`layer_on_device` one entry per file weight layer, plus `output_on_device` for the output layer and an appended
+MTP/nextn head), and `weights_resident_bytes` also returns the part of the RESIDENT total that will go to a GPU
+device's own pool.  Both numbers come from the same `keep`, so the plan and the load cannot disagree about which
+tensors count, and a weight whose placement is not known (the input embedding, the PLE/Engram table) is charged to
+the host pool — the conservative direction, since an over-charge can only refuse a load.  The second half
+(`host_experts_device_pool_separate`, the backend's answer) is here because this is the loader's arithmetic; block
+`0015` is its only consumer.  `INVARIANTS.md` r436, `DIAGNOSTIC.md` §20.
 
 **Knobs** `LLAMA_KV_*` (the region/window/pool surface), `GGML_CUDA_MOE_*` where the loader decides placement,
 `LLAMA_STATE_*`, `GGML_SCHED_*` where the scheduler is asked, `LLAMA_LAZY_READER_*`.
@@ -1082,6 +1146,18 @@ the attention-device probe, `-ngl`/`-ts` in weight units, and the kill-switch ar
 `check-offline-tests.sh` (whose `test-recurrent-state-depth` Phase C is the moved-cell bound's only oracle; it needs
 CPU **and** a multi-device `-sm tensor` arm, because `llama-cli` never rolls back — r412).
 
+**r440 (issue #440): the slab's fit failure prints the LADDER, and the transport region yields to the cache.**  The
+decline used to name `GGML_CUDA_SLAB_RESERVE_MIB` -- the shape of the ladder, not the terms in it -- while the binding
+term on a 24 GiB card with MTP was another FEATURE's reserve; the issue's reporter swept `-ncmoe` values for a session
+because of it.  `ggml_cuda_slab_report_fit` now prints every term with its size (free, reserve = headroom + draft/aux,
+work, arena floor, transport), marks the draft term as the speculative context's, and prints the
+`GGML_CUDA_SLAB_MIN_ARENA_MIB` value that *would* have fitted (computed from the same numbers, not suggested).  Two
+further changes ride with it: the **transport region is YIELDED** when `work + floor + transport` fails but
+`work + floor` fits (a prefill throughput feature must not cost the whole expert cache -- measured `-ncmoe 4`:
+STREAMING 73.4 t/s -> arena 2212.9 MiB at 98.4 % residency, 96.7 t/s, same text; this is the `GGML_SCHED_STAGE=0`
+trade the reporter had to make by hand on issue #117), and `ggml_cuda_slab_reclaimable()` reports the reserve the slab
+never mapped (declaration in `ggml-cuda-vmm.h`, block `0001`).  `INVARIANTS.md` r440 items 2 and 4.
+
 **r434 — the memory-fit arithmetic counts what a load makes RESIDENT (issue #435).**  `weights_resident_bytes()` is
 the number every fit check compares against a ceiling: a `TENSOR_READ_LAZY` table the lazy mode really reads row by
 row costs nothing (its pages are the model mapping's reclaimable page cache), the managed reader costs its
@@ -1095,6 +1171,19 @@ predicate does not know is counted as resident (the safe direction) with one war
 **Credit** @briansp2020 (Windows host memory, the batched state copy's destination), @slavap (the per-copy input
 event), @autopeasant (the offline ctest sweep), @overdoingism (the recurrent moved-cell rollback bound, PR #414; the
 host PLE WILLNEED-once marks, PR #427), @mjohanning99 (the repeated-layer layer split, issue #420).
+
+**r437 (PR #436, co-author @briansp2020): the GDN conv fold takes the replay CONCAT and `x` as a row view.**  r417's
+`rs_replay` graph builds the conv window as `CONT(TRANSPOSE(GET_ROWS(history, rep_cols)))`, so the CONCAT's next node
+is the `SSM_CONV` itself and `gdn_conv_check` (which wanted a tail `VIEW`) declined the fold in **every** GDN layer;
+and qwen4exp merges the qkv and z projections, so the conv input is a row view of the wider GEMV output while the
+matcher read `tr->view_src` and declined `st->ne[1] != C` — again in every layer, in decode, verify and prefill.
+`gdn_conv_check` now accepts a CONCAT followed directly by its `SSM_CONV` (no other reader, not an output) and the
+CONCAT branch runs the direct conv itself; `x` is the transposed tensor itself (a whole tensor, or a row view at
+offset 0 of an F32 root), `gdn_conv_direct_kernel` / `gdn_concat_tail` read it with its row stride (`xs`), and the
+allocator deps hold the **root** (`x_root`) until the conv output is written.  `GGML_CUDA_GDN_CONV_REPLAY=0` restores
+the unfused chain (in the replay graph the conv then takes no fusion at all), `GGML_CUDA_CONV_DEBUG=1` prints
+`GDN_CONV_DIRECT …` once.  Measured: `ssm_conv_f32` 990 -> 0 with `gdn_conv_direct_kernel` 990 on the same arm,
+tg128 +2.4 % / MTP-3 decode +2.6 % (gfx1201, 3 devices); text and prefill logits byte-identical.
 
 ### `0013` — F5/F6 · the MTP draft family
 *+1519 / −81 · 9 files · absorbed r382 02 (43 %), 13 (31 %)*
@@ -1149,6 +1238,19 @@ chunked-GDN kernel + one snapshot per token) — it now answers 0 unless `has_au
 the 33.2 specless arm for `--spec-type draft-dflash2` with no `-md`, with every arm that does attach unchanged
 (acceptance and text identical).  `INVARIANTS.md` r406.  Credit @martino2k6.
 
+**r440 (issue #440): an embedded MTP head's draft reserve is DERIVED, not the flat 3584 MiB constant.**  The derive
+required an ACTIVE `--spec-draft-kv-window`, so every window-less embedded-head MTP run kept
+`LLAMA_MOE_CACHE_AUX_RESERVE_MIB_DEFAULT` -- a constant documented as *the FIELD draft's footprint*, 2647 MiB of which
+is a separate draft's WEIGHTS.  An embedded head runs the target's weights: they are already resident and already
+inside the `free_b` the slab measures, so the constant charged them twice and took 2.5 GiB of the expert arena on
+exactly the `-ncmoe` + MTP configuration issue #440 reports.  Measured (one RX 7900 XTX, gfx1100 / 24 GiB,
+Qwen4-35B-A3B UD-Q4_K_M, MTP n2, `-ncmoe 14 -c 32768`): aux 3584 -> 1068 MiB, arena **3042.8 -> 5545.3 MiB**
+(41.8 -> 76.2 % residency), decode **102.9 -> 113.0 t/s**, prefill **1231 -> 1383 t/s**, greedy text identical
+(`1fd947851197`).  The window now only shrinks the KV term; a `-md` draft GGUF is untouched (it is estimated from its
+own file), and a model with no `nextn_predict_layers` still declines to the flat constant inside the estimator.  The
+`slab draft reserve derived from ...` line also names its SOURCE now (it printed `''` for an embedded head, because
+there is no draft GGUF path).  `INVARIANTS.md` r440 item 1.
+
 **Notes (cont., r421 — the stage: the overlapped read of the window's spill).**  A windowed cache used to read its
 spilled prefix IN PLACE over PCIe on every step, unhidden — which is the whole of its cost.  The block now keeps a
 **pinned host mirror** of the spill and copies one KV layer's leading prefix into a **per-device ring** one layer
@@ -1199,13 +1301,15 @@ fast path now reproduces a penalty), @martino2k6 (issue #400: the `uses_dft()` o
 plus the dead-`-md` decode repro that localised `need_n_rs_seq()`).
 
 ### `0015` — F6 · the UMA GTT expert store
-*+780 / −0 · 3 files · absorbed r382 15 (13 %), 09 (5 %)*
+*+919 / −0 · 5 files · absorbed r382 15 (13 %), 09 (5 %)*
 
 | lines | file | what it is |
 |---:|---|---|
-| 639 | `src/llama-expert-gtt.cpp` | the store: one registered `mlock`ed region, the shape decision against the budget, the arena + LFRU residency, the prefill stream.  Carries `#include <stdexcept>` for the same reason as block 14's provider (issue #406) |
-| 131 | `src/llama-expert-tier.cpp` | the placement call (`plan_gtt_expert_store`) the tier asks |
-| 10 | `tools/llama-bench/llama-bench.cpp` | the bench's `-lme` plumbing |
+| 737 | `src/llama-expert-gtt.cpp` | the store: one registered `mlock`ed region, the shape decision against the budget, the arena + LFRU residency, the prefill stream, the two-pool fit arithmetic (r436).  Carries `#include <stdexcept>` for the same reason as block 14's provider (issue #406) |
+| 140 | `src/llama-expert-tier.cpp` | the placement call (`plan_gtt_expert_store`) the tier asks, and `host_experts_device_pool_separate` (r436) |
+| 32 | `ggml/src/ggml-cuda/ggml-cuda.cu` | the backend's `mem_pool_separate` predicate (r436): does a weight placed here come out of a pool of its own? |
+| 9 | `tools/llama-bench/llama-bench.cpp` | the bench's `-lme` plumbing |
+| 1 | `ggml/src/ggml-cuda/fattn.cu` | a comment correction in the MMA `ncols2` group rule |
 
 **Knobs** `-lme N|auto` (the host-expert budget, in BOTH tiers), `--host-experts pinned|pool` (deprecated
 shorthands), `MOE_EXPERT_GTT*`, `MOE_HOST_LIMIT_FRAC`, `LLAMA_HOST_MASTER_PINNED`.
@@ -1226,14 +1330,42 @@ store's open, after the lock policy could throw), which removes the sizing, the 
 keeping the over-commit refusal for a model that genuinely does not fit — that refusal now names the switch
 (`INVARIANTS.md` r434, `DIAGNOSTIC.md` §20).
 
-**Gate** `gate-uma-experts.sh` (`inplace`, `pfcp`, and since r434 the `lazyon`/`lazyoff` resident-arithmetic pair),
-`gate-host-pool.sh` (discrete), `gate-prefill-server-slots.sh`, `gate-prefill-logits.sh`.
+**r436 — the fit arithmetic charges each POOL for what it holds (issue #439, @dolmario).**  A device allocation
+is not always system RAM.  On a Linux APU it is (GTT pages, which `MemAvailable` describes), but on an integrated
+GPU under Windows/WDDM the frame buffer is a DEDICATED segment carved out at boot: the OS's available-RAM figure
+excludes it and the CPU cannot allocate from it, so a 32 GiB carve-out box reports ~10 GiB of `MemAvailable` while
+the adapter has ~44 GiB, and a 33 983.7 MiB model the adapter could hold was refused as unfittable (reported, with
+`-lme auto` answering `the GTT store is a POSIX/mmap shape` and `MOE_EXPERT_GTT=0` still refusing).  The plan now
+asks the device (`ggml_backend_dev_mem_pool_separate`, block `0000`/`0001`) and charges the weights the load places
+there to the device pool's free memory, the host-placed weights plus whatever does not fit the pool to 90 % of
+`MemAvailable` — so the over-commit guard survives (a 1 GiB ceiling still refuses) and a Linux box reads the same
+numbers as before, digit for digit.  A separate pool also DECLINES the store itself: the resident tier buys nothing
+there and the arena needs one registered host region that host and device both address, which WDDM does not have.
+`INVARIANTS.md` r436, `DIAGNOSTIC.md` §20 (`MOE_EXPERT_GTT_DEV_POOL` is the forced-answer A/B arm), and the gate's
+`devpool` / `devpoolsame` / `devpoolspill` / `devpoolkill` arms (a faked `MemAvailable` in a mount namespace, so the
+WDDM shape is reproducible anywhere).  The reporter's DEFAULT arm is still refused and that is correct: its ~11 GiB
+PLE/Engram table is host-resident by design against a 9.66 GiB ceiling (r434's own conclusion); the message now
+names `--lazy-mode on` and `-ot per_layer_token_embd.weight=ROCm0`, and the `-lzm on` arm loads at 22 997.1 MiB
+resident with ~22 GiB of it in the device pool.
+
+**Gate** `gate-uma-experts.sh` (`inplace`, `pfcp`, since r434 the `lazyon`/`lazyoff` resident-arithmetic pair, and
+since r436 the `devpool*` pair on a faked ceiling), `gate-host-pool.sh` (discrete),
+`gate-prefill-server-slots.sh`, `gate-prefill-logits.sh`.
 
 **Credit** @tazmaniax (the gfx1100 `-lme`/GTT diagnosis, issue #347), @wouldntyouknow (the resident-vs-file fit
-arithmetic and the kill switch's ordering, issue #435).
+arithmetic and the kill switch's ordering, issue #435), @dolmario (the Windows/WDDM pool accounting, issue #439).
 
 ### `0016` — F6 · the server
 *+2381 / −68 · 108 files · absorbed r382 16 (91 %), 00 (2 %)*
+
+> **r438 (2026-12-05, `TODO` #425): this block's tree carries `src/llama-graph.cpp`'s
+> `llm_graph_context::build_conv_state_store` writer, restored.**  The r383/r437 re-cut gave this block a hunk that
+> deleted the `[TAG_RECURRENT_ROLLBACK_SPLITS]` body block `0012` restores, so every rung from here to the tip had
+> the r417 stub -- and the six snapshot-rollback architectures (`nemotron_h`, `lfm2`, `lfm2moe`, `lfm3`,
+> `inkling2-moe`) then rolled back to a stale conv history (`test-llama-context` 148/154 against the base's 154/154).
+> The writer is the BASE version (per-layer `arange`/`scale_bias`/`cast`/`SET_ROWS`), not block `0012`'s
+> `share_slot_rev` variant, whose members a `0016`-rung tree does not have; the replay whitelist never reaches the
+> function, so no delivery measurement moves.  `INVARIANTS.md` r438, `WORKLOG.md` 261205.009.
 
 | lines | file | what it is |
 |---:|---|---|

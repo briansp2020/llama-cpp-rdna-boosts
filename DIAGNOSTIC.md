@@ -47,7 +47,7 @@ the gate on a fused chain).  Value-gated; `0` restores the pre-r323 allocator.  
 | `MOE_EXPERT_PREFILL_IN_PLACE` | `1` | **kill-switch** | An identity (fully resident) expert table is served **in place** in the prefill band, at any width — the op reads the arena directly, the scheduler skips staging/gather, and the prefill MoE fusions that read the expert table directly stand down for such a table.  Also covers the arena tier (a partly-resident table is served in place by admitting its used-and-missing experts); a table that cannot fit is declined whole and stages as before.  `0` selects the staged/gathered path (the two arms read the same bytes, so a logit difference is a bug).  The per-table decision follows RESIDENCY, so a cross-process **text** comparison pins the heat map (`MOE_EXPERT_HEATMAP=load`; `GREEDY-PURITY.md` §89). |
 | `MOE_EXPERT_ALIAS_ROLE_CHECK` | `1` | **diagnostic / A/B** | Validates an expert-cache alias by SEMANTIC ROLE as well as device + layer.  The consumer resolves from a recycled scheduler `input_cpy` address, so a buffer recycled for a sibling role used to resolve the neighbour's table and serve the neighbour's arena in place.  `0` is the pre-r298 arm and how the finding was measured — a bisect knob, not a supported mode.  Census at WARN. |
 | `MOE_EXPERT_TAKEOVER_FAULT` | unset = off | **diagnostic** | Breaks the identity take-over's own promise so the repair path is exercised: the text then equals the staged (`MOE_EXPERT_PREFILL_IN_PLACE=0`) arm while the exit census reads `broken>0 repaired>0`.  Ordinary runs read `broken=0 repaired=0`.  Never set in a real run.  Gate `scripts/gate-moe-promise.sh` (`MANIFESTS.md` 34). |
-| `MOE_EXPERT_CACHE_SIZE_AT_PRIME` | `1` | kill-switch | Size the arena at the warmup, not the first real decode, and stop the seed at the prefill-reclaim boundary (the coldest, heat-ordered-last tables stay unseeded and fill lazily).  `0` restores the deferred sizing. |
+| `MOE_EXPERT_CACHE_SIZE_AT_PRIME` | `1` | kill-switch | Size the arena at the warmup, not the first real decode, and stop the seed at the prefill-reclaim boundary (the coldest, heat-ordered-last tables stay unseeded and fill lazily).  `0` restores the deferred sizing.  **The two arms differ in ARENA SIZE, not only in when the cost lands**: the priming sizing must not run `slab_extend` (the extension maps the reserve before the first wide prefill's graph exists, which is r74's `hipGraphInstantiate` abort), so the part of the reserve the model did not need stays unmapped for the whole run.  Measured (r440, one RX 7900 XTX gfx1100 / 24 GiB, Qwen4-35B-A3B UD-Q4_K_M, MTP n2, `-ncmoe 14 -c 32768`): `1` = arena 5545.3 MiB / 76.2 % residency / 112.5 t/s decode, `0` = 6483.8 MiB / 89.1 % / 117.4 t/s.  The priming sizing now logs the withheld size (`... NOT handed to the arena at the priming sizing ...`) so the trade is visible without an A/B. |
 | `MOE_EXPERT_CACHE_STEADY_REARM` | `1` | kill-switch | Settle the arena's slot count against the VRAM a prefill → decode drop returns, instead of the count latched at sizing (growth only, capped at the expert count, sticky per layer with the capacity it was achieved at).  `0` reproduces the pre-change behaviour bit for bit (the A/B arm).  Measure residually at **≥ 1000 generated tokens**: at 128 tokens the same change reads +1.8 %.  Record `archive/work/arena-steady-sizing/`. |
 | `MOE_EXPERT_HEATMAP` | `1` | kill-switch | Persistent cross-run expert heat map: a long-horizon per-expert use count in a sidecar next to the model (`<base>.moe-heatmap`, one unified index per model — every shard shares it — geometry-keyed, atomic `tmp`+`rename`, debounced, non-fatal on failure); the next run seeds the arena with the hottest experts and allocates the hottest **layers** first.  Two counters per expert (combined and decode-only): the arena ranks by the decode one, the host pool's bulk layout by the combined one, and an older single-counter file still loads.  A placement prior only, so the output is bit-identical.  `0` restores the pre-change behaviour; `load` (aliases `ro`, `read-only`) loads and seeds but never writes; a **read-only sidecar** is loaded and frozen too.  **The map is an INPUT to greedy text** on a config where residency selects the MoE path, so a cross-process text comparison pins it (`MOE_EXPERT_HEATMAP=load`) — `GREEDY-PURITY.md` §89. |
 | `MOE_EXPERT_TRACE` | unset = off | **diagnostic** | Offline routing trace for `scripts/moe-trace-replay.py`, in a text format the replayer scores cache policies against.  Decode records come from the scheduler hook; prefill records cost one readback per prefill op.  The replayer's absolute hit rate is a model of the cache, not the cache — judge policies by their delta. |
@@ -99,6 +99,16 @@ kernel.  **Do not re-add any of it** (§13, `benchmarks/2026-11-01-host-expert-d
 | `GGML_CUDA_POOL_WIDE` | **on** | kill-switch | While the wide (prefill) band is armed, the legacy workspace pool serves its **large** temporaries from the slab's wide-phase auxiliary region instead of caching them outside the slab.  `0` keeps every pool allocation outside. |
 | `GGML_CUDA_GRAPH_TRACE` | off | diagnostic | Traces the graph capture state machine and, at exit, reports how every `graph_compute` was served (`direct` / `replay` / `capture` / `properties_changed`).  **Read the census, not the capture lines**: a captured graph that is never replayed still logs captures. |
 | `GGML_CUDA_SLAB_STATS` | off | diagnostic | Per-device slab accounting at the arm/drop and destructor (`free`/`free_min`, `outside_max`/`outside_failed`, `pool_wide`, `wide[n_pop hole inval rebase aux_refused]`).  `hole=0` and `outside_failed=0` are the acceptance signals.  The `work=… MiB (narrow=… ring=… wide_aux=…)` field is the layout: `narrow` is the always-resident decode band and `wide_aux` the prefill transients' home **inside** the slab, so a `narrow` that grew to the prefill view's size, or `aux_refused > 0`, means the wide band is not serving them and they are drawing on the outside headroom instead (r366, `INVARIANTS.md`). |
+
+**The slab's fit test, and which term gives way (r440).**  A slab that cannot be created prints the whole
+arithmetic (free VRAM, reserve, headroom, draft/aux, work, arena floor, transport) and the `MIN_ARENA_MIB` value
+that *would* have fitted; there is no variable here, only the one-shot message, so a report that quotes it has
+already named its own cause.  Two decisions are worth knowing when reading it:
+
+* the **transport region** is yielded (dropped for the run) rather than the cache when `work + floor + transport`
+  fails but `work + floor` fits — `GGML_SCHED_STAGE=0` is the same trade made by hand (`ENVIRONMENT.md` §1.3.1);
+* the **draft/aux reserve** is the term a speculator adds, and for an embedded MTP head it is the *derived*
+  context estimate, not the flat constant: a bigger reserve is a smaller arena (`ENVIRONMENT.md` §1.3.1).
 
 *The opt-in and tuning rows for this section are in [`ENVIRONMENT.md`](ENVIRONMENT.md) §1.3.*
 
@@ -647,8 +657,21 @@ text against a build of the release that had it, plus `test-backend-ops` at the 
 | `MOE_EXPERT_GTT_PREFILL_VERIFY` | unset | **diagnostic** | Byte-compares every coalesced span against the pageable model mapping and logs the first mismatch (a shard-relative offset or an `O_DIRECT` slip shows up here and nowhere else). |
 | `MOE_EXPERT_GTT_PREFILL_FAULT` | unset | **diagnostic** | Makes every span read fail, so every window takes the per-expert source (the gate's fault arm). |
 | `MOE_EXPERT_GTT_PREFILL_DEBUG` | unset | **diagnostic** | One line per (table, ubatch): used / resident / read / arena / fallback. |
+| `MOE_EXPERT_GTT_DEV_POOL` | unset = **the backend answers** | **A/B arm** | Forces the answer to *does a weight placed on this device come out of a pool of its own?*  `1` = yes (the Windows/WDDM shape: a dedicated frame-buffer segment the CPU cannot allocate from), `0` = no (the Linux-APU shape: a device allocation IS system RAM, GTT pages).  The answer decides which pool the fit arithmetic charges each resident weight to (`plan_gtt_expert_store`, issue #439): the device-placed weights go against the device pool's free memory, and the host-placed weights plus whatever does not fit the device pool go against 90 % of `MemAvailable`.  It exists because the WDDM answer cannot be reached on a UMA box: forcing `1` reproduces the reporter's ceiling arm anywhere, and forcing `0` reproduces the pre-#439 arithmetic on a box that has a separate pool.  The automatic answer is the backend's (`ggml_backend_dev_mem_pool_separate`, block `0001`): true for a discrete card's VRAM and for an integrated device on Windows, false for an integrated device on Linux.  `scripts/gate-uma-experts.sh`'s `devpool*` arms are the four faces (load / still-refuse / still-refuse-under-1-GiB / kill-switch). |
 
 *The opt-in and tuning rows for this section are in [`ENVIRONMENT.md`](ENVIRONMENT.md) §20.*
+
+**What the fit arithmetic charges to which pool (issue #439).**  A weight does not always cost system RAM: on an
+integrated GPU under Windows/WDDM the frame buffer is a dedicated segment carved out at boot, so `MemAvailable`
+excludes it and the CPU cannot allocate from it (the reporter's box: 32 GiB carved out, `MemAvailable` 10 737 MiB,
+adapter 44 920 MiB, a 33 984 MiB model refused as unfittable).  So the plan charges the **device-placed** weights to
+the device pool's free memory (`cudaMemGetInfo`, which on Windows is the local segments' free) and the **host-placed**
+weights plus the device pool's overflow to the host ceiling.  On a Linux APU the backend answers that a device
+allocation IS system RAM, the device pool is 0 and the arithmetic is the pre-#439 one, digit for digit.  A separate
+pool also **declines the store itself**: the resident tier buys nothing there (a device buffer IS that pool) and the
+ARENA needs one registered host region that host and device both address, which the platform does not have.  The
+over-commit refusal is NOT weakened: what the device pool cannot hold spills into RAM and is charged there, so a model
+that really cannot run is still refused (2026-10-19: 121 GiB resident + 13 GiB swap on a 123 GiB box).
 
 ---
 
@@ -1312,3 +1335,57 @@ gfx1201 pad's debug line gives.  On a gfx1100 box with Inkling-2-Mini UD-Q4_K_M 
 suppressed by its own switch, the non-Inkling control inert, `test-backend-ops` `DEPTH_MIX`/`LOOP_CTRL`/`PAD`/`FILL`
 against the CPU backend, and the arch split asserted BOTH ways (a gfx1100 box must fire the two RDNA3_0 items, any
 other arch must not).
+
+## 44. The GDN replay-decode fusions: the conv over the replay CONCAT, `x` as a row view, and the batched pending-input gathers (`GGML_CUDA_GDN_CONV_REPLAY`, `GGML_CUDA_FUSE_GET_ROWS_BATCH`) — blocks `0012` / `0011` / `0001`, r437
+
+**What they are.**  Three **bit-identical** items on the delta-net (GDN) decode graph, from contributor PR #436
+(`@briansp2020`).  r417 replaced the GDN snapshot engine with upstream's `rs_replay`, whose graph builds the conv
+window as `CONT(TRANSPOSE(GET_ROWS(history, rep_cols)))`, so the CONCAT's next node is the `SSM_CONV` itself — and
+two of the delivery's folds stopped matching on it.
+
+1. **The replay CONCAT form.**  `gdn_conv_check` also accepts a CONCAT followed directly by its `SSM_CONV` (the
+   contiguous `[3, C]` window is the state operand), and the CONCAT branch then runs the direct conv itself (the
+   `try_fuse` count is the nodes skipped *after* the CONCAT, so it cannot skip the CONCAT alone).  The CONCAT must
+   have no other reader and must not be an output.  The CONCAT, the transposed window and the q/k norm-pair launches
+   go; the direct conv kernel takes their place.
+2. **`x` as a row view.**  `x` is the transposed tensor itself — a whole tensor, or a **row view at offset 0 of an
+   F32 root**.  qwen4exp merges the GDN qkv and z projections (`wqkv_z`), so the conv input is a row view of the
+   wider GEMV output; `gdn_conv_check` used to read `tr->view_src` and declined `st->ne[1] != C` in **every** GDN
+   layer of a merged-qkvz model (decode, verify *and* prefill).  `gdn_conv_direct_kernel` and `gdn_concat_tail` now
+   read it with its row stride (`xs`), and the allocator deps hold the **root** (`x_root`) until the conv output is
+   written.
+3. **The pending-input gathers.**  `ggml_cuda_get_rows_batch_try_fuse` runs up to four consecutive F32 `GET_ROWS`
+   that share one index tensor as one `k_get_rows_batch_f32` launch (the replay layer's pending k / v / gate-beta
+   gathers, three per GDN layer per step).  It declines on a member the graph loop would defer as a GDN gather, on a
+   member whose destination overlaps any member's source, destination or the ids, on anything but view / no-op /
+   empty nodes between members (a non-empty `FILL`, i.e. a cleared state, stops the scan), and inside a concurrent
+   region.  The graph loop publishes its gather-deferral state on the context (`gdn_gather_index_cur` / `_mode_cur`,
+   the one new context pair, block `0001`) so the matcher asks the same question for a later member.  It is the last
+   matcher in `ggml_cuda_try_fuse`, after every other arm has seen the node.
+
+| variable | default | class | what `=0` restores |
+|---|---|---|---|
+| `GGML_CUDA_GDN_CONV_REPLAY` | unset / `1` = on | **kill-switch** | the unfused replay chain: in the replay graph the conv then takes no fusion at all (the tail-`VIEW` form the other blocks produce does not match there), so this is the A/B arm for items 1+2 together. |
+| `GGML_CUDA_FUSE_GET_ROWS_BATCH` | unset / `1` = on | **kill-switch** | one `k_get_rows_float` launch per gather. |
+
+**Censuses.**  `GGML_CUDA_FUSE_TRACE=1` prints `FUSE_TRACE GET_ROWS_BATCH members=<n> rows=<r> cols0=<c> device=<d>`
+(at most four lines per process, WARN, so a `-lv 2` arm); `GGML_CUDA_CONV_DEBUG=1` prints
+`GDN_CONV_DIRECT C=.. T=.. tail_from=.. silu=1 snap=.. n_snap=..` once, at the first direct conv.  They are what
+makes an arm an observation: every item here is bit-identical, so a matcher that stopped matching reads the same
+text (the r411 class, `GREEDY-PURITY.md` §116).
+
+**Measured (r437, gfx1201, 3x R9700 `-sm tensor`, Qwen4-35B-A3B Q8_0, MTP-3, `rocprofv3`).**
+`ssm_conv_f32` 990 -> 0, `gdn_conv_direct_kernel` 990, `k_get_rows_batch_f32` 897, total launches 78 444 -> 74 880
+(-4.5 %); `tg128` 92.97 -> 95.13 t/s (+2.4 %) and MTP-3 decode 98.2 -> 100.7 t/s (+2.6 %, 3 alternating pairs);
+qwen35moe MTP-3 +0.9 %; plain decode and prefill flat on every shape measured.  Text and prefill logits are
+byte-identical (mean KLD 0.000000 / same-top-p 100.000 % against `GGML_CUDA_DISABLE_FUSION=1`).
+
+**What it cannot force.**  (a) **The beta-sigmoid fold's second-reader case is NOT part of this** — PR #436's part
+1b (allowing the fold when the pending-row store is a second reader of the sigmoid) was **dropped at promotion**
+because it never fires on the delivery's graphs: `ggml_node_get_use_count` reads **1** for that sigmoid (the pending
+store's `VIEW` does not raise it), so the existing `uses == 1` fold already covers the keep ubatch and its kernel
+already writes the pending beta store — and on qwen4exp the pre-sigmoid beta is non-contiguous, so the fold is
+unreachable there in *every* band (`INVARIANTS.md` r437).  (b) gfx1151 keeps `conv_verify`'s RDNA4/RDNA3_0 gate, so
+the decode/verify-band conv fold is **inert on RDNA3_5 by design**; the prefill band (`T >= 256`) is the arm that
+reaches items 1+2 there.  (c) Text identity cannot see a uniform logit shift — `scripts/gate-prefill-logits.sh` is
+that instrument, and it was run at `--ub 1`, `--ub 4` and on the merged-qkvz 3-device point.
