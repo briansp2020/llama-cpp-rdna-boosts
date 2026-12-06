@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Fri, 4 Dec 2026 04:44:58 +0000
+Subject: [PATCH 14/24] graph: conv-state rollback windows -- the replay guard
+ and one slot order per (graph, device)
+
+r438 (TODO #425) restored the K = n_rs_seq + 1 rollback windows of build_conv_state_store that r417 had removed
+with the GDN snapshot engine, so the SSM-form archs that roll back (inkling2 / inkling2_loop, lfm2 / lfm2moe /
+lfm3, nemotron_h / nemotron_h_moe) store their short-conv state with a drafter again.  Two parts of our earlier
+restore stay on top of the release's:
+
+- a replay context (cparams.rs_replay: the delta-net and KDA families, which keep their conv history through
+  build_conv_state_replay) returns before the windows, as r417 did;
+- the slot order {K-1, ..., 0} is built once per (graph, device) and each conv layer takes its tail as a view
+  (share_slot_rev), instead of arange + scale_bias + cast per conv layer: 3 nodes and 3 launches per layer per
+  graph (issue #291).  LLAMA_SHARE_SLOT_REV=0: per layer, as the release builds it.
+
+Depth 0 is unchanged.
+---
+ src/llama-graph.cpp | 45 +++++++++++++++++++++++++++++++++++++++------
+ src/llama-graph.h   | 12 ++++++++++++
+ 2 files changed, 51 insertions(+), 6 deletions(-)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index cdb024aba2..99f52bb3a1 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -4495,6 +4495,18 @@ void llm_graph_context::build_conv_state_store(
+         return;
+     }
+ 
++    // A replay context (cparams.rs_replay: the delta-net / KDA families) keeps its conv history through
++    // build_conv_state_replay and does not write rollback windows here.  The SSM-form archs that roll back
++    // (llm_arch_supports_rs_rollback without rs_replay: Inkling 2, LFM2/3, Nemotron-H) still need the K =
++    // n_rs_seq + 1 windows below -- without them a drafter context never stores its conv state.
++    // Defensive: every replay arch branches to build_conv_state_replay before calling this, and a replay memory
++    // holds a single row plane, so the K windows would not fit it.
++    if (cparams.rs_replay) {
++        GGML_UNUSED(n_cols);
++        GGML_UNUSED(offs);
++        return;
++    }
++
+     // [TAG_RECURRENT_ROLLBACK_SPLITS]
+     // this logic assumes that the last (n_rs_seq + 1) tokens of a sequence in a batch are inside
+     //   the same ubatch, which `split_equal()` guarantees via its n_keep_tail argument
+@@ -4502,12 +4514,33 @@ void llm_graph_context::build_conv_state_store(
+     const int64_t K  = (int64_t) cparams.n_rs_seq + 1;
+     const int64_t Kw = std::min(n, K);
+ 
+-    // each conv layer builds its own slot order {K-1, ..., 0}, on the device of the layer, and takes its tail
+-    // {Kw-1, ..., 0}; the size K never depends on the ubatch, so the reserved graph covers them all
+-    ggml_tensor * s_slot_rev = ggml_arange(ctx0, 0.0f, (float) K, 1.0f);
+-    s_slot_rev = ggml_scale_bias(ctx0, s_slot_rev, -1.0f, (float) (K - 1));
+-    s_slot_rev = ggml_cast(ctx0, s_slot_rev, GGML_TYPE_I32);
+-    cb(s_slot_rev, "s_slot_rev", -1);
++    // the slot order {K-1, ..., 0} is identical for EVERY conv layer of a graph and never depends on
++    // the ubatch, so it is built ONCE per (graph, device) and each layer takes its own tail
++    // {Kw-1, ..., 0} as a view of it (a view is not a graph node).  Built per layer instead -- as
++    // upstream does -- it is arange + scale_bias + cast per conv layer, i.e. 3 nodes and 3 launches
++    // per layer per graph: 144 nodes of 1268 in the dense-27B MTP verify graph, ~11 % of the graph,
++    // spent rebuilding a 4-element constant.  Measured on gfx1201 (issue #291): the verify graph's
++    // dispatch entry count and GPU time both rise with it, and the loss is per LAUNCH, so it is worst
++    // where a launch is expensive (GGML_CUDA_DISABLE_GRAPHS=1, and Windows).
++    // The device is the one the conv state itself lives on: sharing across devices would turn every
++    // consumer on another device into a cross-device copy of the index.
++    ggml_backend_buffer_type_t slot_rev_buft = s->buffer != nullptr ? ggml_backend_buffer_get_type(s->buffer) : nullptr;
++    ggml_tensor * s_slot_rev = nullptr;
++    if (share_slot_rev) {
++        auto it = s_slot_rev_cache.find(slot_rev_buft);
++        if (it != s_slot_rev_cache.end()) {
++            s_slot_rev = it->second;
++        }
++    }
++    if (s_slot_rev == nullptr) {
++        s_slot_rev = ggml_arange(ctx0, 0.0f, (float) K, 1.0f);
++        s_slot_rev = ggml_scale_bias(ctx0, s_slot_rev, -1.0f, (float) (K - 1));
++        s_slot_rev = ggml_cast(ctx0, s_slot_rev, GGML_TYPE_I32);
++        cb(s_slot_rev, "s_slot_rev", -1);
++        if (share_slot_rev) {
++            s_slot_rev_cache[slot_rev_buft] = s_slot_rev;
++        }
++    }
+ 
+     ggml_tensor * slot_order = ggml_view_1d(ctx0, s_slot_rev, Kw, ggml_row_size(GGML_TYPE_I32, K - Kw));
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 224f9a075e..8fe0ced6b5 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1215,6 +1215,18 @@ struct llm_graph_context {
+ 
+     ggml_backend_t backend_cpu; // TODO: needed by build_attn_mha, figure out a way to remove?
+ 
++    // build_conv_state_store: the rollback slot order is a graph constant, so it is built once per
++    // (graph, device) instead of once per conv layer.  `share_slot_rev` is the kill switch
++    // (LLAMA_SHARE_SLOT_REV=0 restores the per-layer chain, for an A/B or a bisect).
++    const bool share_slot_rev = [] {
++        static const bool on = [] {
++            const char * e = getenv("LLAMA_SHARE_SLOT_REV");
++            return e == nullptr || atoi(e) != 0;
++        }();
++        return on;
++    }();
++    mutable std::map<ggml_backend_buffer_type_t, ggml_tensor *> s_slot_rev_cache;
++
+     const llama_adapter_cvec     * cvec;
+     const llama_adapter_loras    * loras;
+     const llama_memory_context_i * mctx;
+-- 
+2.53.0
+

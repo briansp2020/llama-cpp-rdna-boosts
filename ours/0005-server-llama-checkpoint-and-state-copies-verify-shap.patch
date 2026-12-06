@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 20:41:03 +0000
-Subject: [PATCH 05/25] server / llama: checkpoint and state copies --
+Subject: [PATCH 05/24] server / llama: checkpoint and state copies --
  verify-shape checkpoint tail, ubatch data block reuse, copies queued before
  the next batch and in rounds
 
@@ -61,10 +61,10 @@ prompts, agent turns with checkpoint-restore branches); agent turns -11..-12 ms 
  10 files changed, 342 insertions(+), 41 deletions(-)
 
 diff --git a/common/common.cpp b/common/common.cpp
-index 2d2a4fb324..57c0420f9e 100644
+index 887fcecd21..1f9afbd992 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -3089,7 +3089,8 @@ void common_prompt_checkpoint::update_pos(
+@@ -3098,7 +3098,8 @@ void common_prompt_checkpoint::update_pos(
  void common_prompt_checkpoint::update_tgt(
          llama_context * ctx,
          llama_seq_id seq_id,
@@ -74,7 +74,7 @@ index 2d2a4fb324..57c0420f9e 100644
      if (ctx == nullptr) {
          return;
      }
-@@ -3100,7 +3101,8 @@ void common_prompt_checkpoint::update_tgt(
+@@ -3109,7 +3110,8 @@ void common_prompt_checkpoint::update_tgt(
          data_tgt.resize(ckpt_size);
      }
  

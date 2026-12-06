@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 4 Dec 2026 06:40:05 +0000
-Subject: [PATCH 15/25] qwen4exp: the fused BF16 hyper-connection mixer at low
+Subject: [PATCH 15/24] qwen4exp: the fused BF16 hyper-connection mixer at low
  rank 256 (Qwen4-35B-A3B)
 
 * ggml-cuda: the fused BF16 hc mixer at low rank 256 too (Qwen4-35B-A3B)
@@ -36,10 +36,10 @@ Decode launches per token 1536 -> 1127.  tg128 102.7 -> 114.6 (+11.6 %), at 16K 
  4 files changed, 47 insertions(+), 24 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index d889358e60..0617e49f91 100644
+index b9bba31d69..8e2391e264 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -14037,11 +14037,12 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -14043,11 +14043,12 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                  op->type == GGML_TYPE_F32;
          case GGML_OP_HC_MIX:
              if (op->src[2]->type == GGML_TYPE_BF16) {

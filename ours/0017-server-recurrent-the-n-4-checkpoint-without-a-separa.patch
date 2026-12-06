@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 03:54:26 +0000
-Subject: [PATCH 18/25] server, recurrent: the n - 4 checkpoint without a
+Subject: [PATCH 17/24] server, recurrent: the n - 4 checkpoint without a
  separate pass -- short remainders in one pass, keep-tail on a replay memory
 
 * server: no checkpoint tail break when a batch starts with at most LLAMA_CKPT_SHORT_TAIL (64) prompt tokens left
@@ -132,7 +132,7 @@ index 7448138c14..72c85ea8cb 100644
                  const int64_t target_slot = n_tokens - 1 - t;
                  if (target_slot >= 0 && target_slot < K) {
 diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
-index 102698f079..58342d838b 100644
+index 167240f461..6707a13452 100644
 --- a/ggml/src/ggml-cuda/gated_delta_net.cu
 +++ b/ggml/src/ggml-cuda/gated_delta_net.cu
 @@ -18,6 +18,7 @@ struct gdn_replay_args {
@@ -357,7 +357,7 @@ index 29642756b0..8b42f9ee43 100644
      ctx->synchronize();
  
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index b120acc562..14a63e45d4 100644
+index 99f52bb3a1..97e8b80966 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -693,6 +693,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
@@ -410,7 +410,7 @@ index b120acc562..14a63e45d4 100644
          inp->rep_cols = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->n_conv, n_seqs);
          ggml_set_input(inp->rep_cols);
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 9b739f3ae4..c9f6ea857c 100644
+index 8fe0ced6b5..f59732c900 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
 @@ -344,6 +344,7 @@ public:

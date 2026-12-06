@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: David Friehs <david@friehs.info>
 Date: Thu, 3 Dec 2026 17:57:44 +0000
-Subject: [PATCH 13/25] model: enable inkling2 tensor split
+Subject: [PATCH 13/24] model: enable inkling2 tensor split
  (ggml-org/llama.cpp#32751)
 
 Upstream PR ggml-org/llama.cpp#32751 (open; its 10 commits as of 2026-11-28), squashed:
@@ -130,7 +130,7 @@ index 807f7987f2..8fd36da158 100644
          // corresponds to RWKV's wkv_states size
          return n_embd * wkv_head_size;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 8d8d66c8f1..b674c99b29 100644
+index fafacbfca1..46a38b592d 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -497,6 +497,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str

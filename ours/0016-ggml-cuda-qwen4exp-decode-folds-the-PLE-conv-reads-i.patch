@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 4 Dec 2026 12:22:03 -0800
-Subject: [PATCH 17/25] ggml-cuda: qwen4exp decode folds -- the PLE conv reads
+Subject: [PATCH 16/24] ggml-cuda: qwen4exp decode folds -- the PLE conv reads
  its window from the concat (decode too), the shared-expert gate in the hc
  combine + mix, the merged ssm_beta_alpha gate / beta in one launch
 
@@ -104,10 +104,10 @@ index bfa7d64add..5573ddebf8 100644
      int gdn_gate_seg = -1;
      int gdn_beta_seg = -1;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 52c2f03ce7..6387aae92a 100644
+index 5891c9a1eb..735407964d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4777,6 +4777,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -4778,6 +4778,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      // Two small Q8_0 projections over the same input plus the gating chain, fused
      // into one kernel. Both outputs feed only the gated delta net kernel.
      // SSM gate/beta verify-band fusion (owned by mmvq.cu).
@@ -119,7 +119,7 @@ index 52c2f03ce7..6387aae92a 100644
          return n_gate_beta;
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 7e18fbb52a..9269ce3eda 100644
+index 8e2391e264..d814387c9d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -12804,6 +12804,19 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 15:34:43 -0800
-Subject: [PATCH 20/25] ggml-cuda: qwen4exp decode -- the GDN conv and the
+Subject: [PATCH 19/24] ggml-cuda: qwen4exp decode -- the GDN conv and the
  merged ssm_beta_alpha gate / beta rows in one launch
 
 On a decode step the direct conv (with its q / k l2 norm fold) and the merged BF16 gate / beta launch
@@ -467,7 +467,7 @@ index 2c216f5d02..b613c24314 100644
 +// the gate / beta chain's last node when the conv + gate / beta one launch may take it (graph_optimize holds the conv's inputs until it)
 +ggml_tensor * ggml_cuda_gdn_conv_gate_beta_hold_until(const ggml_cgraph * cgraph, const ggml_cuda_gdn_conv_match & m);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9269ce3eda..2084a2bf3c 100644
+index d814387c9d..0010bb8ca1 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -12859,6 +12859,13 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph

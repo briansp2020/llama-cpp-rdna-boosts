@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 1 Dec 2026 17:20:56 -0800
-Subject: [PATCH 12/25] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 MoE prefill on
+Subject: [PATCH 12/24] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 MoE prefill on
  MMB (RDNA4), short conv state read in place, relative-bias table in one
  launch, bias index filled in place, 64-column FA tile for the indexed bias,
  MoE GEMV rows-per-block packing, depth mix read without a copy, NVFP4 MoE
@@ -197,10 +197,10 @@ LLAMA_INKLING_LEVEL_ORDER=0 turns it off.
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cuh
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index de04b1e485..f5957e348f 100644
+index 19f9afe659..bfa7d64add 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -3203,12 +3203,14 @@ static inline bool ggml_cuda_hc_post_rms_debug() {
+@@ -3208,12 +3208,14 @@ static inline bool ggml_cuda_hc_post_rms_debug() {
  
  // Fusion-window alias check (defined in ggml-cuda.cu): true when none of the output nodes alias
  // an input that is not produced inside the window.  Shared by the extracted fusion helpers.
@@ -216,7 +216,7 @@ index de04b1e485..f5957e348f 100644
  
  // Whether a dense MUL_MAT over a quantized src0 will run as MMQ (defined in ggml-cuda.cu).
  bool ggml_cuda_mul_mat_takes_mmq(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst);
-@@ -3327,6 +3329,15 @@ struct ggml_cuda_mm_fusion_args_device {
+@@ -3332,6 +3334,15 @@ struct ggml_cuda_mm_fusion_args_device {
      // RDNA2, mul_mat_vec_q_moe: walk the K-blocks once with the rows of a block side by side instead of one
      // (row, K-block) item at a time (set by the launch; GGML_CUDA_MOE_ROWS_ABREAST=0: off)
      bool moe_rows_abreast = false;
@@ -544,7 +544,7 @@ index f3a319fb65..ce9436252c 100644
          }
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 27e320a992..be8f8b2c33 100644
+index 8ee7e4e4c4..5891c9a1eb 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -42,6 +42,7 @@
@@ -1062,10 +1062,10 @@ index 27e320a992..be8f8b2c33 100644
 +    return match.node_count;
 +}
 +
- int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
- 
-     if (ggml_cuda_fusion_disabled()) {
-@@ -3340,6 +3750,16 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+ // Consecutive GET_ROWS that gather rows with the SAME index tensor (the rs_replay GDN layer's pending-input gathers, pk / pv /
+ // pgb, all on s_copy): one launch copies every member's rows, as k_get_rows_float does each (a plain F32 copy, bit-identical).
+ // Only view / no-op / empty nodes may sit between members (an empty FILL is a rollback state that is not cleared this step; a
+@@ -3467,6 +3877,16 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      // (issue #408, TODO #405, T-47).  The arms that DO thread it are the matmul launchers themselves, not this
      // dispatcher, and the one fusion that carries the scale (the MoE down + weighted-reduction fold) is armed ABOVE
      // this point and served from inside the MUL_MAT_ID launch.  A model without weight scales never reaches this.
@@ -1083,7 +1083,7 @@ index 27e320a992..be8f8b2c33 100644
          return 0;
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 8c4c28cff6..d889358e60 100644
+index cd8385fa70..b9bba31d69 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -29,6 +29,7 @@

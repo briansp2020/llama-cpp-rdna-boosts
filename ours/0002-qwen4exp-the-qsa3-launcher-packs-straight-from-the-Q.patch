@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 9 Nov 2026 17:04:25 +0000
-Subject: [PATCH 02/25] qwen4exp: the qsa3 launcher packs straight from the
+Subject: [PATCH 02/24] qwen4exp: the qsa3 launcher packs straight from the
  Q8_0 cache views
 
 * qwen4exp qsa3: the launcher packs straight from the Q8_0 cache views (one-copy F16 packs as the fallback), gate copy before attention
@@ -200,10 +200,10 @@ index 93fc0641fd..ca8d03d01c 100644
      }
  
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 0c16d86e9e..fee6dc9817 100644
+index 61ba10e06b..d6f1dcb58f 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13499,6 +13499,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -13505,6 +13505,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                  if (src0_type == GGML_TYPE_Q8_0 && src1_type == GGML_TYPE_F32) {
                      return true;
                  }

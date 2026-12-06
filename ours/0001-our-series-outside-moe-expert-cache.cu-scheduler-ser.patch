@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 02:13:28 +0000
-Subject: [PATCH 01/25] our series outside moe-expert-cache.cu -- scheduler,
+Subject: [PATCH 01/24] our series outside moe-expert-cache.cu -- scheduler,
  server, MoE / GDN / shared-expert fusions, dedup, slab allocator, the KV
  lending hooks, the checkpoint pool, the RDNA2 rows-abreast K loop
 
@@ -92,7 +92,7 @@ index bbc219b176..494169a32c 100644
          {"-lme", "--limit-host-experts"}, "auto|mirror|N",
          "cap the NON-SWAPPABLE memory spent on MoE experts that are not in VRAM (default: auto)\n"
 diff --git a/common/common.cpp b/common/common.cpp
-index dcb97a6ed0..2d2a4fb324 100644
+index 0ce2b20570..887fcecd21 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
 @@ -20,6 +20,7 @@
@@ -119,7 +119,7 @@ index dcb97a6ed0..2d2a4fb324 100644
  #include <pwd.h>
  #endif
  
-@@ -1952,6 +1955,16 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
+@@ -1961,6 +1964,16 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
          common_set_adapter_lora(lctx, params.lora_adapters);
      }
  
@@ -136,7 +136,7 @@ index dcb97a6ed0..2d2a4fb324 100644
      if (params.warmup) {
          COM_TRC("%s", "warming up the model with an empty run - please wait ... (--no-warmup to disable)\n");
  
-@@ -1982,10 +1995,21 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
+@@ -1991,10 +2004,21 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
          }
          if (llama_model_has_decoder(model)) {
              tmp.resize(std::min(tmp.size(), (size_t) params.n_batch));
@@ -162,7 +162,7 @@ index dcb97a6ed0..2d2a4fb324 100644
          }
          llama_memory_clear(llama_get_memory(lctx), true);
          llama_synchronize(lctx);
-@@ -2946,6 +2970,113 @@ void common_prompt_checkpoint::clear() {
+@@ -2955,6 +2979,113 @@ void common_prompt_checkpoint::clear() {
      data_spec.clear();
  }
  
@@ -276,7 +276,7 @@ index dcb97a6ed0..2d2a4fb324 100644
  void common_prompt_checkpoint::update_pos(
          int64_t n_tokens,
          llama_pos pos_min,
-@@ -2965,7 +3096,9 @@ void common_prompt_checkpoint::update_tgt(
+@@ -2974,7 +3105,9 @@ void common_prompt_checkpoint::update_tgt(
  
      const size_t ckpt_size = llama_state_seq_get_size_ext(ctx, seq_id, flags);
  
@@ -287,7 +287,7 @@ index dcb97a6ed0..2d2a4fb324 100644
  
      const size_t n = llama_state_seq_get_data_ext(ctx, data_tgt.data(), ckpt_size, seq_id, flags);
      if (n != ckpt_size) {
-@@ -2983,7 +3116,9 @@ void common_prompt_checkpoint::update_dft(
+@@ -2992,7 +3125,9 @@ void common_prompt_checkpoint::update_dft(
  
      const size_t ckpt_size = llama_state_seq_get_size_ext(ctx, seq_id, flags);
  
@@ -347,10 +347,10 @@ index f29693d653..f004edc14f 100644
              const auto * logits = llama_get_logits_ith(ctx, idx);
              GGML_ASSERT(logits != nullptr);
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index 5f8368fc11..23237a115f 100644
+index f60be9f8ca..0d6b3bf811 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
-@@ -599,6 +599,8 @@ extern "C" {
+@@ -607,6 +607,8 @@ extern "C" {
      GGML_API void                 ggml_backend_sched_reset(ggml_backend_sched_t sched);
  
      // Set a callback to be called for each resulting node during graph compute
@@ -359,7 +359,7 @@ index 5f8368fc11..23237a115f 100644
      GGML_API void                 ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backend_sched_eval_callback callback, void * user_data);
  
      // Set a callback to be called when the inputs weights of a split are being copied
-@@ -675,6 +677,20 @@ extern "C" {
+@@ -683,6 +685,20 @@ extern "C" {
      // function to assign split states for statically allocated tensors, compute tensor split states will be assigned to be compatible:
      typedef struct ggml_backend_meta_split_state(*ggml_backend_meta_get_split_state_t)(const struct ggml_tensor * tensor, void * userdata);
  
@@ -380,7 +380,7 @@ index 5f8368fc11..23237a115f 100644
      // create a new meta device from "simple" devices, meta buffer type/buffer/backend is then derived from this:
      // TODO: this looks a bit strange - a backend API creates a device. I think we should try
      //       express this as a backend registry functionality instead
-@@ -687,6 +703,7 @@ extern "C" {
+@@ -695,6 +711,7 @@ extern "C" {
      // Select the view slot (0 or 1) of the meta buffers' external views.  A context that keeps two graphs allocated at
      // once (two schedulers) gives each its own slot, set around the graph's allocation, inputs, compute and outputs.
      GGML_API void ggml_backend_meta_set_view_slot(int slot);
@@ -389,7 +389,7 @@ index 5f8368fc11..23237a115f 100644
      // Scratch container for views created *between* graph evals (KV parking, issue #232).  Their simple tensors are not
      // tied to a graph, so the per-generation rotation never reclaims them, and a caller that creates one view pair per
 diff --git a/ggml/src/ggml-backend-impl.h b/ggml/src/ggml-backend-impl.h
-index f660864124..370fca6b97 100644
+index b985ed6c6c..8f2de8c1c5 100644
 --- a/ggml/src/ggml-backend-impl.h
 +++ b/ggml/src/ggml-backend-impl.h
 @@ -327,12 +327,9 @@ extern "C" {
@@ -615,10 +615,10 @@ index 5353c99f7a..31e2a1691f 100644
      /* .get_name                = */ ggml_backend_meta_get_name,
      /* .free                    = */ ggml_backend_meta_free,
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 4db1ac30d7..14fad08c12 100644
+index 41daee86bf..aa8f268326 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -1575,6 +1575,7 @@ struct ggml_backend_sched_split {
+@@ -1585,6 +1585,7 @@ struct ggml_backend_sched_split {
  #define GGML_SCHED_PIPE_MAX_BUFS 4
  
  struct ggml_backend_sched {
@@ -626,7 +626,7 @@ index 4db1ac30d7..14fad08c12 100644
      bool is_reset; // true if the scheduler has been reset since the last graph split
      bool is_alloc;
  
-@@ -1616,6 +1617,16 @@ struct ggml_backend_sched {
+@@ -1626,6 +1627,16 @@ struct ggml_backend_sched {
      ggml_backend_event_t copy_events[GGML_SCHED_MAX_BACKENDS][GGML_SCHED_COPY_EVENTS];
      int copy_event_next[GGML_SCHED_MAX_BACKENDS];
      int copy_event_used[GGML_SCHED_MAX_BACKENDS];
@@ -643,7 +643,7 @@ index 4db1ac30d7..14fad08c12 100644
      struct ggml_tensor ** graph_inputs;
      int n_graph_inputs;
      int graph_inputs_capacity;
-@@ -1936,6 +1947,27 @@ static void ggml_backend_sched_print_assignments(ggml_backend_sched_t sched, str
+@@ -1946,6 +1957,27 @@ static void ggml_backend_sched_print_assignments(ggml_backend_sched_t sched, str
  
  // the graph input a tensor ultimately refers to, following view chains, or NULL if it is not (a
  // view of) a graph input.  The recurrent-state copy, for one, is only ever read through views.
@@ -671,7 +671,7 @@ index 4db1ac30d7..14fad08c12 100644
  static struct ggml_tensor * ggml_backend_sched_graph_input(struct ggml_tensor * t) {
      while (t != NULL) {
          if (t->flags & GGML_TENSOR_FLAG_INPUT) {
-@@ -1996,6 +2028,14 @@ static void ggml_backend_sched_set_if_supported(ggml_backend_sched_t sched, stru
+@@ -2006,6 +2038,14 @@ static void ggml_backend_sched_set_if_supported(ggml_backend_sched_t sched, stru
  // The MoE expert cache's decode/verify band on `backend`: routed MUL_MAT_ID batches up to this many tokens are
  // taken over by the cache instead of the ids readback + used-expert copy.  The backend owns the value (the CUDA
  // cache clamps it to its routed-expert MMVQ band per device); a backend without the hook keeps the historical 8.
@@ -686,7 +686,7 @@ index 4db1ac30d7..14fad08c12 100644
  static int64_t sched_moe_cache_band(ggml_backend_t backend) {
      return backend->iface.moe_cache_band != NULL ? backend->iface.moe_cache_band(backend) : 8;
  }
-@@ -2521,6 +2561,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2531,6 +2571,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                              } else if (src->flags & GGML_TENSOR_FLAG_OUTPUT) {
                                  ggml_set_output(tensor_copy); // the source must stay alive for the whole graph: so must its copy
                              }
@@ -697,7 +697,7 @@ index 4db1ac30d7..14fad08c12 100644
                              tensor_id_copy(src_id, cur_backend_id, c) = tensor_copy;
                              SET_CAUSE(tensor_copy, "4.cpy");
                          }
-@@ -2805,6 +2849,27 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2815,6 +2859,27 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
          }
      }
  
@@ -725,7 +725,7 @@ index 4db1ac30d7..14fad08c12 100644
      // add leafs from the original graph
      for (int i = 0; i < graph->n_leafs; i++) {
          struct ggml_tensor * leaf = graph->leafs[i];
-@@ -3567,6 +3632,29 @@ static bool sched_async_large_host_input(void) {
+@@ -3577,6 +3642,29 @@ static bool sched_async_large_host_input(void) {
  }
  
  
@@ -755,7 +755,7 @@ index 4db1ac30d7..14fad08c12 100644
  static bool ggml_backend_sched_is_host_weight(const struct ggml_tensor * t) {
      return t->buffer != NULL &&
          ggml_backend_buffer_get_usage(t->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
-@@ -3626,6 +3714,11 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -3636,6 +3724,11 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
      auto & ids             = st.ids;
      auto & used_ids        = st.used_ids;
  
@@ -767,7 +767,7 @@ index 4db1ac30d7..14fad08c12 100644
      // upstream 62d6c8cb3 (D103): the fast async host-input path, taken before the delivery's input branch.  Its
      // host source IS a per-ubatch host buffer, which is why it is the one path that reports a pending host read;
      // `events[..][..] == NULL` means no in-flight graph is using that copy slot, so it needs no synchronize here
-@@ -3643,7 +3736,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -3653,7 +3746,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
          (sched_sync_graph_inputs() && ggml_backend_sched_graph_input(input) != nullptr)) {
          // inputs from the user must be copied immediately to prevent the user overwriting the data before the copy is done
          if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -776,7 +776,7 @@ index 4db1ac30d7..14fad08c12 100644
          } else {
              ggml_backend_synchronize(split_backend);
          }
-@@ -3698,7 +3791,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -3708,7 +3801,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
          // measured +25%).
          auto wait_before_overwrite = [&]() {
              if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -785,7 +785,7 @@ index 4db1ac30d7..14fad08c12 100644
              } else {
                  ggml_backend_synchronize(split_backend);
              }
-@@ -3784,23 +3877,17 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -3794,23 +3887,17 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
                  return false;
              }
  
@@ -820,7 +820,7 @@ index 4db1ac30d7..14fad08c12 100644
                  ids_tensor->buffer != NULL && !ggml_backend_buffer_is_host(ids_tensor->buffer) &&
                  split_backend->iface.moe_cache_remap != NULL &&
                  split_backend->iface.moe_cache_remap(split_backend, input, input_cpy, ids_tensor, true) &&
-@@ -3944,6 +4031,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -3954,6 +4041,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
              if (input_backend != split_backend && input_backend->iface.event_wait != NULL &&
                  sched->events[split_backend_id][sched->cur_copy] != NULL &&
                  !(input->buffer != NULL && ggml_backend_buffer_is_host(input->buffer))) {
@@ -828,7 +828,7 @@ index 4db1ac30d7..14fad08c12 100644
                  ggml_backend_event_record(sched->events[split_backend_id][sched->cur_copy], split_backend);
                  ggml_backend_event_wait(input_backend, sched->events[split_backend_id][sched->cur_copy]);
              }
-@@ -3968,7 +4056,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -3978,7 +4066,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
              if (host_src && dev_dst && !host_large && split_backend->iface.set_tensor_async != NULL &&
                  split_backend->iface.event_wait != NULL) {
                  if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -837,7 +837,7 @@ index 4db1ac30d7..14fad08c12 100644
                  } else {
                      ggml_backend_synchronize(split_backend);
                  }
-@@ -3996,7 +4084,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4006,7 +4094,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
              if (!copied && (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy))) {
                  ggml_backend_synchronize(input_backend);
                  if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -846,7 +846,7 @@ index 4db1ac30d7..14fad08c12 100644
                  } else {
                      ggml_backend_synchronize(split_backend);
                  }
-@@ -4280,6 +4368,36 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -4290,6 +4378,36 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
          }
      }
  
@@ -883,7 +883,7 @@ index 4db1ac30d7..14fad08c12 100644
      for (int split_id = 0; split_id < sched->n_splits; split_id++) {
          struct ggml_backend_sched_split * split = &splits[split_id];
          int split_backend_id = split->backend_id;
-@@ -4311,7 +4429,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -4321,7 +4439,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
          // this split, the allocator may have reused buffer regions across splits
          if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
              if (sched->events[prev_backend_id][sched->cur_copy] != NULL) {
@@ -892,7 +892,7 @@ index 4db1ac30d7..14fad08c12 100644
              } else {
                  ggml_backend_synchronize(sched->backends[prev_backend_id]);
              }
-@@ -4405,7 +4523,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -4415,7 +4533,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
  
          // record the event of this split
          if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -905,7 +905,7 @@ index 4db1ac30d7..14fad08c12 100644
          }
  
          prev_backend_id = split_backend_id;
-@@ -4455,6 +4577,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -4465,6 +4587,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
      GGML_ASSERT(ggml_backend_dev_type(ggml_backend_get_device(backends[n_backends - 1])) == GGML_BACKEND_DEVICE_TYPE_CPU);
  
      struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
@@ -913,7 +913,7 @@ index 4db1ac30d7..14fad08c12 100644
  
      const char * GGML_SCHED_DEBUG = GGML_ENV_STR("GGML_SCHED_DEBUG");
      sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
-@@ -4468,6 +4591,19 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -4478,6 +4601,19 @@ ggml_backend_sched_t ggml_backend_sched_new(
  
      sched->n_backends = n_backends;
      sched->n_copies = parallel ? GGML_SCHED_MAX_COPIES : 1;
@@ -933,7 +933,7 @@ index 4db1ac30d7..14fad08c12 100644
  
      // initialize hash table
      // FIXME: needs to be size*2 to account for leafs (do it in graph_split instead)
-@@ -4786,6 +4922,10 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+@@ -4796,6 +4932,10 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
      }
  }
  
@@ -987,7 +987,7 @@ index fe562ad765..0fe7ca5e62 100644
          case GGML_OP_SCALE:
          case GGML_OP_SET:
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 72ba3b7c28..e12e5d57c5 100644
+index 12a890b748..f64fb328ce 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -1944,6 +1944,15 @@ struct ggml_backend_cuda_context {
@@ -1006,7 +1006,7 @@ index 72ba3b7c28..e12e5d57c5 100644
      cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
      cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
      void * cublas_workspaces[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
-@@ -2109,6 +2118,9 @@ struct ggml_backend_cuda_context {
+@@ -2114,6 +2123,9 @@ struct ggml_backend_cuda_context {
      // GLU -> Q8_1 (verify band): ggml_cuda_try_fuse sets these for the GLU node it is about to leave to the regular
      // launcher when the next matmul over its output takes the mmvq path; the GLU launcher then also writes that
      // matmul's Q8_1 activation into the quantize cache.  Reset on every try_fuse call, so they never outlive the node.
@@ -1016,7 +1016,7 @@ index 72ba3b7c28..e12e5d57c5 100644
      const ggml_tensor * glu_q8_1_node = nullptr;
      // GDN output norm (RMS_NORM + MUL) skipped at its node; the gate -> Q8_1 kernel computes it (ggml_cuda_gdn_norm_gate_*)
      const ggml_tensor * gdn_norm_pending = nullptr;
-@@ -3163,6 +3175,8 @@ bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
+@@ -3168,6 +3180,8 @@ bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
  struct ggml_cuda_mm_fusion_args_host {
      const ggml_tensor * x_bias = nullptr;
      const ggml_tensor * gate = nullptr;
@@ -1025,7 +1025,7 @@ index 72ba3b7c28..e12e5d57c5 100644
      const ggml_tensor * gate_bias = nullptr;
      const ggml_tensor * x_scale = nullptr;
      const ggml_tensor * gate_scale = nullptr;
-@@ -3200,6 +3214,10 @@ struct ggml_cuda_mm_fusion_args_host {
+@@ -3205,6 +3219,10 @@ struct ggml_cuda_mm_fusion_args_host {
  struct ggml_cuda_mm_fusion_args_device {
      const void * x_bias = nullptr;
      const void * gate = nullptr;
@@ -1036,7 +1036,7 @@ index 72ba3b7c28..e12e5d57c5 100644
      const void * gate_bias = nullptr;
      const void * x_scale = nullptr;
      const void * gate_scale = nullptr;
-@@ -3219,6 +3237,8 @@ struct ggml_cuda_mm_fusion_args_device {
+@@ -3224,6 +3242,8 @@ struct ggml_cuda_mm_fusion_args_device {
      block_q8_1 * glu_q8 = nullptr;
      int * glu_q8_cnt = nullptr;
      uint32_t glu_q8_stride_channel = 0;
@@ -1279,10 +1279,10 @@ index 0f9d5a4120..f3a319fb65 100644
              (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa,
                  need_f16_K, need_f16_V, false, false, kv_native_cap_K, kv_native_cap_V, warp_size, false,
 diff --git a/ggml/src/ggml-cuda/gdn-conv.cu b/ggml/src/ggml-cuda/gdn-conv.cu
-index e4d9014304..58d85c27f7 100644
+index 8dd81e4c4a..11a1d076af 100644
 --- a/ggml/src/ggml-cuda/gdn-conv.cu
 +++ b/ggml/src/ggml-cuda/gdn-conv.cu
-@@ -428,8 +428,9 @@ static bool gdn_conv_norm_one(const ggml_cgraph * cgraph, int j, const ggml_cuda
+@@ -442,8 +442,9 @@ static bool gdn_conv_norm_one(const ggml_cgraph * cgraph, int j, const ggml_cuda
  
  // The q / k l2 norm pair right after the conv (only no-op nodes between): the direct kernel also writes both normalized
  // outputs.  Returns the index of the second SCALE, -1 when the pattern is not there.  GGML_CUDA_FUSE_GDN_CONV_NORM=0: off.
@@ -1294,7 +1294,7 @@ index e4d9014304..58d85c27f7 100644
      static const bool fuse = [] { const char * e = getenv("GGML_CUDA_FUSE_GDN_CONV_NORM"); return e == nullptr || atoi(e) != 0; }();
      if (!fuse || !m.silu || m.C % 256 != 0) return -1;
      int j = m.conv_idx + 2;
-@@ -452,6 +453,15 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
+@@ -466,6 +467,15 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
                      t->src[s]->view_src == cgraph->nodes[j] || t->src[s]->view_src == cgraph->nodes[j2]) return -1;
          }
      }
@@ -1310,7 +1310,7 @@ index e4d9014304..58d85c27f7 100644
      // the SCALE outputs are written while the conv still reads x / state / w straight from their buffers; the allocator
      // can place them over the state or x (both dead after the CONCAT in graph order), so the fold needs disjoint memory
      const auto overlap = [](const ggml_tensor * a, const ggml_tensor * b) {
-@@ -479,10 +489,23 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
+@@ -493,10 +503,23 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
      }
      na.dst0 = (float *) cgraph->nodes[j + 1]->data;
      na.dst1 = (float *) cgraph->nodes[j2 + 1]->data;
@@ -1336,10 +1336,10 @@ index e4d9014304..58d85c27f7 100644
  // which writes the CONCAT inside the in-proj GEMV, is cheaper) and only where the decode-only ssm_prescan fusion would not
  // take the conv.  Uses data pointers: compute time only.  Every compute-time caller (CONCAT, SSM_CONV, the ssm_conv_in
 diff --git a/ggml/src/ggml-cuda/gdn-conv.cuh b/ggml/src/ggml-cuda/gdn-conv.cuh
-index dcfad68c6b..125789024f 100644
+index a40f73f4fb..2c216f5d02 100644
 --- a/ggml/src/ggml-cuda/gdn-conv.cuh
 +++ b/ggml/src/ggml-cuda/gdn-conv.cuh
-@@ -19,6 +19,7 @@ struct ggml_cuda_gdn_conv_match {
+@@ -22,6 +22,7 @@ struct ggml_cuda_gdn_conv_match {
  };
  bool ggml_cuda_gdn_conv_match_at_concat(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv_match & m);
  bool ggml_cuda_gdn_conv_pattern_at_concat(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv_match & m);
@@ -1419,18 +1419,18 @@ index 9ab7a38156..da77597df8 100644
  size_t ggml_backend_cuda_fattn_stage_used(ggml_backend_t backend);
  size_t ggml_backend_cuda_h2d_stage_used(ggml_backend_t backend);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-slab.cu b/ggml/src/ggml-cuda/ggml-cuda-slab.cu
-index 14e6b8b629..9eca43cf33 100644
+index 064178fd6b..eaa4eb212b 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-slab.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-slab.cu
-@@ -331,6 +331,7 @@ static bool ggml_cuda_slab_narrow2_enabled() {
- // outside the slab).  Set before the slab is created from one buffer's bytes x the transport's depth.
- static size_t g_slab_stage_region_bytes = 0;
+@@ -337,6 +337,7 @@ static size_t g_slab_stage_region_bytes = 0;
+ // issue #117 is the same trade, made by hand).
+ static bool   g_slab_stage_yielded   = false;
  static size_t ggml_cuda_slab_up(size_t x, size_t a);   // defined below (used by the band-floor pin)
 +static size_t ggml_cuda_slab_work_min_bytes();             // defined below (GGML_CUDA_SLAB_WORK_MIN_MIB)
  void ggml_cuda_slab_set_stage_region(size_t bytes) {
      if (bytes == g_slab_stage_region_bytes) {
          return;
-@@ -514,6 +515,7 @@ void ggml_cuda_slab_set_narrow_floor(int device, size_t bytes) {
+@@ -523,6 +524,7 @@ void ggml_cuda_slab_set_narrow_floor(int device, size_t bytes) {
      if (cchunk > 0) {
          nf = ggml_cuda_slab_up(bytes, cchunk) + cchunk;
      }
@@ -1438,7 +1438,7 @@ index 14e6b8b629..9eca43cf33 100644
      if (nf <= s.narrow_floor) {
          return;   // not a raise: nothing to apply and nothing to report
      }
-@@ -589,6 +591,9 @@ size_t ggml_cuda_slab_seed_floor(int device) {
+@@ -598,6 +600,9 @@ size_t ggml_cuda_slab_seed_floor(int device) {
      if (!s.inited || s.narrow_floor == 0) {
          return 0;
      }
@@ -1448,7 +1448,7 @@ index 14e6b8b629..9eca43cf33 100644
      const size_t wide_off = ggml_cuda_slab_wide_place(s);
      return wide_off + (s.wide_reserve_bytes > 0 ? ggml_cuda_slab_up(s.wide_reserve_bytes, s.chunk) : 0);
  }
-@@ -602,6 +607,19 @@ static size_t ggml_cuda_slab_chunk_bytes() {
+@@ -611,6 +616,19 @@ static size_t ggml_cuda_slab_chunk_bytes() {
      return chunk_mib * 1024 * 1024;
  }
  
@@ -1468,7 +1468,7 @@ index 14e6b8b629..9eca43cf33 100644
  // fit-slab-accounting revival (G3): the MTP/DFlash draft context's VRAM, passed to the MoE preflight
  // before the slab is armed.  The reserve uses it because the draft is created AFTER the slab.
  static size_t g_slab_aux_reserve_bytes = 0;
-@@ -1259,6 +1277,23 @@ static size_t ggml_cuda_slab_narrow2_pin_locked(int device, ggml_cuda_slab & s,
+@@ -1364,6 +1382,23 @@ static size_t ggml_cuda_slab_narrow2_pin_locked(int device, ggml_cuda_slab & s,
          }
          // mapped physical above `off` is in the way: it has to be evicted before the pin (the eviction
          // re-enters the slab through `arena_free`, so it cannot run under this lock).
@@ -1492,7 +1492,7 @@ index 14e6b8b629..9eca43cf33 100644
          *evict = off < s.mapped;
          return off;
      }
-@@ -1350,7 +1385,7 @@ static void * ggml_cuda_slab_narrow2_alloc(int device, size_t need) {
+@@ -1455,7 +1490,7 @@ static void * ggml_cuda_slab_narrow2_alloc(int device, size_t need) {
              if (s.declined) {
                  return nullptr;
              }
@@ -1501,7 +1501,7 @@ index 14e6b8b629..9eca43cf33 100644
                  return nullptr;
              }
          }
-@@ -1476,6 +1511,9 @@ void ggml_cuda_slab_work_release(int device, size_t off, size_t need) {
+@@ -1581,6 +1616,9 @@ void ggml_cuda_slab_work_release(int device, size_t off, size_t need) {
  // when the wide view is dropped.  The ring is never part of the arena, so arming it is an ordinary
  // boundary move (evicting the COLDEST tables), not an independent arena eviction.
  void * ggml_cuda_slab_work_alloc(int device, size_t need) {
@@ -1511,7 +1511,7 @@ index 14e6b8b629..9eca43cf33 100644
      if (g_slab_compute_narrow2) {
          // the draft context's compute buffers: a pinned region of their own (may evict arena tables, so it
          // runs outside the lock below)
-@@ -1492,7 +1530,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
+@@ -1597,7 +1635,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
              if (s.declined) {
                  return nullptr;   // declined once: do not retry init or repeat the diagnostic
              }
@@ -1520,7 +1520,7 @@ index 14e6b8b629..9eca43cf33 100644
                  return nullptr;
              }
              s.work_needs.insert(ggml_cuda_slab_up(need, s.chunk));
-@@ -1505,7 +1543,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
+@@ -1610,7 +1648,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
          // one) stays at base 0 until the graph allocator re-creates it above the ring on the next wide
          // reserve; `work_needs` still floors the boundary at the wide need meanwhile.
          if (s.narrow_floor == 0 && need < s.boundary) {
@@ -1529,7 +1529,7 @@ index 14e6b8b629..9eca43cf33 100644
              s.stage_region = ggml_cuda_slab_stage_candidate(s, s.narrow_floor, device);
              s.stage_slots  = ggml_backend_cuda_context::h2d_stage_slots();
              s.stage_used   = 0;
-@@ -1520,7 +1558,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
+@@ -1625,7 +1663,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
          // CONTEXT's mark, not by its size, on every slab layout -- with no stage region carved (a pool-backed
          // tier since r362) the mark also keeps the view out of the narrow band, so it cannot raise
          // `narrow_floor` to the prefill size (measured: floor 1792 -> 3328 MiB, the band lost at decode).
@@ -1538,7 +1538,7 @@ index 14e6b8b629..9eca43cf33 100644
          // A view that is NOT a requested wide (prefill) pass belongs to the always-resident narrow band even
          // when it is wider than the floor established so far.  The stage region is only carved while a wide
          // pass is live, so when it is not (`boundary <= narrow_floor` and the ring is disarmed) a wider
-@@ -1538,8 +1576,9 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
+@@ -1643,8 +1681,9 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
          // unrelated narrow view) -- treating either as "the ring may not move" stopped the band from
          // being learned on a single device: measured gfx1100 `-ncmoe 40`, floor 1280 MiB against a
          // 1536 MiB decode view, one arena eviction per prefill -> decode transition.
@@ -1550,7 +1550,7 @@ index 14e6b8b629..9eca43cf33 100644
              // Learn the band from the real graph: the floor is estimated before the first carve from a
              // reserve that is not necessarily the widest narrow layout (the `n_rs_batch` probe measures
              // 1792 MiB where the MTP decode/verify graph needs 2304), and `ggml_cuda_slab_set_narrow_floor`
-@@ -1628,7 +1667,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
+@@ -1733,7 +1772,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
              s.wide_n_inval++;
          }
          const size_t contrib = ret_off + ggml_cuda_slab_up(need, s.chunk);
@@ -1559,7 +1559,7 @@ index 14e6b8b629..9eca43cf33 100644
          if (s.wide_aux_size > 0) {
              const size_t aux_end = s.wide_aux_off + s.wide_aux_size;
              if (aux_end > floor) {
-@@ -1703,7 +1742,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
+@@ -1808,7 +1847,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
                  }
                  s.arena_free[lo2] = hi2 - lo2;
              }
@@ -1568,7 +1568,7 @@ index 14e6b8b629..9eca43cf33 100644
              s.work_needs.insert(contrib);
              return (void *) (uintptr_t) ((char *) s.base + ret_off);
          }
-@@ -1737,7 +1776,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
+@@ -1842,7 +1881,7 @@ void * ggml_cuda_slab_work_alloc(int device, size_t need) {
          }
          if (s.inited) {
              const size_t contrib = ret_off + ggml_cuda_slab_up(need, s.chunk);
@@ -1578,10 +1578,10 @@ index 14e6b8b629..9eca43cf33 100644
          }
          return (void *) (uintptr_t) ((char *) base + ret_off);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 3116d3a18b..37edc2aa03 100644
+index 5904a95945..f8a66961e2 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -3749,6 +3749,9 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3876,6 +3876,9 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                  if (serve == MOE_CACHE_SERVE_IN_PLACE) {
                      ggml_cuda_mul_mat_id_mmb_glu(*cuda_ctx, &gate_c, &src0_c, src1, &ids_c, glu);
                  } else {
@@ -1591,7 +1591,7 @@ index 3116d3a18b..37edc2aa03 100644
                      ggml_cuda_mul_mat_id_mmb_glu(*cuda_ctx, gate->src[0], up->src[0], src1, ids, glu);
                  }
                  moe_cache_fusion_launched(serve, 0);
-@@ -3784,18 +3787,32 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3911,18 +3914,32 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                  fusion_data.glu_op    = ggml_get_glu_op(glu);
                  fusion_data.glu_limit = ggml_get_op_params_f32(glu, 3);
  
@@ -1634,7 +1634,7 @@ index 3116d3a18b..37edc2aa03 100644
                  fused_mul_mat_vec = true;
                  fused_node_count  = 3;
                  break;
-@@ -3871,6 +3888,8 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3998,6 +4015,8 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                      fusion_local.gate = &gate_c;
                      ggml_cuda_mul_mat_q(*cuda_ctx, &src0_c, src1, &ids_c, glu, &fusion_local);
                  } else {
@@ -1644,7 +1644,7 @@ index 3116d3a18b..37edc2aa03 100644
                  }
                  moe_cache_fusion_launched(serve, 1);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 8e3cda41da..0c16d86e9e 100644
+index e330ec67b7..61ba10e06b 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -73,6 +73,7 @@
@@ -1924,7 +1924,7 @@ index 8e3cda41da..0c16d86e9e 100644
          CUDA_CHECK(cudaGraphInstantiate(&graph->instances[idx].handle, cuda_graph, nullptr, nullptr, 0));
  #ifdef USE_CUDA_GRAPH_CLUSTER_CHECK
          graph->instances[idx].clusters = ggml_cuda_graph_get_clusters(cuda_graph, cuda_ctx->device);
-@@ -11355,6 +11472,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11361,6 +11478,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                  CUDA_CHECK(cudaGraphExecDestroy(graph->instances[i]));
              }
              graph->instances.resize(n_chunks);
@@ -1932,7 +1932,7 @@ index 8e3cda41da..0c16d86e9e 100644
              graph_evaluated_or_captured = true; // CUDA graph has been captured
  
              std::lock_guard<std::mutex> lock(ggml_cuda_lock);
-@@ -11464,6 +11582,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -11470,6 +11588,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
      ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
  
      ggml_cuda_set_device(cuda_ctx->device);
@@ -1940,7 +1940,7 @@ index 8e3cda41da..0c16d86e9e 100644
      ggml_cuda_async_input_wait(cuda_ctx->device, cuda_ctx->stream());
      const ggml_cuda_async_input_done_guard async_input_done { cuda_ctx->device, cuda_ctx->stream() };
  
-@@ -11591,8 +11710,12 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -11597,8 +11716,12 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
                      // recapture a graph whose pool temporaries or scratch buffers were freed since its capture
                      // (GGML_CUDA_GRAPH_MEM_GEN=0 disables the check, A/B only)
                      static const bool mem_gen_check = [] { const char * e = getenv("GGML_CUDA_GRAPH_MEM_GEN"); return !e || atoi(e) != 0; }();
@@ -1954,7 +1954,7 @@ index 8e3cda41da..0c16d86e9e 100644
                  }
              }
  
-@@ -11644,6 +11767,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -11650,6 +11773,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
          graph->mem_gen = ggml_cuda_graph_mem_gen(cuda_ctx->device);
          cuda_ctx->capturing = true;   // no arena growth / synchronising allocation may happen from here
          ggml_cuda_kv_stage_capture_begin(cuda_ctx);   // drain the stage's copy stream OUTSIDE the capture
@@ -1962,18 +1962,18 @@ index 8e3cda41da..0c16d86e9e 100644
          CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
      }
  
-@@ -12433,6 +12557,10 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -12439,6 +12563,10 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                      // as y (issue #407).
-                     params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x), gm.conv_out);
+                     params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x_root), gm.conv_out);
                      params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state), gm.conv_out);
 +                    if (ggml_tensor * until = ggml_cuda_gdn_conv_norm_hold_until(cgraph, gm)) {
-+                        params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x), until);
++                        params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x_root), until);
 +                        params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state), until);
 +                    }
                  }
                  continue;
              }
-@@ -12803,6 +12931,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -12809,6 +12937,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
  }
  
  
@@ -1985,7 +1985,7 @@ index 8e3cda41da..0c16d86e9e 100644
  static bool ggml_backend_cuda_moe_cache_pool_backed(ggml_backend_t backend, const struct ggml_tensor * weight);
  static void ggml_backend_cuda_moe_cache_residency(ggml_backend_t backend, int64_t * covered, int64_t * host,
                                                   int64_t * gather_read);
-@@ -13755,6 +13888,15 @@ static bool ggml_backend_cuda_device_offload_op(ggml_backend_dev_t dev, const gg
+@@ -13761,6 +13894,15 @@ static bool ggml_backend_cuda_device_offload_op(ggml_backend_dev_t dev, const gg
      // consumer can read the compact arena.  ONLY within the decode band: above it the cache is not
      // involved, and forcing offload there took the >8-token batched decode off its normal path
      // (measured: `llama-batched-bench -npl 16` 137 -> 52 t/s with the cache merely enabled).
@@ -2001,7 +2001,7 @@ index 8e3cda41da..0c16d86e9e 100644
      if (moe_cache_enabled() && op->op == GGML_OP_MUL_MAT_ID &&
          op->ne[2] <= MOE_EXPERT_CACHE_MAX_TOK) {
          return true;
-@@ -14712,6 +14854,25 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_kv_region_buft_split_for_dev
+@@ -14750,6 +14892,25 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_kv_region_buft_split_for_dev
      return nullptr;
  }
  
@@ -2027,7 +2027,7 @@ index 8e3cda41da..0c16d86e9e 100644
  static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
      GGML_UNUSED(reg);
      if (strcmp(name, "ggml_backend_cuda_kv_pool_mirror_buft") == 0) {
-@@ -14750,6 +14911,18 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -14788,6 +14949,18 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_cuda_kv_region_spill_ram_reserve") == 0) {
          return (void *) ggml_backend_cuda_kv_region_spill_ram_reserve;
      }
@@ -3859,7 +3859,7 @@ index ba6bee804f..477cc6ebf7 100644
  
      sched_params sched_params_cur;
 diff --git a/src/llama-expert-tier.cpp b/src/llama-expert-tier.cpp
-index 94cd7924c1..33f74164c6 100644
+index 4dc34c8bc4..6a186e0eda 100644
 --- a/src/llama-expert-tier.cpp
 +++ b/src/llama-expert-tier.cpp
 @@ -41,13 +41,15 @@ static const size_t GiB = 1024*MiB;
@@ -3893,7 +3893,7 @@ index 94cd7924c1..33f74164c6 100644
  }
  
  // wip/host-expert-master-drop (TODO #55): POOL mode drops the FULL PINNED host expert master.  The
-@@ -209,6 +212,12 @@ void llama_model_loader::plan_host_expert_placement(int n_layer_trunk) {
+@@ -253,6 +256,12 @@ void llama_model_loader::plan_host_expert_placement(int n_layer_trunk) {
      // shared-pool device refuses the placement altogether (issue #420)
      n_layer_trunk_tail = n_layer_trunk;
  
@@ -4140,7 +4140,7 @@ index caf56fc419..294f650585 100644
      }
  }
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index 1dca5c2586..7053c1db86 100644
+index 9d6ee9128a..04f70e7a66 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
 @@ -671,12 +671,12 @@ llama_model_loader::llama_model_loader(
@@ -4161,7 +4161,7 @@ index 1dca5c2586..7053c1db86 100644
      if (this->host_experts_mode == LLAMA_HOST_EXPERTS_MODE_POOL && !this->use_mmap) {
          // The pool-backed master is a MODEL MAPPING: without mmap there is no mapping to place the tensors in,
          // so the full pinned master has to stay (a pageable full copy would be no better than pinned, and the
-@@ -1572,7 +1572,12 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+@@ -1586,7 +1586,12 @@ struct ggml_tensor * llama_model_loader::create_tensor(
          return it->second.get();
      };
  
@@ -4174,7 +4174,7 @@ index 1dca5c2586..7053c1db86 100644
          if (!t_meta) {
              if (flags & TENSOR_NOT_REQUIRED) {
                  return nullptr;
-@@ -1887,14 +1892,20 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+@@ -1901,14 +1906,20 @@ struct ggml_tensor * llama_model_loader::create_tensor(
          }
  
          // avoid using a host buffer when using mmap
@@ -4201,7 +4201,7 @@ index 1dca5c2586..7053c1db86 100644
              auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
              if (!cpu_dev) {
                  throw std::runtime_error("no CPU backend found");
-@@ -1965,7 +1976,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+@@ -1979,7 +1990,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
              return nullptr;
          }
          if (ggml_backend_buft_is_host(buft) && tn.str().find("exps") != std::string::npos) {
@@ -4211,7 +4211,7 @@ index 1dca5c2586..7053c1db86 100644
              account_host_expert_tier(tn.str(), ggml_nbytes(&t_meta));
          }
          ggml_context * ctx = ctx_for_buft(buft);
-@@ -2031,7 +2043,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+@@ -2045,7 +2057,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
          return nullptr;
      }
      if (ggml_backend_buft_is_host(buft) && tn.str().find("exps") != std::string::npos) {
@@ -4222,7 +4222,7 @@ index 1dca5c2586..7053c1db86 100644
      }
  
 diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
-index 51a46e80b9..4875051f85 100644
+index 91b4b27040..846e34df11 100644
 --- a/src/llama-model-loader.h
 +++ b/src/llama-model-loader.h
 @@ -25,7 +25,7 @@ using buft_list_t = std::vector<std::pair<ggml_backend_dev_t, ggml_backend_buffe
@@ -4234,7 +4234,7 @@ index 51a46e80b9..4875051f85 100644
  // `blk.12.ffn_gate_exps.weight` -> 12, or -1.  Declared here for the same reason as the two above: the GTT
  // store's planner (`src/llama-expert-gtt.cpp`, patch-restructure T7) needs it and it is defined with the host
  // expert tier.
-@@ -95,7 +95,7 @@ struct llama_model_loader {
+@@ -100,7 +100,7 @@ struct llama_model_loader {
      // Host-resident expert weights (`-ncmoe`/`-cmoe`) are always pinned (`ROCm_Host`) unless the caller
      // selected `--host-experts pool`: in that mode the backend may offer a pageable, file-mapping-backed
      // master buffer type and every GPU read is served through the bounded pinned host pool (TODO #55).
@@ -4243,7 +4243,7 @@ index 51a46e80b9..4875051f85 100644
      llama_host_experts_mode host_experts_mode = LLAMA_HOST_EXPERTS_MODE_PINNED;
      // wip/host-expert-tier: `-lme, --limit-host-experts` (-1 = unset, 0 = auto, >0 = GiB).
      int64_t host_experts_limit_gib = -1;
-@@ -259,6 +259,10 @@ struct llama_model_loader {
+@@ -276,6 +276,10 @@ struct llama_model_loader {
      // build line at all, which is what made a pool that had FAILED look like a pool that was never requested.
      // It is a one-off decision line, the same class as `MoE expert cache (auto): arena ...` (also WARN).
      void report_host_expert_placement();
@@ -4255,7 +4255,7 @@ index 51a46e80b9..4875051f85 100644
      bool no_alloc;
      bool load_mtp;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 46f3f32ac0..8d8d66c8f1 100644
+index eeabd976fc..fafacbfca1 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -565,6 +565,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str

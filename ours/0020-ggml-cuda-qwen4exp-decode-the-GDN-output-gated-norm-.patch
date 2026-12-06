@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 17:00:13 -0800
-Subject: [PATCH 21/25] ggml-cuda: qwen4exp decode -- the GDN output gated norm
+Subject: [PATCH 20/24] ggml-cuda: qwen4exp decode -- the GDN output gated norm
  produced by the GDN launch's last CTA per head
 
 The GDN output gated norm (RMS_NORM over each 128-wide head row, MUL by ssm_norm, the SIGMOID(z) gate, quantized to
@@ -96,7 +96,7 @@ index 094db7af6b..a4f06c8f5c 100644
      // the gate -> Q8_1 kernel took with the norm, and [2] SILU gates it would have taken but
      // GGML_CUDA_FUSE_GDN_NORM_GATE_SILU=0 declined.  All three are counted AT THE GATE NODE, i.e. where the host walks
 diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
-index 58342d838b..db871fd772 100644
+index 6707a13452..915aad034a 100644
 --- a/ggml/src/ggml-cuda/gated_delta_net.cu
 +++ b/ggml/src/ggml-cuda/gated_delta_net.cu
 @@ -2,6 +2,8 @@
@@ -430,7 +430,7 @@ index 0000000000..4987efee23
 +    }
 +}
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 6387aae92a..bbea5ff298 100644
+index 735407964d..b0f99e05d0 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -2157,6 +2157,97 @@ static int ggml_cuda_gdn_norm_gate_match(const ggml_cgraph * cgraph, int s, bool
@@ -531,7 +531,7 @@ index 6387aae92a..bbea5ff298 100644
  // At the RMS_NORM: skip RMS_NORM + MUL when the gate kernel below will compute them.  GGML_CUDA_FUSE_GDN_NORM_GATE=0: off.
  static int ggml_cuda_gdn_norm_gate_skip(ggml_backend_cuda_context * cuda_ctx, const ggml_cgraph * cgraph, int i) {
      const ggml_tensor * rn = cgraph->nodes[i];
-@@ -3847,6 +3938,24 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -3848,6 +3939,24 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      if (cuda_ctx->gdn_norm_pending != nullptr && (i == 0 || i > cuda_ctx->gdn_norm_gate_at)) {
          GGML_ABORT("GDN norm %s was skipped but its gate node was never reached", cuda_ctx->gdn_norm_pending->name);
      }
@@ -557,7 +557,7 @@ index 6387aae92a..bbea5ff298 100644
      if (const int n_gdn_norm_skip = ggml_cuda_gdn_norm_gate_skip(cuda_ctx, cgraph, i)) {
          return n_gdn_norm_skip;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 2084a2bf3c..11f5e5598c 100644
+index 0010bb8ca1..073c18cde3 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -1996,6 +1996,9 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
