@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 21:23:03 +0000
-Subject: [PATCH 06/18] ggml-cuda MMB on RDNA4: NVFP4 dense and routed
+Subject: [PATCH 06/25] ggml-cuda MMB on RDNA4: NVFP4 dense and routed
  (GGML_CUDA_MMB_NVFP4)
 
 NVFP4 weights run on MMB on RDNA4 too, dense and routed (MUL_MAT_ID and the fused GLU). The MXFP4 register-table dequant this patch carried is in the release since r411.

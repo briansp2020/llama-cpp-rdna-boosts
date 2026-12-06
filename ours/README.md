@@ -10,10 +10,10 @@ release as published; only `ours/` is added.
 ```
 git checkout 81a22ceb7
 bash <path-to-this-repo>/scripts/apply-all.sh .     # the r435 release, branch rdna-boosts
-git am <path-to-this-repo>/ours/*.patch              # 18 patches (0001-0018)
+git am <path-to-this-repo>/ours/*.patch              # 25 patches (0001-0025)
 ```
 
-Result: tree `ac8b8aa36686`.
+Result: tree `4c7c495203c7`.
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/docker-compose.yaml` (our production
 compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
@@ -158,6 +158,13 @@ results for several engines on R9700 cards with its own runner.
 | 0016 | **GDN replay decode**<br>- GDN replay decode: the direct conv and the beta sigmoid fold take the replay graph: r417's replay graph builds the conv window as CONT(TRANSPOSE(GET_ROWS(history))) and keeps a second reader of the beta sigmoid (the pending-row store), so two decode fusions stopped matching. The direct conv also accepts a CONCAT followed by its SSM_CONV (the replay form); the GDN kernel takes a sigmoid whose second reader is the beta store it folds. Per GDN layer per step the SSM_CONV, the q/k norm pair, the transposed concat and the sigmoid launches go. Production: decode after a 4K prompt 152.4 -> 154.0 t/s, 31.5K prefill 4248 -> 4305 t/s; bit-identical<br>- GDN direct conv with x as a row view of a merged qkv + z projection (Qwen4-35B-A3B): Qwen4-35B-A3B merges the GDN qkv and z projections, so the conv input is a row view at offset 0 of a wider GEMV output; the direct conv read the root and declined in every GDN layer (decode, verify and prefill). It now reads the view with its row stride. Qwen4-35B-A3B Q4_K_M, 2x R9700: tg128 +2.7 % on top of 0017; bit-identical<br>- consecutive GET_ROWS on one index tensor in one launch: The replay GDN layer gathers its pending k / v / gate-beta rows with three GET_ROWS on the same ids; up to four consecutive F32 GET_ROWS sharing their index tensor (views only between them, no overlap, no deferred GDN gather) copy their rows in one kernel. Production: decode after a 4K prompt 153.7 -> 155.2 t/s (+0.9 %); bit-identical | `GGML_CUDA_GDN_CONV_REPLAY=0`; `GGML_CUDA_FUSE_GDN_BETA_SIGMOID_KEEP=0`; (none); `GGML_CUDA_FUSE_GET_ROWS_BATCH=0` |
 | 0017 | **qwen4exp decode folds**<br>- PLE conv fusion reads its window from the concat; decode too (qwen4exp): The fused PLE depthwise conv never matched on Qwen4-35B-A3B: the conv-state update writes the state buffer before the first tap. The fusion now reads its window from the concat when that is the only hazard, and its minimum ubatch is 1 token (decode too); BF16 conv weights accepted. 7900 XTX Qwen4-35B-A3B: tg128 +0.8-0.9 %; bit-identical<br>- qwen4exp: the shared-expert gate folded into the hc combine + mix: The shared-expert gate (an F32 [K, 1] GEMV, sigmoid, multiply-add) ran as its own launch per layer; when its sum is the block output of the HC_COMBINE that the next HC_MIX fuses, the combine kernels recompute the gate per block with the replaced launch's arithmetic. 39 of 40 layers fold; 7900 XTX Qwen4-35B-A3B tg128 +1.3-1.8 %; bit-identical<br>- qwen4exp: the merged ssm_beta_alpha gate / beta in one launch: qwen4exp merges the GDN beta and alpha projections into one weight, so its chain escaped the separate-weight gate / beta folds. The existing folds now run over the two row halves of the merged weight (Q8_0 and BF16 / F32), each row computed as the plain launch computes it. 30 launches per token fused; 7900 XTX Qwen4-35B-A3B tg128 +0.8-1.1 %, server MTP +4.1 %; bit-identical | `GGML_CUDA_PLE_CONV_FROM_CONCAT=0`; `GGML_CUDA_PLE_CONV_MIN_T=256` (prefill only, as before); `GGML_CUDA_FUSE_HC_SHEXP_GATE=0`; `GGML_CUDA_FUSE_GATE_BETA_MERGED=0` |
 | 0018 | **server: the n - 4 checkpoint without a separate pass**<br>- server: short prompt remainders take no separate checkpoint pass: The server runs the last 4 tokens of a prompt as a pass of their own, so it can checkpoint the recurrent state 4 tokens before the end (prefix reuse when a chat template re-renders the tail). That extra pass plus the state copy costs a whole forward pass per request (Qwen4-35B-A3B with MTP on 2x R9700: ~30 ms). When a batch starts with at most 64 prompt tokens left, it is now one pass: the checkpoint taken before the batch serves the restore, and the next turn recomputes at most 64 more tokens. Applies to every checkpointed model. Short prompts: Qwen4-35B-A3B -30 ms, Flash-Next -41..-47 ms per request; their output equals `--ctx-checkpoints 0`<br>- keep-tail: the n - 4 checkpoint without a separate pass (replay memory): For longer prompts on a replay memory (qwen4exp), the prompt's final pass keeps its last 4 tokens pending, the way a short ubatch is kept, so the committed state is the one 4 tokens before the end and the checkpoint is taken right after that pass (a new state flag writes the committed state). The GDN op gets a keep-tail parameter (CUDA commits inside its sequential tail, CPU likewise); the graph reads the kept count from the memory. 2x R9700 with MTP: prompt time -22 ms per request (Qwen4-35B-A3B) and -38..-42 ms (Flash-Next) from 64 words up; decode cost per step unchanged. A restore resumes from the committed state; its continuation logits differ from a state computed in a separate pass only at the rounding level that a different batch split gives. Output changes like any batch-split change | `LLAMA_CKPT_SHORT_TAIL=0`; `LLAMA_CKPT_KEEP_TAIL=0` |
+| 0019 | **topk-moe: the fused router + topk launch pads past the gfx1201 grid stall**<br>The router + topk launch is n_experts blocks of 256 threads; at 256 experts that is the gfx1201 dispatch-stall shape, which the unfused router already pads. The fused launch now pads too (the padding block returns before its logit and the counter), and RDNA4 takes the fused launch with 256 experts (it declined above 128 experts) wherever the launch pads. Qwen4-35B-A3B Q4_K_M, 2x R9700 `-sm tensor`: tg128 +0.5-1.0 %; Qwen3.6-35B-A3B +1.0-2.5 % (`-sm tensor` and one GPU); bit-identical | `GGML_CUDA_ROUTER_TOPK=0` (`=2`: on regardless of the RDNA4 gate) |
+| 0020 | **qwen4exp decode: the GDN conv and the merged ssm_beta_alpha gate / beta rows in one launch**<br>On a decode step the direct conv (with its q / k norm fold) and the merged BF16 gate / beta launch are back to back and independent; one kernel now runs both (block ranges for each, the same arithmetic as each launch). One launch less per GDN layer (30 per token on Qwen4-35B-A3B); 7900 XTX tg128 +2.1 %; bit-identical. Q8_0 gate / beta weights keep the mmvq path | `GGML_CUDA_FUSE_GDN_CONV_GATE_BETA=0` |
+| 0021 | **qwen4exp decode: the GDN output gated norm produced by the GDN launch**<br>The GDN kernel's CTAs of one head publish their columns, and the last to arrive computes that head's RMS norm, ssm_norm product and SIGMOID(z) gate and writes the ssm_out matmul's Q8_1 input, in the norm kernel's arithmetic (including its select-then-reduce form, which keeps the FMA contraction and so the bits). One launch less per GDN layer; 7900 XTX tg128 +0.9 %; bit-identical | `GGML_CUDA_FUSE_GDN_NG=0` |
+| 0022 | **qwen4exp verify: the GDN norm + gate -> Q8_1 kernel at the MTP verify width**<br>At a verify width (2-16 tokens) the gated norm ran as four launches because its gate operand z is a strided view of the merged qkvz projection; the one-launch kernel now takes z's token stride. Three launches less per GDN layer and verify step (90 per step on Qwen4-35B-A3B); 2x R9700 server with the MTP head +2.3-2.8 %; bit-identical | `GGML_CUDA_GDN_NORM_GATE_ZSTRIDE=0` |
+| 0023 | **concat_non_cont: a row split over several blocks when there are few rows**<br>The rs_replay conv tail at the verify width is a concat into 6 rows of 8192, one block per row (~7.4 us per GDN layer on gfx1100); under 256 rows each row now goes to up to 256 / rows blocks (1.9 us). A copy, so bit-identical | `GGML_CUDA_CONCAT_SPLIT=0` |
+| 0024 | **rs_replay GDN conv: the window read in place**<br>The replay graph builds the conv state as a transposing copy per GDN layer and step; the direct conv now reads that window as its transpose and runs at the copy's node, so the copy, the concat, the SSM_CONV and the SILU launch nothing; bit-identical | `GGML_CUDA_GDN_CONV_REPLAY_WIN=0` |
+| 0025 | **rs_replay GDN conv: the tail store written by the window-form conv**<br>The committed conv tail was a concat plus a copy into the cache row per GDN layer and step; the window-form conv launch now writes those columns straight into the cache row, after the same graph and pointer checks at both nodes (a store that was never written aborts). Pure copies, bit-identical | `GGML_CUDA_GDN_CONV_REPLAY_TAIL=0` |
 
 ## Settings that matter for this series
 
@@ -204,12 +211,24 @@ tile (KLD 0.0020 on gfx1100, 0.0031 on gfx1201); everything else in 0010 and 001
 
 ## Qwen4-35B-A3B
 
-Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0015-0017 are Qwen4 decode work, 0018
-its checkpoint cost. `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm tensor`:
+Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0015-0017 and 0020-0025 are Qwen4 decode work
+(0019 helps it too), 0018 its checkpoint cost. `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm tensor`:
 tg128 124.6 (102.7 with the r420 release alone; `llama-bench -ub 2048`), 119.3 at 16K. Server with the MTP head (draft
 n-max 3): decode 228 t/s on the 512-token prompt set, prompt 5,380 t/s on 4K prompts, 6,200 t/s at 31.5K.
 
-## Validation (r435 + 18, 2026-12-05)
+## Validation (r435 + 25, 2026-12-06)
+
+- r435 + 18 plus 0019-0025 (Qwen4 decode and verify folds). Each is bit-identical: greedy Qwen4-35B-A3B texts (Q4_K_M,
+  UD-Q4_K_XL, with and without the MTP head) equal with the fold on and off; production-model hashes unchanged.
+- Nightly: the 7-model comparison against the stock release, the production configuration on one GPU, `-sm layer` and
+  `-sm tensor` suites, Inkling-2-Mini, and a 4-session stress run with the 259.6k needle (6,358 every round): 0 faults.
+- The deploy compose now sets `MOE_EXPERT_CACHE_PERIOD=128` (default 32). The expert cache halves its counts every
+  period of routed ids; 32 was sized for one-token decode, but an MTP verify call routes ~40 ids, so admissions
+  starved and the hit rate fell through a reply (96.3 -> 92.1 %). With 128: decode on the 512-token set +5.2 %, after a
+  4.3K prompt +3.3 %, two concurrent chats +1.1 %; prefill unchanged; output unchanged (the period changes residency,
+  not arithmetic). 256 is slower (fill cost).
+
+### r435 + 18 (2026-12-05)
 
 - Rebased from r430 onto r435 (same upstream `81a22ceb7`). r432 took two parts of 0015 (issue #433: the combine + mix
   over merged weight views and the rank-256 Q8_0 rows path), so 0015 keeps only the fused BF16 mixer. r435's RDNA3_0

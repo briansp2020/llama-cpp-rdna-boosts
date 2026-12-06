@@ -4,7 +4,7 @@
 # the settings that matter.  group_add "991" is our host's render gid: use yours (`stat -c %g /dev/kfd`).
 services:
   llama-cpp:
-    image: llama.cpp-rdna-ours-r435     # built from this branch (README: Build)
+    image: llama.cpp-rdna-ours-r435b    # built from this branch (README: Build)
     container_name: llama.cpp
     network_mode: "host"
     devices:
@@ -53,6 +53,7 @@ services:
       - MTP_DRAFT_N_UBATCH=256                 # the draft context does not inherit -ub 4096
       # MoE expert cache (host experts via mmap): admission, RAM-tier spares, KV lending + segment, prefill prefetch
       - MOE_EXPERT_CACHE_TOUCH=3               # default 2 (FINDINGS 696)
+      - MOE_EXPERT_CACHE_PERIOD=128            # default 32 = every MTP verify call (~40 routed ids); 128: decode +3-5 %
       - GGML_MOE_TIER_SPARES=8                 # (FINDINGS 696)
       - MOE_EXPERT_CACHE_SIZE_AT_PRIME=0       # default 1
       - MOE_HOST_POOL_TRANSPORT=map            # pin the host-read transport (FINDINGS 912)

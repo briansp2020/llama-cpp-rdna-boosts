@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 03:54:06 +0000
-Subject: [PATCH 07/18] moe cache: our mmap tier on the release expert cache --
+Subject: [PATCH 07/25] moe cache: our mmap tier on the release expert cache --
  heat map, KV segment, remap and in-place prefill guards, prefill staging
 
 * moe cache: our mmap tier (moe-expert-tier*.inc), hooked into Stew's moe-expert-cache.cu
@@ -63,7 +63,7 @@ lending with batched pointer scatter on take-back (direct write when the
 device lookup fails), fill-batch jobs that read a queued fill's slot flush
 first, GGML_MOE_KV_BORROW (default off).
 
-Fable design + logic reviews (no open must-fix).  Production config,
+Design + logic reviews (no open must-fix).  Production config,
 -c 262144, two rounds: decode +2.5 % at 4.2k, +1.7..2.5 % at
 101k, midpf +1.4..2.5 %; prefill equal except -0.6 % on a 260k prompt
 (stepwise take-backs); output identical.

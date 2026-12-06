@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 12:09:53 -0800
-Subject: [PATCH 10/18] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
+Subject: [PATCH 10/25] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
  block for the one-wave types, the 1-token dense Q8_0 MLP in one launch on
  RDNA3_0, RDNA4 Q6_K weight prefetch at verify widths
 
@@ -25,7 +25,7 @@ The down blocks follow the gate/up + GLU blocks in the grid and wait until each 
 GLU Q8_1 they read is published (workgroups dispatch in order); every row runs the same body as its
 own launch, so the output is bit-identical. gemma-4-26B-A4B tg128 on gfx1100 +0.6 % on top of the
 chunk change. Request state is thread_local; GGML_CUDA_GLU_DOWN_1TOK=0 keeps two launches.
-Found by a Hyperloom KernelForge campaign on rdna3; Fable-reviewed.
+Found by a Hyperloom KernelForge campaign on rdna3; reviewed.
 
 * ggml-cuda: RDNA4 dense Q6_K mmvq at verify widths: weight loads one K step ahead, two rows per block
 

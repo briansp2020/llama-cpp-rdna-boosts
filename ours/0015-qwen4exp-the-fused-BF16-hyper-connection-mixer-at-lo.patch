@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 4 Dec 2026 06:40:05 +0000
-Subject: [PATCH 15/18] qwen4exp: the fused BF16 hyper-connection mixer at low
+Subject: [PATCH 15/25] qwen4exp: the fused BF16 hyper-connection mixer at low
  rank 256 (Qwen4-35B-A3B)
 
 * ggml-cuda: the fused BF16 hc mixer at low rank 256 too (Qwen4-35B-A3B)

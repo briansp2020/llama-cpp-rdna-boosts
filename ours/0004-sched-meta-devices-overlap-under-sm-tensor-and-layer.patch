@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 23:32:10 +0000
-Subject: [PATCH 04/18] sched / meta: devices overlap under -sm tensor and
+Subject: [PATCH 04/25] sched / meta: devices overlap under -sm tensor and
  layer pipelining -- ROCm pipeline parallelism, no alloc drain when nothing
  grows, pinned async graph inputs, ubatch overlap, split-input sizing, cheaper
  split-state misses
@@ -65,8 +65,8 @@ upstream drain, =1 skips it, =2 drains after the re-point.
 - gallocr: ggml_gallocr_drop_buffers keeps host buffers (no VRAM; re-pinning 200 MB cost the first ubatch after
   every decode).  GGML_GALLOC_DROP_HOST=1: as before.
 Prod config (-sm tensor -ub 4096), x2: 31.5k 3452/3485, 3456/3489 vs 3363/3433, 3370/3431 (+1.6-2.6 %), midpf
-+2.2 %, 101k 3274/3274 vs 3187/3197 (+2.5 %); outputs identical, 0 faults.  -sm layer unchanged.  Fable: design
-review (M1-M4 applied), code reviews no must-fix.
++2.2 %, 101k 3274/3274 vs 3187/3197 (+2.5 %); outputs identical, 0 faults.  -sm layer unchanged.  Design and code
+reviews, no open must-fix.
 
 * meta: size the split-input copy of a split weight at the largest device slice
 

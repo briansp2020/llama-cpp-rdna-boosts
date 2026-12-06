@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 9 Nov 2026 17:04:25 +0000
-Subject: [PATCH 02/18] qwen4exp: the qsa3 launcher packs straight from the
+Subject: [PATCH 02/25] qwen4exp: the qsa3 launcher packs straight from the
  Q8_0 cache views
 
 * qwen4exp qsa3: the launcher packs straight from the Q8_0 cache views (one-copy F16 packs as the fallback), gate copy before attention
