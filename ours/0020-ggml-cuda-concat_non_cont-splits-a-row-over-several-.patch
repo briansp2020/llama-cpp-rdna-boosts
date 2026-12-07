@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 17:50:41 -0800
-Subject: [PATCH 22/24] ggml-cuda: concat_non_cont splits a row over several
+Subject: [PATCH 20/27] ggml-cuda: concat_non_cont splits a row over several
  blocks when there are few rows
 
 The qwen4exp / delta-net rs_replay conv tail at the MTP verify width is a dim-1 concat of a [channels, 3]

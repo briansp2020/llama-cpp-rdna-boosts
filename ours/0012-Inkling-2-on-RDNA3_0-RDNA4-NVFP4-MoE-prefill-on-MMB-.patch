@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 1 Dec 2026 17:20:56 -0800
-Subject: [PATCH 12/24] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 MoE prefill on
+Subject: [PATCH 12/27] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 MoE prefill on
  MMB (RDNA4), short conv state read in place, relative-bias table in one
  launch, bias index filled in place, 64-column FA tile for the indexed bias,
  MoE GEMV rows-per-block packing, depth mix read without a copy, NVFP4 MoE
@@ -197,7 +197,7 @@ LLAMA_INKLING_LEVEL_ORDER=0 turns it off.
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cuh
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 19f9afe659..bfa7d64add 100644
+index 152c38e824..5573ddebf8 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -3208,12 +3208,14 @@ static inline bool ggml_cuda_hc_post_rms_debug() {
@@ -544,7 +544,7 @@ index f3a319fb65..ce9436252c 100644
          }
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 8ee7e4e4c4..5891c9a1eb 100644
+index 748b12e1d8..735407964d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -42,6 +42,7 @@
@@ -1083,7 +1083,7 @@ index 8ee7e4e4c4..5891c9a1eb 100644
          return 0;
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index cd8385fa70..b9bba31d69 100644
+index 674111d596..d814387c9d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -29,6 +29,7 @@
@@ -2922,10 +2922,10 @@ index bd69b58656..064bf03099 100644
          if constexpr (type == GGML_TYPE_IQ4_NL && !CFUSE) {
              if (pf4nl) {
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index bda9e2ffdd..42e6835c27 100644
+index 7bda3128c2..dedce407ec 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -2337,19 +2337,25 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -2340,19 +2340,25 @@ void ggml_cuda_mul_mat_vec_q(
          }
      }
  
@@ -2955,7 +2955,7 @@ index bda9e2ffdd..42e6835c27 100644
              GGML_ASSERT(ctx.mwr_fold_ids != nullptr);
              fusion_local.red_ids        = (const int32_t *) ctx.mwr_fold_ids->data;
              fusion_local.red_ids_stride = (uint32_t) (ctx.mwr_fold_ids->nb[0] / sizeof(int32_t));
-@@ -3623,6 +3629,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3627,6 +3633,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
  
  // MoE down fold: ffn_moe_weighted = moe_down * topk_weights.  Fold the MUL into the matmul epilogue
  // via the x_scale_channel_dst path.  Returns 1 when fused.  GGML_CUDA_DISABLE_MOE_DOWN_FOLD=1 off.
@@ -2970,10 +2970,10 @@ index bda9e2ffdd..42e6835c27 100644
      return ggml_cuda_info().devices[ctx.device].warp_size == 32 &&
             dst->ne[2] == 1 && dst->ne[3] == 1 &&
 diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
-index db25ff3774..b2baf98a28 100644
+index 02691f79cc..05621dd510 100644
 --- a/ggml/src/ggml-cuda/mmvq.cuh
 +++ b/ggml/src/ggml-cuda/mmvq.cuh
-@@ -82,6 +82,10 @@ int ggml_cuda_moe_down_fold_try_fuse(ggml_backend_cuda_context & ctx, const ggml
+@@ -88,6 +88,10 @@ int ggml_cuda_moe_down_fold_try_fuse(ggml_backend_cuda_context & ctx, const ggml
  // alone, so a looser test in moe_down_fold_try_fuse would hand back its own fold for a node the reduction fold
  // cannot serve (a warp-64 device, n_embd above the counter span, a non-contiguous down output, ne[3] != 1).
  bool ggml_cuda_mwr_fold_serve_ok(const ggml_backend_cuda_context & ctx, const ggml_tensor * dst);

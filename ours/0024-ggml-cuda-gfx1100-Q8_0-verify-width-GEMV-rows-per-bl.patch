@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Sun, 6 Dec 2026 08:29:20 -0800
+Subject: [PATCH 24/27] ggml-cuda: gfx1100 Q8_0 verify-width GEMV rows per
+ block (Hyperloom ws-q4d iter 1)
+
+---
+ ggml/src/ggml-cuda/mmvq-rdna-params.cuh | 14 ++++++++++++++
+ ggml/src/ggml-cuda/mmvq.cu              |  5 ++++-
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-cuda/mmvq-rdna-params.cuh b/ggml/src/ggml-cuda/mmvq-rdna-params.cuh
+index d634249bbe..9931acf6ce 100644
+--- a/ggml/src/ggml-cuda/mmvq-rdna-params.cuh
++++ b/ggml/src/ggml-cuda/mmvq-rdna-params.cuh
+@@ -94,6 +94,17 @@ static constexpr __host__ __device__ bool mmvq_decode_grid_loop_type(ggml_type t
+ #ifndef GGML_MMVQ_RDNA3_MISC_WEIGHT_RPB
+ #define GGML_MMVQ_RDNA3_MISC_WEIGHT_RPB 0
+ #endif
++// gfx1100 (RDNA3_0) rows per block for a Q8_0 verify batch (ncols_dst 2..8): WIDE = 8-warp blocks (every M outside the small_m band),
++// NARROW = one-warp blocks (small_m: M in 2048..GGML_CUDA_MMVQ_RDNA3_SMALL_M).  Only the row-to-block map changes: bit-identical.
++#ifndef GGML_MMVQ_RDNA3_Q8_0_RPB_WIDE
++#define GGML_MMVQ_RDNA3_Q8_0_RPB_WIDE 2
++#endif
++#ifndef GGML_MMVQ_RDNA3_Q8_0_MIN_BLOCKS
++#define GGML_MMVQ_RDNA3_Q8_0_MIN_BLOCKS 256
++#endif
++#ifndef GGML_MMVQ_RDNA3_Q8_0_RPB_NARROW
++#define GGML_MMVQ_RDNA3_Q8_0_RPB_NARROW 1
++#endif
+ static constexpr __host__ __device__ int mmvq_rdna3_misc_rpb(ggml_type type, int ncols_dst) {
+     if (GGML_MMVQ_RDNA3_MISC_WEIGHT_RPB == 1) {
+         return 1;
+@@ -116,6 +127,9 @@ static constexpr __host__ __device__ int mmvq_rdna3_misc_rpb(ggml_type type, int
+     }
+ }
+ static constexpr __host__ __device__ int calc_rows_per_block_weight(ggml_type type, int ncols_dst, int table_id, bool small_k, int nwarps) {
++    if (table_id == MMVQ_PARAMETERS_RDNA3_0 && type == GGML_TYPE_Q8_0 && ncols_dst >= 2 && ncols_dst <= MMVQ_MAX_BATCH_SIZE) {
++        return nwarps > 1 ? GGML_MMVQ_RDNA3_Q8_0_RPB_WIDE : GGML_MMVQ_RDNA3_Q8_0_RPB_NARROW;
++    }
+     if (table_id == MMVQ_PARAMETERS_RDNA3_0 && nwarps == 1 && ncols_dst >= 2 && ncols_dst <= MMVQ_MAX_BATCH_SIZE &&
+             mmvq_rdna3_misc_rpb(type, ncols_dst) > 1) {
+         return mmvq_rdna3_misc_rpb(type, ncols_dst);
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index e14c52e6e7..c4738a90a4 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -1834,8 +1834,11 @@ static void mul_mat_vec_q_switch_ncols_dst(
+                     // RDNA3_0 Q4_K: GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB, Q6_K: 2)
+                     const int rpb_w = calc_rows_per_block_weight(type, c_ncols_dst, table_id, false,
+                         calc_nwarps_weight(type, c_ncols_dst, table_id, long_k, small_m));
++                    // gfx1100 Q8_0: two-row blocks pay from 256 blocks on (GGML_MMVQ_RDNA3_Q8_0_MIN_BLOCKS)
++                    const int min_blocks_w = table_id == MMVQ_PARAMETERS_RDNA3_0 && type == GGML_TYPE_Q8_0 ?
++                        GGML_MMVQ_RDNA3_Q8_0_MIN_BLOCKS : GGML_MMVQ_RDNA4_WEIGHT_MIN_BLOCKS;
+                     if ((table_id == MMVQ_PARAMETERS_RDNA4 || table_id == MMVQ_PARAMETERS_RDNA3_0) && rpb_w > 1 &&
+-                        (nrows_x % rpb_w != 0 || nrows_x < rpb_w * GGML_MMVQ_RDNA4_WEIGHT_MIN_BLOCKS)) {
++                        (nrows_x % rpb_w != 0 || nrows_x < rpb_w * min_blocks_w)) {
+                         if (long_k) {
+                             launch_ksplit_sm(ncols_tag, std::integral_constant<int, 1>{}, std::true_type{});
+                         } else {
+-- 
+2.53.0
+

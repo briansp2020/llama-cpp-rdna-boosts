@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 03:54:06 +0000
-Subject: [PATCH 07/24] moe cache: our mmap tier on the release expert cache --
+Subject: [PATCH 07/27] moe cache: our mmap tier on the release expert cache --
  heat map, KV segment, remap and in-place prefill guards, prefill staging
 
 * moe cache: our mmap tier (moe-expert-tier*.inc), hooked into Stew's moe-expert-cache.cu
@@ -382,7 +382,7 @@ index f89de147bd..358e6a428e 100644
              if (pipe_off != (size_t) -1 && sched_stage_batch_tokens(split) > SCHED_STAGE_CAPTURE_SAFE_TOKENS) {
                  const int b = sched->pipe_cur;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index daa2e0fe6d..cb81807690 100644
+index 3fcb604e79..a2f5696982 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -9378,7 +9378,19 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
