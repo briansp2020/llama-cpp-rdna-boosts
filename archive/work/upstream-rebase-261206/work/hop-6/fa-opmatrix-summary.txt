@@ -1,0 +1,5 @@
+# test-backend-ops -o FLASH_ATTN_EXT (tree 5d0, after the TODO #448 fix)
+# full console: /tmp/hop6-fa-full.log
+  7754/7754 tests passed
+  7754/7754 tests passed
+  7754/7754 tests passed

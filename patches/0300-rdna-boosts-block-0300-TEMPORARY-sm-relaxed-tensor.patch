@@ -1,7 +1,7 @@
-From 2c33bc55c03f6a56d60b74eea97590a8d20d2210 Mon Sep 17 00:00:00 2001
+From 438bb6c946f3c83ea73ac86f23bdf7e081675e1f Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:57 -0600
-Subject: [PATCH 18/19] rdna-boosts: block 0300: TEMPORARY: -sm relaxed-tensor
+Subject: [PATCH 18/18] rdna-boosts: block 0300: TEMPORARY: -sm relaxed-tensor
 
 ---
  common/arg.cpp                    |  6 +-
@@ -19,7 +19,7 @@ Subject: [PATCH 18/19] rdna-boosts: block 0300: TEMPORARY: -sm relaxed-tensor
  12 files changed, 175 insertions(+), 41 deletions(-)
 
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 40431b25b..bbc219b17 100644
+index 5d59467c9..f836ee66c 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
 @@ -3093,13 +3093,11 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
@@ -75,10 +75,10 @@ index da3dc2864..876d94f16 100644
      // ===== wip/kv-residency (TODO #118) A3: the windowed KV =====
      //
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index f48cfb732..f60be9f8c 100644
+index c1f12c134..477ad32d7 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
-@@ -647,6 +647,8 @@ extern "C" {
+@@ -649,6 +649,8 @@ extern "C" {
          // single-device (`GGML_BACKEND_SPLIT_AXIS_NONE`) tensor: the meta backend's single-device compatibility
          // check admits MIRRORED only, so a NONE + PER_DEVICE mix is a loud assert rather than a silent layout
          // guess.  Measured on `flint` (2 devices, the mode's own model): 374 PER_DEVICE nodes, 0 such mixes.
@@ -87,7 +87,7 @@ index f48cfb732..f60be9f8c 100644
          // for internal bookkeeping only:
          GGML_BACKEND_SPLIT_AXIS_UNKNOWN = 99,
      };
-@@ -687,6 +689,7 @@ extern "C" {
+@@ -689,6 +691,7 @@ extern "C" {
      GGML_API ggml_backend_dev_t ggml_backend_meta_device(
          ggml_backend_dev_t * devs, size_t n_devs, ggml_backend_meta_get_split_state_t get_split_state, void * get_split_state_ud);
  
@@ -96,7 +96,7 @@ index f48cfb732..f60be9f8c 100644
  
      // Select the view slot (0 or 1) of the meta buffers' external views.  A context that keeps two graphs allocated at
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index cff822c06..5353c99f7 100644
+index 5cfdee174..f8e4f0a7b 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -55,6 +55,8 @@ const char * ggml_backend_meta_split_axis_name(enum ggml_backend_meta_split_axis
@@ -239,7 +239,7 @@ index cff822c06..5353c99f7 100644
          auto whole_mask = [&](const ggml_backend_meta_split_state & ss, const ggml_tensor * t, uint32_t & mask) -> bool {
              mask = 0;
              if (ss.axis < 0 || ss.axis >= GGML_MAX_DIMS || t == nullptr) {
-@@ -1767,7 +1836,9 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1771,7 +1840,9 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
          // device and every accessor would copy nothing.
          auto names_device = [&](const ggml_backend_meta_split_state & s) {
              for (size_t j = 0; j < n_bufs; j++) {
@@ -249,7 +249,7 @@ index cff822c06..5353c99f7 100644
              }
              return false;
          };
-@@ -1780,6 +1851,7 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1784,6 +1855,7 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                  continue;
              }
              const bool sentinel = src_ss[i].axis == GGML_BACKEND_SPLIT_AXIS_NONE && !names_device(src_ss[i]);
@@ -257,7 +257,7 @@ index cff822c06..5353c99f7 100644
                  continue;
              }
              if (src_ss[i].axis == GGML_BACKEND_SPLIT_AXIS_NONE) {
-@@ -1966,6 +2038,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1970,6 +2042,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
              case GGML_OP_UPSCALE: {
                  split_state = handle_generic(src_ss, /*scalar_only =*/ true);
              } break;
@@ -266,7 +266,7 @@ index cff822c06..5353c99f7 100644
              } break;
              case GGML_OP_PAD: {
                  split_state = handle_pad(src_ss);
-@@ -2672,6 +2746,9 @@ static void ggml_backend_meta_buffer_memset_tensor(
+@@ -2676,6 +2750,9 @@ static void ggml_backend_meta_buffer_memset_tensor(
              GGML_ASSERT(value == 0);
              [[fallthrough]];
          }
@@ -276,7 +276,7 @@ index cff822c06..5353c99f7 100644
          case GGML_BACKEND_SPLIT_AXIS_MIRRORED: {
              for (size_t j = 0; j < n_bufs; j++) {
                  ggml_tensor * simple_tensor = ggml_backend_meta_buffer_simple_tensor(tensor, j);
-@@ -2692,6 +2769,14 @@ static void ggml_backend_meta_buffer_memset_tensor(
+@@ -2696,6 +2773,14 @@ static void ggml_backend_meta_buffer_memset_tensor(
      }
  }
  
@@ -291,7 +291,7 @@ index cff822c06..5353c99f7 100644
  static bool ggml_backend_meta_split_plan(const ggml_tensor * tensor, size_t offset, size_t size,
          ggml_backend_split_piece * pieces, size_t * n_pieces, const char * who);
  
-@@ -4272,7 +4357,13 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
+@@ -4276,7 +4361,13 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
                          }
                          ggml_tensor * next = cgraph->nodes[id+1];
                          if (next->op == GGML_OP_MUL && next->src[0] == node &&
@@ -327,7 +327,7 @@ index 8db3fc41f..e14527fa7 100644
  
      enum llama_load_mode {
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 913bb2807..b1d41639d 100644
+index a5d8f4b12..987842936 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -378,7 +378,10 @@ static void llama_context_set_fa_tensor_parallel_hint(const llama_model & model)
@@ -341,7 +341,7 @@ index 913bb2807..b1d41639d 100644
  static bool ggml_backend_cuda_family_available() {
      for (size_t i = 0; i < ggml_backend_reg_count(); ++i) {
          const char * name = ggml_backend_reg_name(ggml_backend_reg_get(i));
-@@ -2678,7 +2681,7 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+@@ -2722,7 +2725,7 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
  
      LLAMA_LOG_DEBUG("%s: seq_id = %d, sampler = %p\n", __func__, (int) seq_id, (void *) sampler);
  
@@ -350,7 +350,7 @@ index 913bb2807..b1d41639d 100644
          static bool warned = false;
          if (!warned) {
              LLAMA_LOG_WARN("%s: backend sampling not supported with SPLIT_MODE_TENSOR; using CPU\n", __func__);
-@@ -2704,7 +2707,12 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+@@ -2748,7 +2751,12 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
  
          sampling.samplers[seq_id] = sampler;
  
@@ -364,7 +364,7 @@ index 913bb2807..b1d41639d 100644
          const uint32_t n_nodes = llama_sampler_backend_n_nodes(sampler);
          const auto it = sampling.reserved.find(seq_id);
          if (!backend_sampler_reserve_once() || it == sampling.reserved.end() || it->second < n_nodes) {
-@@ -2717,11 +2725,10 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+@@ -2761,11 +2769,10 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
      if (sampler && !can_offload) {
          LLAMA_LOG_WARN("%s: sampler '%s' for seq_id = %d, cannot be offloaded to the backend\n", __func__, llama_sampler_name(sampler), seq_id);
  
@@ -377,7 +377,7 @@ index 913bb2807..b1d41639d 100644
          sampling.samplers.erase(seq_id);
  
          return false;
-@@ -2730,7 +2737,6 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+@@ -2774,7 +2781,6 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
      // no reserve: the buffers reserved with the sampler are large enough without it
      sampling.samplers.erase(seq_id);
  
@@ -385,7 +385,7 @@ index 913bb2807..b1d41639d 100644
      if (!backend_sampler_reserve_once()) {
          sched_need_reserve = true;
      }
-@@ -3107,6 +3113,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3151,6 +3157,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          // Kept against upstream 62d6c8cb3's removal (DECISIONS.md D103 sub-question 2): the delivery's CUDA
          // `set_tensor_async` is the async-input ring, which orders the upload against the NEXT graph, never
          // against the previous compute's reads of the destination -- so the destination side still needs this.
@@ -395,7 +395,7 @@ index 913bb2807..b1d41639d 100644
  
          n_reused++;
      } else {
-@@ -3128,6 +3137,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3172,6 +3181,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
              return nullptr;
          }
  
@@ -405,7 +405,7 @@ index 913bb2807..b1d41639d 100644
          const bool is_draft = cparams.ctx_other != nullptr;
          if (is_draft) {
              for (const auto & d : model.devices) {
-@@ -6898,7 +6910,7 @@ llama_context * llama_init_from_model(
+@@ -6994,7 +7006,7 @@ llama_context * llama_init_from_model(
          params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
      }
  
@@ -414,7 +414,7 @@ index 913bb2807..b1d41639d 100644
          if (params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO) {
              LLAMA_LOG_INFO("%s: enabling flash_attn since it is required for SPLIT_MODE_TENSOR\n", __func__);
              params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-@@ -6910,6 +6922,16 @@ llama_context * llama_init_from_model(
+@@ -7006,6 +7018,16 @@ llama_context * llama_init_from_model(
          if (model->get_split_state_ud.n_devices == 1) {
              LLAMA_LOG_WARN("%s: SPLIT_MODE_TENSOR being used for a single device is not recommended\n", __func__);
          }
@@ -431,7 +431,7 @@ index 913bb2807..b1d41639d 100644
          const bool use_meta_device =
              [&]() {
                  for (const auto & dev : model->devices) {
-@@ -6933,14 +6955,13 @@ llama_context * llama_init_from_model(
+@@ -7029,14 +7051,13 @@ llama_context * llama_init_from_model(
          }
      }
  
@@ -447,7 +447,7 @@ index 913bb2807..b1d41639d 100644
          LLAMA_LOG_ERROR("%s: models require the same K and V cache types, got K=%s and V=%s; "
                  "set --cache-type-v to match --cache-type-k (both default to f16)\n",
                  __func__, ggml_type_name(params.type_k), ggml_type_name(params.type_v));
-@@ -7045,7 +7066,6 @@ llama_context * llama_init_from_model(
+@@ -7141,7 +7162,6 @@ llama_context * llama_init_from_model(
  
          return ctx;
      } catch (const std::exception & err) {
@@ -480,10 +480,10 @@ index e64257a27..14b25998d 100644
  template <typename dst_t, typename src_t>
  static inline dst_t llama_cast(src_t v) {
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 3d034e1c0..eeabd976f 100644
+index 957374bf9..c74a6fe86 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -420,9 +420,16 @@ llama_model * llama_model_create(llm_arch arch, const llama_model_params & param
+@@ -423,9 +423,16 @@ llama_model * llama_model_create(llm_arch arch, const llama_model_params & param
  
      if (model != nullptr) {
          model->arch = arch;
@@ -502,7 +502,7 @@ index 3d034e1c0..eeabd976f 100644
              if (!(relaxed && amax_only)) {
                  throw std::runtime_error(std::string(relaxed ? "LLAMA_SPLIT_MODE_RELAXED_TENSOR" :
                                                                 "LLAMA_SPLIT_MODE_TENSOR") +
-@@ -2459,15 +2466,13 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
+@@ -2485,15 +2492,13 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
          }
  
          // the rotation blocks of the inputs of ffn_down, attn_output and ssm_out would straddle the device slices,
@@ -520,10 +520,10 @@ index 3d034e1c0..eeabd976f 100644
          }
  
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index ccdaf1fed..e8d5f2dcd 100644
+index 040909523..839182f17 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
-@@ -424,7 +424,7 @@ struct llama_moe_cache::impl {
+@@ -818,7 +818,7 @@ struct llama_moe_cache::impl {
          if (devices.empty()) {
              throw std::runtime_error("MoE cache requires a GPU backend");
          }
@@ -532,7 +532,7 @@ index ccdaf1fed..e8d5f2dcd 100644
              throw std::runtime_error("MoE cache does not support tensor parallelism");
          }
          if (model.hparams.n_expert == 0 || n_expert_used == 0) {
-@@ -902,6 +902,10 @@ struct llama_moe_cache::impl {
+@@ -1338,6 +1338,10 @@ struct llama_moe_cache::impl {
          GGML_ASSERT(n_used > 0 && ggml_nelements(sel) % n_used == 0);
          const int64_t n_tokens = ggml_nelements(sel)/n_used;
  

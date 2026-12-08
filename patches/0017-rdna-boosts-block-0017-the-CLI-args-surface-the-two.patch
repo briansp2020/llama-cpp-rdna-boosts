@@ -1,7 +1,7 @@
-From 4eddee312c409635fa7e3485e051fab1935e47b1 Mon Sep 17 00:00:00 2001
+From 4342e871434a386d287afb23b499f0cabb3a19b3 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:56 -0600
-Subject: [PATCH 17/19] rdna-boosts: block 0017: the CLI/args surface, the two
+Subject: [PATCH 17/18] rdna-boosts: block 0017: the CLI/args surface, the two
 
 r431 (issue #422): a preset section may now set the environment of the child process that serves that
 model, so one router can run models that need different GGML_* settings.  Contributed by @mjohanning99
@@ -23,7 +23,7 @@ CONTRIBUTORS.md.
 * `tests/test-preset.cpp` pins the reader (the repeated keys, the per-variable cascade, the round trip and the
   refusals); an `env` line that reaches a program which cannot re-exec itself is ignored with a warning.
 ---
- common/arg.cpp                       | 401 +++++++++++++++++++++++++--
+ common/arg.cpp                       | 407 +++++++++++++++++++++++++--
  common/arg.h                         |   1 +
  common/preset.cpp                    |  96 ++++++-
  common/preset.h                      |   4 +
@@ -35,15 +35,15 @@ CONTRIBUTORS.md.
  tools/cli/README.md                  |  28 +-
  tools/completion/README.md           |  18 +-
  tools/llama-bench/llama-bench.cpp    | 120 +++++++-
- tools/server/README.md               |  17 ++
+ tools/server/README.md               |  18 ++
  tools/server/server-models-sched.cpp |   1 +
  tools/server/server-models.cpp       |  32 +++
  tools/server/server-models.h         |   3 +
- 16 files changed, 786 insertions(+), 51 deletions(-)
+ 16 files changed, 793 insertions(+), 51 deletions(-)
  create mode 100644 tests/test-preset.cpp
 
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 7ea63d45c..40431b25b 100644
+index 7ea63d45c..5d59467c9 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
 @@ -349,9 +349,7 @@ common_models_handler common_models_handler_init(const common_params & params, l
@@ -465,7 +465,7 @@ index 7ea63d45c..40431b25b 100644
          }
      ).set_env("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V"));
      add_opt(common_arg(
-@@ -4214,25 +4497,42 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -4214,25 +4497,48 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
      ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_CPU_MOE"));
      add_opt(common_arg(
          {"--spec-draft-n-cpu-moe", "--spec-draft-ncmoe", "-ncmoed", "--n-cpu-moe-draft"}, "N",
@@ -501,8 +501,14 @@ index 7ea63d45c..40431b25b 100644
      ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_LOOKUP, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_N_MAX"));
 +    add_opt(common_arg(
 +        {"--spec-draft-mtp-vocab"}, "N",
-+        string_format("MTP: compute draft logits over token ids < N plus control tokens only; verification is unchanged "
-+                      "(0 = full vocabulary, default: %d)", params.speculative.draft.mtp_vocab),
++        string_format("MTP drafts only: score the draft with the LM-head rows of token ids < N plus the "
++                      "control/user-defined ids, then scatter into the full-vocabulary row of -inf "
++                      "(default: %d = the full head; a file that carries a d2t table already trims its own "
++                      "head). Only the DRAFT changes - the target still verifies the full vocabulary, so it "
++                      "can lose a proposal but never accept a different token. It pays when "
++                      "N * n_devices < the head's row count (measured +1.4%% on the dense 27B at 2 devices, "
++                      "-2.2%% at 3), so the default is off.",
++                      params.speculative.draft.mtp_vocab),
 +        [](common_params & params, int value) {
 +            params.speculative.draft.mtp_vocab = std::max(0, value);
 +        }
@@ -510,7 +516,7 @@ index 7ea63d45c..40431b25b 100644
      add_opt(common_arg(
          {"--spec-draft-n-min"}, "N",
          string_format("minimum number of draft tokens to use for speculative decoding (default: %d)", params.speculative.draft.n_min),
-@@ -4250,6 +4550,59 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -4250,6 +4556,59 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              params.speculative.draft.n_ubatch = value;
          }
      ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_N_UBATCH"));
@@ -570,7 +576,7 @@ index 7ea63d45c..40431b25b 100644
      add_opt(common_arg(
          {"--spec-synth-len"}, "L",
          "target mean synthetic acceptance length, including the target token (benchmarking only)",
-@@ -4887,6 +5240,12 @@ void common_params_add_preset_options(std::vector<common_arg> & args) {
+@@ -4887,6 +5246,12 @@ void common_params_add_preset_options(std::vector<common_arg> & args) {
          [](common_params &, const std::string &) { /* unused */ }
      ).set_env(COMMON_ARG_PRESET_DEDUP_CACHE_MODELS).set_preset_only());
  
@@ -769,15 +775,15 @@ index e03d186f1..9833c68ea 100644
  
      // apply preset options to common_params
 diff --git a/docs/build.md b/docs/build.md
-index 759985544..7ef71e139 100644
+index 729947039..4ddc37583 100644
 --- a/docs/build.md
 +++ b/docs/build.md
-@@ -334,7 +334,7 @@ The following compilation options are also available to tweak performance:
+@@ -337,7 +337,7 @@ The following compilation options are also available to tweak performance:
  |-------------------------------|------------------------|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
  | GGML_CUDA_FORCE_MMQ           | Boolean                | false   | Force the use of custom matrix multiplication kernels for quantized models instead of FP16 cuBLAS even if there is no int8 tensor core implementation available (affects V100, CDNA and RDNA3+). MMQ kernels are enabled by default on GPUs with int8 tensor core support. With MMQ force enabled, speed for large batch sizes will be worse but VRAM consumption will be lower. |
  | GGML_CUDA_FORCE_CUBLAS        | Boolean                | false   | Force the use of FP16 cuBLAS instead of custom matrix multiplication kernels for quantized models. There may be issues with numerical overflows (except for V100, CDNA and RDNA4 which use FP32 compute type by default) and memory use will be higher. Prompt processing may become faster on recent datacenter GPUs (the custom kernels were tuned primarily for RTX 3000/4000).   |
 -| GGML_CUDA_FA_QUANTS           | `all` or `type_K-type_V` list | q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16 | Select which K/V type combinations to compile the FlashAttention CUDA kernels for. `all` compiles every combination, but compilation takes much longer. Otherwise a `;`-separated list of `type_K-type_V` pairs; f16-f16 is always compiled. Combinations that were not compiled fall back to f16-f16 kernel with a warning. Legal types: f16, bf16, q4_0, q4_1, q5_0, q5_1, q8_0. |
-+| GGML_CUDA_FA_QUANTS           | `all` or `type_K-type_V` list | q4_0-q4_0;q5_1-q5_1;q8_0-q8_0;bf16-bf16;f16-f16;iq4_nl-iq4_nl;f8_e4m3-f8_e4m3 | Select which K/V type combinations to compile the FlashAttention CUDA kernels for. `all` compiles every combination, but compilation takes much longer. Otherwise a `;`-separated list of `type_K-type_V` pairs; f16-f16 is always compiled. Combinations that were not compiled fall back to f16-f16 kernel with a warning. Legal types: f16, bf16, q4_0, q4_1, q5_0, q5_1, q8_0, iq4_nl. |
++| GGML_CUDA_FA_QUANTS           | `all` or `type_K-type_V` list | q4_0-q4_0;q5_1-q5_1;q8_0-q8_0;bf16-bf16;f16-f16;iq4_nl-iq4_nl;f8_e4m3-f8_e4m3 | Select which K/V type combinations to compile the FlashAttention CUDA kernels for. `all` compiles every combination, but compilation takes much longer. Otherwise a `;`-separated list of `type_K-type_V` pairs; f16-f16 is always compiled. Combinations that were not compiled fall back to f16-f16 kernel with a warning. Legal types: f16, bf16, q4_0, q5_1, q8_0, iq4_nl, f8_e4m3. q4_1 and q5_0 were retired: a K/V cache of either type still works (it takes the f16-staging path), but no FlashAttention instance is compiled for it, so naming it here is a configure error. |
  | GGML_CUDA_FA_ALL_QUANTS       | Boolean                | false   | Deprecated alias for `GGML_CUDA_FA_QUANTS=all`.                                                                                                                                                                                                                                                                                                                               |
  
  ## MUSA
@@ -838,10 +844,10 @@ index 3cd77046d..84ca366cf 100644
  | `ngram-simple` | Use simple n-gram pattern matching |
  | `ngram-map-k` | Use n-gram pattern matching with n-gram-keys |
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 62d73d255..9b94181f4 100644
+index ca2cf9bbf..3348c4cf3 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -383,6 +383,7 @@ llama_build_and_test(test-thread-safety.cpp  LABEL "main backend"  ARGS -m "${MO
+@@ -390,6 +390,7 @@ llama_build_and_test(test-thread-safety.cpp  LABEL "main backend"  ARGS -m "${MO
  set_tests_properties(test-thread-safety PROPERTIES FIXTURES_REQUIRED test-download-model)
  
  llama_build_and_test(test-arg-parser.cpp  LABEL behavior)
@@ -956,7 +962,7 @@ index 000000000..11ef9f8c4
 +    return 0;
 +}
 diff --git a/tools/cli/README.md b/tools/cli/README.md
-index 1dc83ee81..97e505f97 100644
+index 1dc83ee81..f2da35100 100644
 --- a/tools/cli/README.md
 +++ b/tools/cli/README.md
 @@ -13,6 +13,7 @@
@@ -1026,7 +1032,7 @@ index 1dc83ee81..97e505f97 100644
 -| `--spec-draft-n-max N` | number of tokens to draft for speculative decoding (default: 3)<br/>(env: LLAMA_ARG_SPEC_DRAFT_N_MAX) |
 +| `--spec-draft-n-cpu-moe, --spec-draft-ncmoe, -ncmoed, --n-cpu-moe-draft N` | keep the Mixture of Experts (MoE) weights of the LAST N trunk layers in the CPU for the draft model<br/>(env: LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE) |
 +| `--spec-draft-n-max N` | number of tokens to draft for speculative decoding (default: 3, max: 15)<br/>(env: LLAMA_ARG_SPEC_DRAFT_N_MAX) |
-+| `--spec-draft-mtp-vocab N` | MTP: compute draft logits over token ids < N plus control tokens only; verification is unchanged (0 = full vocabulary, default: 0)<br/>(env: LLAMA_ARG_SPEC_DRAFT_MTP_VOCAB) |
++| `--spec-draft-mtp-vocab N` | MTP drafts only: score the draft with the LM-head rows of token ids < N plus the control/user-defined ids, then scatter into the full-vocabulary row of -inf (default: 0 = the full head; a file that carries a d2t table already trims its own head). Only the DRAFT changes - the target still verifies the full vocabulary, so it can lose a proposal but never accept a different token. It pays when N * n_devices < the head's row count (measured +1.4% on the dense 27B at 2 devices, -2.2% at 3), so the default is off.<br/>(env: LLAMA_ARG_SPEC_DRAFT_MTP_VOCAB) |
  | `--spec-draft-n-min N` | minimum number of draft tokens to use for speculative decoding (default: 0)<br/>(env: LLAMA_ARG_SPEC_DRAFT_N_MIN) |
  | `--spec-draft-n-ubatch N` | physical maximum batch size of the draft context, use a smaller value to spare VRAM (default: 0 - same as --n-ubatch)<br/>(env: LLAMA_ARG_SPEC_DRAFT_N_UBATCH) |
 +| `--spec-draft-kv-window [auto\|N]` | MTP only: the draft context's own KV window, in cells per sequence -- 'auto', '0' (a full `-c` draft cache, the DEFAULT), or N cells (default: 0).  The draft context carries a KV of its own, sized `-c` (one draft layer: 256 MiB of a 27B at `-c 65536`, 1 GiB at `-c 262144`), although the drafter only reads its recent prefix; a window makes it a ring instead.  This is an APPROXIMATION the target verifies: a truncated draft is a slower run, never a wrong answer.  'auto' is THE CAP OR NOTHING -- 65536 cells, or no window at all when 65536 would not leave a batch of room below every sequence's own context.  OFF by default since r247: a window the request outgrows costs draft acceptance AND a per-step cost past the ring wrap (measured -9.7 % of MTP decode on a tensor split at 105k tokens; benchmarks/mtp-draft-window-depth.md), so 'auto' and N are a conscious opt-in.  Formerly the LLAMA_SPEC_DRAFT_WINDOW env var<br/>(env: LLAMA_ARG_SPEC_DRAFT_KV_WINDOW) |
@@ -1490,10 +1496,18 @@ index 1cf2b74d3..ce5cb7aa0 100644
          fields.emplace_back("test");
          fields.emplace_back("t/s");
 diff --git a/tools/server/README.md b/tools/server/README.md
-index 77a69cc2c..66375dfd3 100644
+index 8ac01d55f..b61cffbff 100644
 --- a/tools/server/README.md
 +++ b/tools/server/README.md
-@@ -2200,6 +2200,23 @@ We also offer additional options that are exclusive to presets (these aren't tre
+@@ -275,6 +275,7 @@ For the full list of features, please refer to [server's changelog](https://gith
+ | `--spec-draft-cpu-moe, -cmoed, --cpu-moe-draft` | keep all Mixture of Experts (MoE) weights in the CPU for the draft model<br/>(env: LLAMA_ARG_SPEC_DRAFT_CPU_MOE) |
+ | `--spec-draft-n-cpu-moe, --spec-draft-ncmoe, -ncmoed, --n-cpu-moe-draft N` | keep the Mixture of Experts (MoE) weights of the LAST N trunk layers in the CPU for the draft model<br/>(env: LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE) |
+ | `--spec-draft-n-max N` | number of tokens to draft for speculative decoding (default: 3, max: 15)<br/>(env: LLAMA_ARG_SPEC_DRAFT_N_MAX) |
++| `--spec-draft-mtp-vocab N` | MTP drafts only: score the draft with the LM-head rows of token ids < N plus the control/user-defined ids, then scatter into the full-vocabulary row of -inf (default: 0 = the full head; a file that carries a d2t table already trims its own head). Only the DRAFT changes - the target still verifies the full vocabulary, so it can lose a proposal but never accept a different token. It pays when N * n_devices < the head's row count (measured +1.4% on the dense 27B at 2 devices, -2.2% at 3), so the default is off.<br/>(env: LLAMA_ARG_SPEC_DRAFT_MTP_VOCAB) |
+ | `--spec-draft-n-min N` | minimum number of draft tokens to use for speculative decoding (default: 0)<br/>(env: LLAMA_ARG_SPEC_DRAFT_N_MIN) |
+ | `--spec-draft-n-ubatch N` | physical maximum batch size of the draft context, use a smaller value to spare VRAM (default: 0 - same as --n-ubatch)<br/>(env: LLAMA_ARG_SPEC_DRAFT_N_UBATCH) |
+ | `--spec-draft-kv-window [auto\|N]` | MTP only: the draft context's own KV window, in cells per sequence -- 'auto', '0' (a full `-c` draft cache, the DEFAULT), or N cells (default: 0).  The draft context carries a KV of its own, sized `-c` (one draft layer: 256 MiB of a 27B at `-c 65536`, 1 GiB at `-c 262144`), although the drafter only reads its recent prefix; a window makes it a ring instead.  This is an APPROXIMATION the target verifies: a truncated draft is a slower run, never a wrong answer.  'auto' is THE CAP OR NOTHING -- 65536 cells, or no window at all when 65536 would not leave a batch of room below every sequence's own context.  OFF by default since r247: a window the request outgrows costs draft acceptance AND a per-step cost past the ring wrap (measured -9.7 % of MTP decode on a tensor split at 105k tokens; benchmarks/mtp-draft-window-depth.md), so 'auto' and N are a conscious opt-in.  Formerly the LLAMA_SPEC_DRAFT_WINDOW env var<br/>(env: LLAMA_ARG_SPEC_DRAFT_KV_WINDOW) |
+@@ -2203,6 +2204,23 @@ We also offer additional options that are exclusive to presets (these aren't tre
  - `load-on-startup` (boolean): Controls whether the model loads automatically when the server starts. Only applies at startup: if the model list is reloaded later (for example after editing the preset file), a newly added model is listed but not loaded
  - `stop-timeout` (int, seconds): After requested unload, wait for this many seconds before forcing termination (default: 10)
  - `dedup-cache-models` (boolean): When the preset uses `hf-repo` pointing to a model that is already downloaded, hide the corresponding cached model entry from `GET /models` (the preset entry remains visible). Set it in the `[*]` section to apply to all presets.

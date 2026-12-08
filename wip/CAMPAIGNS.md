@@ -1001,3 +1001,18 @@ one obligation it did NOT close (regenerate the generated docs) and one item it 
 test TUs on the deprecated batch API) became `TODO` #358/#359; the docs fold is still `#358`, and the batch-API
 TUs closed at r329 (as did the later `#359` the table carried, the fusion-alias gate oracle, at r340).  See
 `WORKLOG.md` 261121.005, 261121.007 and 261121.020.
+
+**Closed (r450, 2026-12-07).**  `upstream-rebase-261206/` — the r442 re-base onto `8e821c729` — released as
+**`v18-8e821c729-r450`** and left `wip/`: 169/169 upstream commits carried, the set re-cut (19 default patches, tree
+`a82e836ba`, deterministic tip `6e5dcba03`), all four closeout rows closed (`#450` fairness criterion, `#449`
+capability-narrowing gate row, `#445` the PLE three-arm A/B, `#446` the mask-less many-query WMMA `% 16 == 8` head
+defect — whose fix turned out to be block `0004`'s `VKQ_C` bound using `DV` where the loops iterate to `DVp`,
+`INVARIANTS.md` r450), the delivery ladder green on the final tree on **all three validated arches**, and the release
+cut (fork `rdna-boosts` = `6e5dcba03`, tag `v18-8e821c729-r450`).  Two items it hands over rather than closes: lifting
+the GQA rule's by-name `40`/`72` exclusion, which is now arithmetically unnecessary and needs a dispatch decision
+(`DECISIONS.md` D209), and `TODO` #414 (`test-quant-type-selection`, red since before this re-base and assessed NOT a
+release blocker).  The record moved whole to
+[`../archive/work/upstream-rebase-261206/`](../archive/work/upstream-rebase-261206/README.md) — `README.md`,
+`PROCEDURE.md`, `HOP-PLAN.md`/`.tsv`, `CONFLICT-MAP.tsv`, `TRAPS.md`, `DECISIONS.md`, `LEDGER.md`, `HANDOFF.md`,
+`CLOSEOUT.md`, `HANDOVER-RDNA3-MASKLESS-WMMA.md`, `work/` and `tools/` — and is not kept here as a stub.  See
+`WORKLOG.md` 261207.017 (the `#446` fix) and 261207.018 (the release).

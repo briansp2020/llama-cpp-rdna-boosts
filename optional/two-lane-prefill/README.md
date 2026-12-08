@@ -1,5 +1,63 @@
 # `two-lane-prefill` — `LLAMA_PREFILL_LANES`: consecutive-ubatch prefill overlap
 
+**the `TODO` #446 re-cut** (18 official blocks `0000`-`0017` + temporary `0300`, default tree
+`dd37bd23456139a1583a30d33f76d2699ae14613`, default tip `67b9411816efe78e2f0dbf97144abe06ceea52e0` (the
+deterministic apply value), base `8e821c729`; the revision number is assigned at the tag): **the artifact's diff is
+unchanged and applies strictly.**  The re-cut is the mask-less many-query WMMA correctness arm (`TEST` only,
+block `0004`), so every `index` line moves with the default tree's blobs and the patch's own sha256 moves with them
+(`dfc585087814b8f03323e8c6b56a9ba5d81fa01058f7f2185b04239e544c50b5`); the producing trees are
+`e275840065382fdc9273c841ac34a1ba7a06fcad` alone and `8759b38511d26dbc2c1a9b9359a64074aeda816c` cumulative with
+`0101` (both re-derived by `apply-all.sh` / `validate-set.sh` check 8 on the new default tree).
+
+**the `TODO` #453 re-cut** (18 official blocks `0000`-`0017` + temporary `0300`, default tree
+`3f0c644c1b26a2a1acc67a9d98d70e396ed6079f`, default tip `1f72a2987` (the deterministic apply value), base
+`8e821c729`; the revision number is assigned at the tag): **the patch is unchanged and applies strictly.**  The
+re-cut is the graph-replay-identity repair (`INVARIANTS.md` r446, blocks `0012`/`0016`), which touches neither
+artifact's files, so the sha256 does not move
+(`68fb919b2fe6897185f5350bdfb1bd50ec4c18ac6d85d6838913eb26051f9af5`); only the producing trees are re-anchored:
+`a697355b72124f4fe8138b2f28c7aca25515444a` alone and
+`524c59fd34dec66d441f4aef7ee402e5e20b9896` cumulative with `0101` (both re-derived by `apply-all.sh` /
+`validate-set.sh` check 8 on the new default tree).  `scripts/gate-optional-build.sh` (gate 47) builds the
+cumulative tree: **PASS** at `524c59fd` (`WORKLOG.md` 261207.008).
+
+**the r445 cut** (18 official blocks `0000`-`0017` + temporary `0300`, default tree
+`78c2187e68a9353b2e004353569a87077ff6421d`, default tip `5a982b991`, base `8e821c729`): **re-cut onto the
+re-based default tree; the patch is unchanged.**  The artifact's own `extract_outputs()` union (the `t_embd_span` /
+`output_embd_spans()` form) was already resolved in the previous cut and upstream's delta does not touch it
+further, so the patch applied **strictly** with its sha256 unmoved; the producing trees were
+`e6e09e18795fdb781f3201d405d060c64f7a7bf3` alone and `a44159679b4763bb750e3e7090d7c8873b256e42` cumulative with
+`0101`.
+
+**r444** (18 official blocks `0000`-`0017` + temporary `0300`, default tree
+`e5fa872a44c51f31a72335d5a87df11602a5a4a1`, default tip `dcbe46b7a` (the deterministic apply value), base `c59af87cb`): **re-cut onto the 261206
+re-base's tree** (169 upstream commits).  The artifact's own refactor moved the ubatch output extraction into an
+`extract_outputs()` lambda, and upstream has since given that extraction a second form (the span-embeddings write,
+`output_embd_spans()` behind `t_embd_span`), so the re-cut resolved **one union** in `src/llama-context.cpp`: the
+lambda body takes upstream's `t_embd_span` branch and its `ub.span` read, and the inline block is replaced by the
+call.  Verified as a tree: the producing tree carries the artifact's `extract_outputs()` and upstream's span write
+together, and `validate-set.sh` check 8 applies the patch strictly and reproduces it.  sha256
+`68fb919b2fe6897185f5350bdfb1bd50ec4c18ac6d85d6838913eb26051f9af5`; producing tree
+`9a03eed7a15ff3c88107dd40a38ed91850d6dcb4` alone and `1e4ea5aef73c584434b041c467272c822485010e` cumulative with
+`0101`.  `scripts/gate-optional-build.sh` (gate 47) builds the cumulative tree; the artifact's own text anchors from r442
+are **not** re-measured at r444 -- the default tree's greedy text moved with the re-base (a re-base is a decode
+*and* a prefill change, `AGENTS.md`), and this artifact is not the delivery (its scope statement says so).
+
+
+**r442** (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
+`8c3e722fa3b52c6e08f4790977624210de7faf90`, default tip `97fade180`, base `81a22ceb7`): **re-cut with a REAL
+reconciliation, the second in the artifact's history.**  r442 amends `ggml/src/ggml-backend.cpp` (PR #438: the
+pipeline's stage-slot free event now names the consuming backend) inside the very block this artifact's refactor
+rewrites, so its `git am -3` conflicted at that one record line; resolved by keeping the artifact's own
+`sched->pipe_host`/`sched->splits` spelling AND the delivery's fixed event, and verified rather than assumed: the
+producing tree differs from r441's `41be250a` by **exactly the fix's two hunks** and nothing else.  sha256
+`3ede78508bad3fec11aaf8692429a29eec2e09abf03bee37ee917ccc98f844df`; producing tree
+`4397f4ffbb2ab3c653809db3eb03f1d5fc7e59ad` alone and `24b1574988170d15989d28de4bebbf71b83efde2` cumulative with
+`0101`.  `scripts/gate-optional-build.sh` (gate 47) builds the cumulative tree and the artifact's own checks were
+re-run on that build: the default path is inert (`-sm tensor` 3-device 4B Q8_0 text `6541eadb9041` for lanes unset
+and `=2`, arm gate naming `n_gpu = 1`), the reachable layer layout engages (`two-lane prefill enabled`) and reads
+one greedy text `e2dde701fc04` for lanes unset / `=2` (the artifact's own recorded anchor), and the
+optional-applied tree reads prefill-logit KLD 0.000000 / same-top-p 100.000 %.
+
 **r441** (18 official blocks `0000`-`0017` + temporary `0300` + `0301`, default tree
 `d16de8fcad995e9dd44dc0bc9145166848aeaae6`, default tip `e2abacd0e`, base `81a22ceb7`): **re-cut** on the
 PR #437 promotion tree.  This artifact patches `ggml/src/ggml-cuda/ggml-cuda.cu` and
