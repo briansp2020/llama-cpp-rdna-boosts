@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 16:15:12 +0000
-Subject: [PATCH 25/27] ggml-cuda: rs_replay GDN conv reads its window from the
+Subject: [PATCH 25/33] ggml-cuda: rs_replay GDN conv reads its window from the
  cache row
 
 build_conv_state_replay gathers the history row (G1 = GET_ROWS(conv_states_all, s_copy), the whole [C*n_hist] row) and then
@@ -46,10 +46,10 @@ history gathers folded and declined (with the first decline's reason code).
  6 files changed, 335 insertions(+), 8 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 5b0af55574..c6a82cbe85 100644
+index 4fb5f8e6f4..e863d575e7 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1982,6 +1982,22 @@ struct ggml_backend_cuda_context {
+@@ -2025,6 +2025,22 @@ struct ggml_backend_cuda_context {
      // an rs_replay conv tail store skipped at its CONCAT (ggml_cuda_gdn_conv_tail_try_fuse) that the window-form conv launch
      // has not written yet; must be nullptr again by the next skip and at the next graph evaluation
      const ggml_tensor * gdn_tail_pending = nullptr;
@@ -440,7 +440,7 @@ index 2639ad78e7..f18582da03 100644
  int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last);
  // the gate / beta chain's last node when the conv + gate / beta one launch may take it (graph_optimize holds the conv's inputs until it)
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index f796624ef6..727d9fd48f 100644
+index 9cf4fb9f44..c0727cccb8 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -475,6 +475,7 @@ bool ggml_cuda_gdn_state_gather_deferrable(const ggml_cgraph * cgraph, int node_
@@ -491,7 +491,7 @@ index f796624ef6..727d9fd48f 100644
                  }
              }
          }
-@@ -3870,7 +3897,7 @@ static bool get_rows_batch_deferrable(ggml_backend_cuda_context * ctx, const ggm
+@@ -3871,7 +3898,7 @@ static bool get_rows_batch_deferrable(ggml_backend_cuda_context * ctx, const ggm
          ggml_cuda_gdn_gather_index_build(cgraph, idx);
      }
      return ggml_cuda_gdn_state_gather_deferrable(cgraph, j, idx) || ggml_cuda_gdn_conv_gather_deferrable(cgraph, j, idx) ||
@@ -500,7 +500,7 @@ index f796624ef6..727d9fd48f 100644
  }
  
  static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, const ggml_cgraph * cgraph, int i) {
-@@ -3890,6 +3917,10 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
+@@ -3891,6 +3918,10 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
          if (!(t->flags & GGML_TENSOR_FLAG_COMPUTE)) {
              break;
          }
@@ -511,7 +511,7 @@ index f796624ef6..727d9fd48f 100644
          if (get_rows_batch_member_ok(t) && t->src[1] == g0->src[1] && !get_rows_batch_deferrable(ctx, cgraph, j)) {
              mem[n++] = j;
              continue;
-@@ -3948,6 +3979,21 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
+@@ -3949,6 +3980,21 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
  
  int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
  
@@ -562,10 +562,10 @@ index 5e47bcd60d..ad4f3896f9 100644
      bool built = false;
  };
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index f156824de8..34857bf7ba 100644
+index 04f6324303..3183170266 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -11462,6 +11462,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11499,6 +11499,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              ggml_cuda_gdn_gather_index gdn_gather_index;
              cuda_ctx->gdn_deferred_gathers.clear();
              GGML_ASSERT(cuda_ctx->gdn_tail_pending == nullptr && "a skipped GDN conv tail store was never written");
@@ -577,7 +577,7 @@ index f156824de8..34857bf7ba 100644
              cuda_ctx->gdn_gather_index_cur = &gdn_gather_index;
              cuda_ctx->gdn_gather_mode_cur  = fuse_gdn_state_gather ? gdn_gather_index_mode : -1;
              struct gdn_gather_index_reset_t {
-@@ -11523,6 +11528,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11560,6 +11565,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                      continue;
                  }
  
@@ -589,7 +589,7 @@ index f156824de8..34857bf7ba 100644
                  if (fuse_gdn_state_gather && node->op == GGML_OP_GET_ROWS &&
                      ggml_cuda_gdn_gather_candidate(cgraph, i) != nullptr) {
                      bool deferrable;
-@@ -11549,6 +11559,18 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11586,6 +11596,18 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                          cuda_ctx->gdn_deferred_gathers.push_back(node);
                          continue;
                      }
@@ -608,7 +608,7 @@ index f156824de8..34857bf7ba 100644
                  }
  
                  if (op_timing) {
-@@ -11615,6 +11637,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11652,6 +11674,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 }
              }
              GGML_ASSERT(cuda_ctx->gdn_tail_pending == nullptr && "a skipped GDN conv tail store was never written");
@@ -620,7 +620,7 @@ index f156824de8..34857bf7ba 100644
          }
  
  #ifdef USE_CUDA_GRAPH
-@@ -12864,12 +12891,25 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -12901,12 +12928,25 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                      if (gm.state_win) {
                          params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state_win), gm.conv_out);
                      }

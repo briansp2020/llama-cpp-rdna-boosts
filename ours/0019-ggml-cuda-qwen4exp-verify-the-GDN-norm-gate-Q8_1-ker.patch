@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 17:22:02 -0800
-Subject: [PATCH 19/27] ggml-cuda: qwen4exp verify -- the GDN norm + gate ->
+Subject: [PATCH 19/33] ggml-cuda: qwen4exp verify -- the GDN norm + gate ->
  Q8_1 kernel takes the merged qkvz z at a verify width
 
 At an MTP verify width (T 2..16) the GDN output gated norm ran as four launches per GDN layer (rms_norm_f32,
@@ -22,7 +22,7 @@ GGML_CUDA_GDN_NORM_GATE_ZSTRIDE=0: contiguous z only, as before.
  2 files changed, 38 insertions(+), 6 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index b0f99e05d0..98af40c397 100644
+index 39afc843fb..6c9f25d37d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -2098,6 +2098,33 @@ static bool ggml_cuda_gdn_norm_gate_op(const ggml_tensor * un, bool silu) {
@@ -79,10 +79,10 @@ index b0f99e05d0..98af40c397 100644
      }
      // nothing between the norm and the gate writes over its input or weight
 diff --git a/ggml/src/ggml-cuda/unary.cu b/ggml/src/ggml-cuda/unary.cu
-index fe6236eb8a..1c438d1d43 100644
+index 42fa2d7ec9..d2b2ba1ab7 100644
 --- a/ggml/src/ggml-cuda/unary.cu
 +++ b/ggml/src/ggml-cuda/unary.cu
-@@ -525,6 +525,7 @@ static __global__ void unary_gated_q8_1_op_kernel(const T * x, const T * g, bloc
+@@ -544,6 +544,7 @@ static __global__ void unary_gated_q8_1_op_kernel(const T * x, const T * g, bloc
  // the 0 sentinel); here the row's 4 warp sums sit in lanes 0..3 and 0 in the rest: the same values in the same lanes,
  // so the same mean, scale and (scale * x) * w.  The product and the Q8_1 block are unary_gated_q8_1_op_kernel's.
  // k % 256 == 0, so no thread leaves before the barrier.
@@ -90,7 +90,7 @@ index fe6236eb8a..1c438d1d43 100644
  template <float (*op)(float)>
  static __global__ void unary_gated_q8_1_norm_kernel(const float * x, const int64_t o0, const float * xn, const int nh,
          const int64_t sn1, const int64_t sn2, const float * w, const float eps, block_q8_1 * y,
-@@ -541,7 +542,7 @@ static __global__ void unary_gated_q8_1_norm_kernel(const float * x, const int64
+@@ -560,7 +561,7 @@ static __global__ void unary_gated_q8_1_norm_kernel(const float * x, const int64
      if (tid >= 128) {
          return;
      }
@@ -99,7 +99,7 @@ index fe6236eb8a..1c438d1d43 100644
      GGML_UNUSED(k);
  }
  
-@@ -593,7 +594,8 @@ static void ggml_cuda_op_unary_mul_q8_1_impl(ggml_backend_cuda_context & ctx,
+@@ -612,7 +613,8 @@ static void ggml_cuda_op_unary_mul_q8_1_impl(ggml_backend_cuda_context & ctx,
      const ggml_tensor * other_src = (mul_node->src[0] == unary_node) ? mul_node->src[1] : mul_node->src[0];
  
      GGML_ASSERT(unary_src->type == GGML_TYPE_F32 && other_src->type == GGML_TYPE_F32 && mul_node->type == GGML_TYPE_F32);
@@ -109,7 +109,7 @@ index fe6236eb8a..1c438d1d43 100644
  
      const int64_t k  = ggml_nelements(mul_node);
      const int64_t nc = unary_src->ne[0];
-@@ -610,7 +612,9 @@ static void ggml_cuda_op_unary_mul_q8_1_impl(ggml_backend_cuda_context & ctx,
+@@ -629,7 +631,9 @@ static void ggml_cuda_op_unary_mul_q8_1_impl(ggml_backend_cuda_context & ctx,
          const ggml_tensor * w  = other_src->src[1];
          float eps;
          memcpy(&eps, norm->op_params, sizeof(float));
@@ -120,7 +120,7 @@ index fe6236eb8a..1c438d1d43 100644
          // Stale-source guard (see q8_1_src_range_ok): abort loudly instead of faulting on a
          // reallocated compute buffer.
          if (!ctx.q8_1_src_range_ok(unary_src, unary_src->data) || !ctx.q8_1_src_range_ok(xn, xn->data) ||
-@@ -619,7 +623,7 @@ static void ggml_cuda_op_unary_mul_q8_1_impl(ggml_backend_cuda_context & ctx,
+@@ -638,7 +642,7 @@ static void ggml_cuda_op_unary_mul_q8_1_impl(ggml_backend_cuda_context & ctx,
          }
          const ggml_cuda_kernel_launch_params lpn = ggml_cuda_kernel_launch_params((dim3) (k/128), 256, 32*sizeof(float), stream);
          ggml_cuda_kernel_launch(unary_gated_q8_1_norm_kernel<op>, lpn,

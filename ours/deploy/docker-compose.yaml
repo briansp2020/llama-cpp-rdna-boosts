@@ -4,7 +4,7 @@
 # the settings that matter.  group_add "991" is our host's render gid: use yours (`stat -c %g /dev/kfd`).
 services:
   llama-cpp:
-    image: llama.cpp-rdna-ours-r441     # built from this branch (README: Build)
+    image: llama.cpp-rdna-ours-r452     # built from this branch (README: Build)
     container_name: llama.cpp
     network_mode: "host"
     devices:
@@ -43,6 +43,10 @@ services:
       - HSA_OVERRIDE_GFX_VERSION=
       - ROCR_VISIBLE_DEVICES=0,1
       - HIP_VISIBLE_DEVICES=0,1
+      # HIP: two hardware queues per device (removes a slow first-request load mode)
+      - GPU_MAX_HW_QUEUES=2
+      # MTP draft head: grouped h norm (0033); Flash-Next accepts more drafts with it
+      - LLAMA_MTP_HNORM_GROUPED=1
       # memory: slab headroom + work band (FINDINGS 829/833, 776, 967-970: do not lower the headroom), pool cache cap, compute margin
       - GGML_CUDA_SLAB_HEADROOM_MIB=3072
       - GGML_CUDA_SLAB_WORK_MIN_MIB=2304

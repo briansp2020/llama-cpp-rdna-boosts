@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 12:09:53 -0800
-Subject: [PATCH 10/27] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
+Subject: [PATCH 10/33] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
  block for the one-wave types, the 1-token dense Q8_0 MLP in one launch on
  RDNA3_0, RDNA4 Q6_K weight prefetch at verify widths
 
@@ -57,10 +57,10 @@ Found with AMD Hyperloom KernelForge (bit-exact campaign on the Flash-Next per-G
  6 files changed, 366 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index b24a3d40a4..748b12e1d8 100644
+index bdffb1e21d..65875bcb6f 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4116,7 +4116,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -4126,7 +4126,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                          moe_cache_repair_copy(src0, cuda_ctx->device, cuda_ctx->stream());
                          moe_cache_repair_copy(fusion_data.gate, cuda_ctx->device, cuda_ctx->stream());
                      }
@@ -260,10 +260,10 @@ index 067c5e13b9..d634249bbe 100644
          return GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB;
      }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 2897c31fdc..7bda3128c2 100644
+index b7ffe0c060..2bfdff3b70 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1202,6 +1202,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
+@@ -1230,6 +1230,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
      }
  }
  
@@ -392,7 +392,7 @@ index 2897c31fdc..7bda3128c2 100644
  
  template<ggml_type type, bool weight_rule = false>
  static std::pair<dim3, dim3> calc_launch_params(
-@@ -1327,6 +1449,34 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1355,6 +1477,34 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
              if (fusion.glu_q8 != nullptr && ids == nullptr) {
                  // 1-token dense gate/up + GLU publishing the down projection's Q8_1 (ggml_cuda_dense_glu_q8_1tok_on):
                  // its own instance, so every other launch keeps its code
@@ -427,7 +427,7 @@ index 2897c31fdc..7bda3128c2 100644
                  ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit<type, c_ncols_dst, true, small_k, halve_iters, rows_per_block, long_k, small_m, false, false, true>, launch_params,
                       vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
                       channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
-@@ -1710,11 +1860,12 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1738,11 +1888,12 @@ static void mul_mat_vec_q_switch_ncols_dst(
                  // rows, as in r28. Rows are independent: bit-identical.
                  if constexpr (c_ncols_dst == 1 && (type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ||
                                                     type == GGML_TYPE_Q6_K || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_XS)) {
@@ -444,7 +444,7 @@ index 2897c31fdc..7bda3128c2 100644
                      const bool two_rows = (table_id == MMVQ_PARAMETERS_RDNA4 || rdna3_q8) && ids == nullptr && nrows_x % 2 == 0 &&
                          nrows_x >= 2*GGML_MMVQ_RDNA4_WEIGHT_MIN_BLOCKS &&
                          (type == GGML_TYPE_Q8_0   ? !long_k :
-@@ -1733,6 +1884,17 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1761,6 +1912,17 @@ static void mul_mat_vec_q_switch_ncols_dst(
                          return;
                      }
                  }
@@ -463,7 +463,7 @@ index 2897c31fdc..7bda3128c2 100644
                  if (long_k) {
                      launch_ksplit_sm(ncols_tag, std::integral_constant<int, 0>{}, std::true_type{});
 diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
-index 6c28d5d175..02691f79cc 100644
+index 34fe301d1e..febeb006e7 100644
 --- a/ggml/src/ggml-cuda/mmvq.cuh
 +++ b/ggml/src/ggml-cuda/mmvq.cuh
 @@ -65,6 +65,9 @@ void ggml_cuda_mul_mat_id_weighted_rdna3_5(

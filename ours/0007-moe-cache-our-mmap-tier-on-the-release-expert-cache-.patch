@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 03:54:06 +0000
-Subject: [PATCH 07/27] moe cache: our mmap tier on the release expert cache --
+Subject: [PATCH 07/33] moe cache: our mmap tier on the release expert cache --
  heat map, KV segment, remap and in-place prefill guards, prefill staging
 
 * moe cache: our mmap tier (moe-expert-tier*.inc), hooked into Stew's moe-expert-cache.cu
@@ -223,10 +223,10 @@ GGML_MOE_PF_TRIM_SUCC=0 restores the whole copy.
  create mode 100644 ggml/src/ggml-cuda/moe-expert-tier.inc
 
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index dbde470624..0230266255 100644
+index 016500c271..3fe9b3df7e 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
-@@ -733,6 +733,9 @@ extern "C" {
+@@ -735,6 +735,9 @@ extern "C" {
  
      // the index-th "simple" device wrapped by a meta device
      GGML_API ggml_backend_dev_t ggml_backend_meta_dev_simple_dev(ggml_backend_dev_t dev, size_t index);
@@ -237,7 +237,7 @@ index dbde470624..0230266255 100644
      // issue #164: the byte size of device `dev`'s slice of `tensor` under `split_state`.  This is the
      // single definition of the meta split size -- `ggml_backend_meta_stage_input` sizes the H2D ring slot
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index 1697cc14e1..57266a2d86 100644
+index b8af612745..9b6b8ba991 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -1114,6 +1114,14 @@ struct ggml_tensor * ggml_backend_meta_buffer_simple_tensor(const struct ggml_te
@@ -256,7 +256,7 @@ index 1697cc14e1..57266a2d86 100644
  static size_t ggml_backend_meta_inner_extent(const struct ggml_tensor * tensor, int skip_dim) {
      size_t extent = 0;
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index f89de147bd..358e6a428e 100644
+index 55e08323db..99d5546f3a 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -1578,6 +1578,11 @@ struct ggml_backend_sched_split {
@@ -382,10 +382,10 @@ index f89de147bd..358e6a428e 100644
              if (pipe_off != (size_t) -1 && sched_stage_batch_tokens(split) > SCHED_STAGE_CAPTURE_SAFE_TOKENS) {
                  const int b = sched->pipe_cur;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 3fcb604e79..a2f5696982 100644
+index 85d4e1654e..c24076ac4d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -9378,7 +9378,19 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -9393,7 +9393,19 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
          // TODO #335/#336: the cache declined this table.  If a take-over hook had told the scheduler to skip
          // `input_cpy` for it (and the slab then took its arena before this launch), that buffer holds stale or
          // uninitialised bytes; re-fill it from the host master.  No promise outstanding -> no work.
@@ -407,7 +407,7 @@ index 3fcb604e79..a2f5696982 100644
  
      GGML_TENSOR_BINARY_OP_LOCALS
 diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
-index 234d5ddb48..a29a67c593 100644
+index e784d3238f..e6b8411220 100644
 --- a/ggml/src/ggml-cuda/mmq.cuh
 +++ b/ggml/src/ggml-cuda/mmq.cuh
 @@ -1901,6 +1901,9 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
@@ -5728,7 +5728,7 @@ index 6a186e0eda..81e0579a11 100644
          return;
      }
 diff --git a/src/llama-ext.h b/src/llama-ext.h
-index 46b72576d1..7334f39362 100644
+index 338a599ed6..d3f8553b9a 100644
 --- a/src/llama-ext.h
 +++ b/src/llama-ext.h
 @@ -153,6 +153,14 @@ LLAMA_API std::vector<ggml_backend_buffer_t> llama_memory_get_buffers(const llam
@@ -5747,7 +5747,7 @@ index 46b72576d1..7334f39362 100644
  // no other cache shares, with V not transposed and no sliding window, plus, for a memory whose second cache mirrors the
  // attention cells, that cache as well.  A memory without an attention cache: true.
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index fc41db0c9c..c25b6e0099 100644
+index 4f46886740..99cfca1174 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -72,6 +72,7 @@ typedef void (*llama_kv_lend_unregister_t)();
@@ -5901,10 +5901,10 @@ index 1eae24e9a7..1938d7e448 100644
  
      //
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 0c7d1e46af..75ce87be08 100644
+index 78c64b8469..115c17dd93 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -24,6 +24,7 @@
+@@ -25,6 +25,7 @@
  #include "mtmd.h"
  #include "mtmd-helper.h"
  #include "base64.hpp"
@@ -5912,7 +5912,7 @@ index 0c7d1e46af..75ce87be08 100644
  
  #include <algorithm>
  #include <cstddef>
-@@ -4309,6 +4310,8 @@ private:
+@@ -4324,6 +4325,8 @@ private:
  
                  metrics_flush_idle();
  
@@ -5921,7 +5921,7 @@ index 0c7d1e46af..75ce87be08 100644
                  // KV admission refuses a task that does not fit BESIDE the slots that run, and a released slot wakes
                  // exactly one deferred task: so a task that is re-offered and refused again (it still does not fit,
                  // or the released slot went to a newer request) waits for an unrelated request to finish.  With no
-@@ -4388,6 +4391,22 @@ private:
+@@ -4403,6 +4406,22 @@ private:
              llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
          }
  

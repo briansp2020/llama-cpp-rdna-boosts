@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 21:23:03 +0000
-Subject: [PATCH 06/27] ggml-cuda MMB on RDNA4: NVFP4 dense and routed
+Subject: [PATCH 06/33] ggml-cuda MMB on RDNA4: NVFP4 dense and routed
  (GGML_CUDA_MMB_NVFP4)
 
 NVFP4 weights run on MMB on RDNA4 too, dense and routed (MUL_MAT_ID and the fused GLU). The MXFP4 register-table dequant this patch carried is in the release since r411.
@@ -10,7 +10,7 @@ NVFP4 weights run on MMB on RDNA4 too, dense and routed (MUL_MAT_ID and the fuse
  1 file changed, 17 insertions(+), 4 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index 405dc351e4..de8a7b5a25 100644
+index 52384799ec..b9ee306a2c 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
 @@ -2124,6 +2124,15 @@ bool mmb_iq3xxs_glu() { return mmb_policy<int>([](int d) { const char * e = gete
@@ -59,7 +59,7 @@ index 405dc351e4..de8a7b5a25 100644
      const bool wtype = mmb_wtype_ok(src0->type);
      if (!wtype || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 || ids->type != GGML_TYPE_I32) return false;
      if (!ggml_is_contiguous(src0) || !ggml_is_contiguous(src1) || !ggml_is_contiguous(dst)) return false;
-@@ -2760,7 +2772,8 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -2764,7 +2776,8 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
  }
  
  bool ggml_cuda_mmb_supported_glu(const ggml_tensor * gw, const ggml_tensor * uw, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * glu) {

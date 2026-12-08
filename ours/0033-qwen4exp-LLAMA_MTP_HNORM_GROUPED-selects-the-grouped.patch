@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Tue, 8 Dec 2026 03:45:10 +0000
+Subject: [PATCH 33/33] qwen4exp: LLAMA_MTP_HNORM_GROUPED selects the grouped
+ MTP h norm
+
+The MTP h norm now runs RMS over the whole hc_dim (upstream form). On
+Flash-Next that lowers MTP draft acceptance at depth (0.88 -> 0.81 on a
+4.3K-token prompt) and decode by 4-6 %. LLAMA_MTP_HNORM_GROUPED=1 restores
+the grouped form (RMS per hc stream, then the [hc_dim] gamma). Default off:
+Qwen4-35B-A3B drafts better with the whole-hc_dim form.
+---
+ src/models/qwen4exp.cpp | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 9ae0fae60b..55a4b20149 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1482,7 +1482,18 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     }
+     if (!inp_attn) { inp_attn = build_attn_inp_kv(); }
+ 
+-    ggml_tensor * h_norm = build_norm(h, layer.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
++    // LLAMA_MTP_HNORM_GROUPED=1: grouped h norm -- RMS over each hc stream, then the [hc_dim] gamma, as
++    // build_hc_mix does -- in place of the RMS over the whole hc_dim. Which form drafts better depends on the
++    // model: Flash-Next accepts more drafts with the grouped form, Qwen4-35B-A3B with the whole-hc_dim form.
++    static const bool hnorm_grouped = [] { const char * e = getenv("LLAMA_MTP_HNORM_GROUPED"); return e != nullptr && atoi(e) != 0; }();
++    ggml_tensor * h_norm;
++    if (hnorm_grouped) {
++        h_norm = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, h, n_embd, hc, n_tokens), hparams.f_norm_rms_eps);
++        h_norm = ggml_reshape_2d(ctx0, h_norm, hc_dim, n_tokens);
++        h_norm = ggml_mul(ctx0, h_norm, layer.nextn.hnorm);
++    } else {
++        h_norm = build_norm(h, layer.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
++    }
+     h_norm = ggml_reshape_3d(ctx0, h_norm, n_embd, hc, n_tokens);
+     cb(h_norm, "mtp_hnorm", il);
+ 
+-- 
+2.53.0
+

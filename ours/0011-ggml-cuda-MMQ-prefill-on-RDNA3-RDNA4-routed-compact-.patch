@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 05:52:08 +0000
-Subject: [PATCH 11/27] ggml-cuda: MMQ prefill on RDNA3 / RDNA4 -- routed
+Subject: [PATCH 11/33] ggml-cuda: MMQ prefill on RDNA3 / RDNA4 -- routed
  compact path (Q5_0 tables, no unwritten work), biased i32 WMMA accumulator,
  pipelined loaders and half-K x tiles (routed MoE, dense Q6_K, Q8_0, routed
  NVFP4 on RDNA3_0)
@@ -1245,10 +1245,10 @@ index c8b706f634..d085a24a6f 100644
      typedef tile<16, 8, int>   tile_A;
      typedef tile<8,  8, int>   tile_B;
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index 492cfde8d6..6fd51ce9b6 100644
+index 32c916f09c..cd8cb36620 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
-@@ -219,6 +219,9 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
+@@ -225,6 +225,9 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
              const int64_t rows_per_expert = (ncols_dst + nchannels_y - 1) / nchannels_y;
              const bool use_j48_128e = mmq_rdna3_5_id_use_j48_128e(type, nchannels_y, rows_per_expert);
              int J_rdna3_5 = use_j48_128e ? 48 : mmq_rdna3_5_id_get_J(type, rows_per_expert, GGML_CUDA_CC_IS_RDNA4(cc));
@@ -1258,7 +1258,7 @@ index 492cfde8d6..6fd51ce9b6 100644
              // read once: this runs for every MUL_MAT(_ID) and getenv() is expensive on Windows
              static const int q6_compact_j = [] {
                  const char * env = getenv("GGML_Q6_COMPACT_J");
-@@ -245,6 +248,27 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
+@@ -251,6 +254,27 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
          return env != nullptr ? atoi(env) : 0;
      }();
      int J_cap = 128;
@@ -1287,7 +1287,7 @@ index 492cfde8d6..6fd51ce9b6 100644
          J_cap = std::min(J_cap, mmq_j_max);
      }
 diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
-index a29a67c593..0beeb4d7b2 100644
+index e6b8411220..9e14f2a818 100644
 --- a/ggml/src/ggml-cuda/mmq.cuh
 +++ b/ggml/src/ggml-cuda/mmq.cuh
 @@ -16,7 +16,10 @@

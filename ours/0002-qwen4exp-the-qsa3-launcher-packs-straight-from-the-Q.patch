@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 9 Nov 2026 17:04:25 +0000
-Subject: [PATCH 02/27] qwen4exp: the qsa3 launcher packs straight from the
+Subject: [PATCH 02/33] qwen4exp: the qsa3 launcher packs straight from the
  Q8_0 cache views
 
 * qwen4exp qsa3: the launcher packs straight from the Q8_0 cache views (one-copy F16 packs as the fallback), gate copy before attention
@@ -72,7 +72,7 @@ index 6e1fda1127..5a3dca7936 100644
          ggml_cpy_f32_q4_0_cuda
                  (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);
 diff --git a/ggml/src/ggml-cuda/fattn-qsa3.cu b/ggml/src/ggml-cuda/fattn-qsa3.cu
-index 93fc0641fd..ca8d03d01c 100644
+index 932f8adbe2..f682ef5661 100644
 --- a/ggml/src/ggml-cuda/fattn-qsa3.cu
 +++ b/ggml/src/ggml-cuda/fattn-qsa3.cu
 @@ -1,5 +1,6 @@
@@ -92,7 +92,7 @@ index 93fc0641fd..ca8d03d01c 100644
  //   pk  [16, 4, 16, n_kv/4*n_kvh]   F16   keys, 4-key blocks, (a, k, b, n) at a+16k+64b+1024n
  //   pv  [ 4, 256, n_kv/4*n_kvh, 1]  F16   values, (k, d, n) at k+4d+1024n
  // and derives the per-group block union here (rows/merge kernels), so the attention kernel
-@@ -330,6 +332,58 @@ __global__ __launch_bounds__(256) void qsa3_pack_values_kernel(
+@@ -338,6 +340,58 @@ __global__ __launch_bounds__(256) void qsa3_pack_values_kernel(
      *reinterpret_cast<uint2 *>(o) = make_uint2((uint32_t) v[0] | ((uint32_t) v[1] << 16), (uint32_t) v[2] | ((uint32_t) v[3] << 16));
  }
  
@@ -151,7 +151,7 @@ index 93fc0641fd..ca8d03d01c 100644
  struct qsa3_layout {
      size_t q1, q2, o1, o2, m1;
      int nk, n_q, gqa, cap;
-@@ -643,13 +697,24 @@ bool ggml_cuda_flash_attn_qsa3_supported(int device, const ggml_tensor * dst) {
+@@ -661,13 +715,24 @@ bool ggml_cuda_flash_attn_qsa3_supported(int device, const ggml_tensor * dst) {
      // src[7]/src[8] are the NATURAL contiguous F16 views [D=256, n_head_kv, n_kv] the launcher packs
      // into the block layouts itself (session 7 fused pack).  k (src[1]) is the permuted
      // [D, n_kv, n_head_kv] view, so the natural one swaps its dims 1 and 2.
@@ -183,7 +183,7 @@ index 93fc0641fd..ca8d03d01c 100644
      }
      if (mask) {
          if (mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] < k->ne[1] || mask->ne[1] < q->ne[1] ||
-@@ -732,8 +797,13 @@ void ggml_cuda_flash_attn_qsa3(ggml_backend_cuda_context & ctx, ggml_tensor * ds
+@@ -751,8 +816,13 @@ void ggml_cuda_flash_attn_qsa3(ggml_backend_cuda_context & ctx, ggml_tensor * ds
          const int q4 = nk >> 2;
          const int tk = nh_kv * q4 * 64;
          const int tv = 256 * q4 * nh_kv;
@@ -200,10 +200,10 @@ index 93fc0641fd..ca8d03d01c 100644
      }
  
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 95dc4b9eec..344ccea389 100644
+index e6e4c6aae1..1363ef39b4 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13521,6 +13521,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -13559,6 +13559,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                  if (src0_type == GGML_TYPE_Q8_0 && src1_type == GGML_TYPE_F32) {
                      return true;
                  }
@@ -214,10 +214,10 @@ index 95dc4b9eec..344ccea389 100644
                      return true;
                  }
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 7316ad9124..6929cbe4fb 100644
+index 9dd67f704e..e43743321f 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -5914,9 +5914,13 @@ void ggml_flash_attn_qsa_set_packed(
+@@ -5923,9 +5923,13 @@ void ggml_flash_attn_qsa_set_packed(
      }
  
      const struct ggml_tensor * k = a->src[1];   // permuted [D, n_kv, n_head_kv]
@@ -235,10 +235,10 @@ index 7316ad9124..6929cbe4fb 100644
      GGML_ASSERT(packed_keys->ne[0]   == k->ne[0] && packed_keys->ne[1]   == k->ne[2] && packed_keys->ne[2]   == k->ne[1] && packed_keys->ne[3]   == 1);
      GGML_ASSERT(packed_values->ne[0] == k->ne[0] && packed_values->ne[1] == k->ne[2] && packed_values->ne[2] == k->ne[1] && packed_values->ne[3] == 1);
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 3ddd678bf8..00e0cae97f 100644
+index 7b40e19aaa..9ae0fae60b 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -387,7 +387,8 @@ static bool qsa_derived_vis_supported(const llama_model & model, const llama_hpa
+@@ -389,7 +389,8 @@ static bool qsa_derived_vis_supported(const llama_model & model, const llama_hpa
  // will not read them is pure waste (issue #60's r17+qsa3-off headroom).  Under -sm tensor
  // model.dev_layer() is the Meta device, whose supports_op() requires EVERY child to accept, so
  // the probe is also the tensor-parallel safety condition.
@@ -248,7 +248,7 @@ index 3ddd678bf8..00e0cae97f 100644
      ggml_backend_dev_t dev = model.dev_layer(il);
      if (dev == nullptr) {
          return false;
-@@ -414,8 +415,9 @@ static bool qsa3_op_supported(const llama_model & model, const llama_hparams & h
+@@ -416,8 +417,9 @@ static bool qsa3_op_supported(const llama_model & model, const llama_hparams & h
      ggml_tensor * v   = ggml_new_tensor_4d(ctx, type_kv,       D,       n_kv, 1,  1);
      ggml_tensor * idx = ggml_new_tensor_4d(ctx, GGML_TYPE_I32, 1,       128, 1,  1);
      ggml_tensor * msk = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, n_kv,    128, 1,  1);
@@ -260,7 +260,7 @@ index 3ddd678bf8..00e0cae97f 100644
  
      ggml_tensor * op = ggml_flash_attn_qsa(ctx, q, k, v, idx, msk, 1.0f, 0.0f, nullptr, nullptr);
      ggml_flash_attn_qsa_set_packed(op, pk, pv);
-@@ -2523,14 +2525,18 @@ static bool qwen4exp_qsa3_kv_type(ggml_type type) {
+@@ -2587,14 +2589,18 @@ static bool qwen4exp_qsa3_kv_type(ggml_type type) {
  // layout before any permute: a quantized tensor cannot be permuted, and the backend dup only
  // dequantizes to F32, so those route through an F32 intermediate.  The permute/cont that follows
  // is then a plain F16 copy.
@@ -282,7 +282,7 @@ index 3ddd678bf8..00e0cae97f 100644
      if (!ggml_is_contiguous(t)) { t = ggml_cont(ctx0, t); }
      return t;
  }
-@@ -2679,13 +2685,30 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+@@ -2749,13 +2755,30 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
          // backend probe: never materialise the F16 packs when the acting device's qsa3 predicate
          // will not read them (the runtime arch/env policy lives there; issue #59/#60).
          constexpr bool qsa3_pack = LLAMA_QSA3_ENABLE != 0;
@@ -317,7 +317,7 @@ index 3ddd678bf8..00e0cae97f 100644
          }
  
          ggml_flash_attn_qsa_set_prec(cur, GGML_PREC_F32);
-@@ -2886,6 +2909,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+@@ -2956,6 +2979,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
          ggml_element_size(Qcur_full) * n_embd_head);
      gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
      cb(gate, "gate_reshaped", il);

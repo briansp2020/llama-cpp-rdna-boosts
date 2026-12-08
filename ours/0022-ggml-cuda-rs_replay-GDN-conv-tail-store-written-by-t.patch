@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 19:53:54 -0800
-Subject: [PATCH 22/27] ggml-cuda: rs_replay GDN conv tail store written by the
+Subject: [PATCH 22/33] ggml-cuda: rs_replay GDN conv tail store written by the
  window-form conv launch
 
 build_conv_state_replay stores the committed conv tail as CPY(CONCAT(VIEW(win, last nw cols), VIEW(x), 1), hist_dst)
@@ -27,10 +27,10 @@ GGML_CUDA_GDN_CONV_REPLAY_TAIL=0: off.
  6 files changed, 168 insertions(+), 15 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index a4f06c8f5c..5b0af55574 100644
+index 390b45f60e..4fb5f8e6f4 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1979,6 +1979,9 @@ struct ggml_backend_cuda_context {
+@@ -2022,6 +2022,9 @@ struct ggml_backend_cuda_context {
  
      // GET_ROWS state gathers skipped in the current graph evaluation; the GDN reading them loads the cache rows itself
      std::vector<const ggml_tensor *> gdn_deferred_gathers;
@@ -278,10 +278,10 @@ index 5dcd5c2400..2639ad78e7 100644
  // the merged gate / beta chain right after the conv fold's last node (no-op nodes between): its MUL_MAT index, or -1
  int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 98af40c397..f796624ef6 100644
+index 6c9f25d37d..9cf4fb9f44 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4054,6 +4054,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -4055,6 +4055,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      if (ggml_cuda_gdn_conv_snap_try_fuse(cgraph, i)) {
          return 1;
      }
@@ -294,10 +294,10 @@ index 98af40c397..f796624ef6 100644
      // batched copy (GGML_CUDA_FUSE_CPY_BATCH=0: off): consecutive same-layout f32 copies as one launch
      if (const int n_cpy_batch = ggml_cuda_cpy_batch_try_fuse(*cuda_ctx, cgraph, i)) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9b9bd69e1e..f156824de8 100644
+index 229757b623..04f6324303 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -11461,6 +11461,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11498,6 +11498,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              }();
              ggml_cuda_gdn_gather_index gdn_gather_index;
              cuda_ctx->gdn_deferred_gathers.clear();
@@ -305,7 +305,7 @@ index 9b9bd69e1e..f156824de8 100644
              cuda_ctx->gdn_gather_index_cur = &gdn_gather_index;
              cuda_ctx->gdn_gather_mode_cur  = fuse_gdn_state_gather ? gdn_gather_index_mode : -1;
              struct gdn_gather_index_reset_t {
-@@ -11613,6 +11614,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11650,6 +11651,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                      try_launch_concurrent_event(node);
                 }
              }

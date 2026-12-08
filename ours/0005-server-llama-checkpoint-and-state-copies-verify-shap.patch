@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 20:41:03 +0000
-Subject: [PATCH 05/27] server / llama: checkpoint and state copies --
+Subject: [PATCH 05/33] server / llama: checkpoint and state copies --
  verify-shape checkpoint tail, ubatch data block reuse, copies queued before
  the next batch and in rounds
 
@@ -61,10 +61,10 @@ prompts, agent turns with checkpoint-restore branches); agent turns -11..-12 ms 
  10 files changed, 342 insertions(+), 41 deletions(-)
 
 diff --git a/common/common.cpp b/common/common.cpp
-index 887fcecd21..1f9afbd992 100644
+index 28bac03b98..582b4dd2da 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -3098,7 +3098,8 @@ void common_prompt_checkpoint::update_pos(
+@@ -3100,7 +3100,8 @@ void common_prompt_checkpoint::update_pos(
  void common_prompt_checkpoint::update_tgt(
          llama_context * ctx,
          llama_seq_id seq_id,
@@ -74,7 +74,7 @@ index 887fcecd21..1f9afbd992 100644
      if (ctx == nullptr) {
          return;
      }
-@@ -3109,7 +3110,8 @@ void common_prompt_checkpoint::update_tgt(
+@@ -3111,7 +3112,8 @@ void common_prompt_checkpoint::update_tgt(
          data_tgt.resize(ckpt_size);
      }
  
@@ -85,10 +85,10 @@ index 887fcecd21..1f9afbd992 100644
          GGML_ABORT("checkpoint size mismatch: expected %zu, got %zu\n", ckpt_size, n);
      }
 diff --git a/common/common.h b/common/common.h
-index 9f1a4831ab..f03d6ad811 100644
+index 7f39af2ad5..34b9831f4d 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -1544,10 +1544,12 @@ struct common_prompt_checkpoint {
+@@ -1546,10 +1546,12 @@ struct common_prompt_checkpoint {
              llama_pos pos_min,
              llama_pos pos_max);
  
@@ -131,7 +131,7 @@ index 02078ffcae..e4061966db 100644
      // Decoding
      //
 diff --git a/src/llama-batch.cpp b/src/llama-batch.cpp
-index 4b7ca45e86..f518e20168 100644
+index ba02e7f9bc..cda5fd9ad3 100644
 --- a/src/llama-batch.cpp
 +++ b/src/llama-batch.cpp
 @@ -7,6 +7,7 @@
@@ -142,7 +142,7 @@ index 4b7ca45e86..f518e20168 100644
  #include <cassert>
  #include <cstring>
  #include <algorithm>
-@@ -919,13 +920,70 @@ void llama_batch_allocr::clear() {
+@@ -980,13 +981,70 @@ void llama_batch_allocr::clear() {
      std::fill(seq_idx.begin(), seq_idx.end(), -1);
  }
  
@@ -195,7 +195,7 @@ index 4b7ca45e86..f518e20168 100644
 +        auto & d = **pick;
 +        d.token.clear(); d.embd_row.clear(); d.embd_state_row.clear(); d.pos.clear(); d.n_seq_id.clear();
 +        d.seq_id.clear(); d.seq_id_unq.clear(); d.seq_idx.clear(); d.output.clear(); d.type.clear();
-+        d.batch_idxs.clear(); d.decision_order.clear(); d.decision_group.clear(); d.seq_id_data.clear();
++        d.batch_idxs.clear(); d.span.clear(); d.span_type.clear(); d.attn_scope.clear(); d.seq_id_data.clear();
 +        return *pick;
 +    }
 +    auto p = std::make_shared<llama_ubatch::data_t>();
@@ -215,7 +215,7 @@ index 4b7ca45e86..f518e20168 100644
      const bool mixed_batch = !is_embd_vec.empty();
  
      // a ubatch with a single kind of rows is emitted as a plain token or embd ubatch
-@@ -946,6 +1004,8 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
+@@ -1007,6 +1065,8 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
      const int64_t n_state_all = has_state ? (int64_t) n_tokens*n_embd_state : 0;
      const int64_t n_pos_all   =             (int64_t) n_tokens*n_pos_per_embd;
  
@@ -225,12 +225,12 @@ index 4b7ca45e86..f518e20168 100644
      udata->embd      .resize(n_embd_all);
      udata->embd_state.resize(n_state_all);
 diff --git a/src/llama-batch.h b/src/llama-batch.h
-index 3875c56f93..d566b2720d 100644
+index f39f7275e8..29978c99dc 100644
 --- a/src/llama-batch.h
 +++ b/src/llama-batch.h
-@@ -249,6 +249,10 @@ private:
-     std::vector<int32_t>        decision_order; // empty if no entry has one
-     std::vector<int32_t>        decision_group; // empty if no entry has one
+@@ -269,6 +269,10 @@ private:
+     std::vector<int32_t>        span_type;  // empty if no entry has a span
+     std::vector<int32_t>        attn_scope; // empty if no entry has one
  
 +    // ubatch data blocks kept for reuse (LLAMA_UBATCH_REUSE, see ubatch_data_take())
 +    std::vector<std::shared_ptr<llama_ubatch::data_t>> udata_pool;
@@ -240,10 +240,10 @@ index 3875c56f93..d566b2720d 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 84db22ef21..29642756b0 100644
+index fed93e9d0a..294a88c917 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1335,6 +1335,7 @@ llama_context::llama_context(
+@@ -1355,6 +1355,7 @@ llama_context::llama_context(
  }
  
  llama_context::~llama_context() {
@@ -251,7 +251,7 @@ index 84db22ef21..29642756b0 100644
      // give the Meta view-slot pair back: the pair belongs to the BUFFER, so a later context may reuse it
      meta_slot_pairs().release(meta_slot_pair);
      meta_slot_pair = -1;
-@@ -5061,13 +5062,67 @@ private:
+@@ -5157,13 +5158,67 @@ private:
  // 16 MiB, so a context holds the checkpoint size (never more than LLAMA_STATE_ASYNC_MAX_MIB) in pinned host memory
  // for its lifetime.  It is ONE buffer per context, so state saves and restores on the same context must not run
  // concurrently; the llama state API is not documented as thread-safe, and this makes that concrete.
@@ -322,7 +322,7 @@ index 84db22ef21..29642756b0 100644
  }
  
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
-@@ -5589,38 +5644,57 @@ public:
+@@ -5685,38 +5740,57 @@ public:
              stage_off += winfos[i].size;
          }
          const int n_copy_threads = llama_state_copy_threads(total);
@@ -407,7 +407,7 @@ index 84db22ef21..29642756b0 100644
          return true;
      }
  
-@@ -5631,6 +5705,25 @@ public:
+@@ -5727,6 +5801,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -433,7 +433,7 @@ index 84db22ef21..29642756b0 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -5936,6 +6029,25 @@ public:
+@@ -6032,6 +6125,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -459,7 +459,7 @@ index 84db22ef21..29642756b0 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -7820,6 +7932,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+@@ -7922,6 +8034,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
      return ctx->state_seq_set_data(seq_id, src, size, flags);
  }
  
@@ -483,7 +483,7 @@ index 84db22ef21..29642756b0 100644
      ctx->synchronize();
  
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 477cc6ebf7..f000c91f0e 100644
+index 3148dc299b..d19c0f3577 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -13,6 +13,7 @@
@@ -494,7 +494,7 @@ index 477cc6ebf7..f000c91f0e 100644
  #include <map>
  #include <vector>
  
-@@ -238,6 +239,11 @@ struct llama_context {
+@@ -239,6 +240,11 @@ struct llama_context {
      // events for the pipelined batched state copies (llama_state_pipe_groups): one per group, created on first use
      static constexpr size_t n_state_pipe_events = 8;
      ggml_backend_event_t state_pipe_event(ggml_backend_t backend, size_t group);
@@ -529,10 +529,10 @@ index d85b819a30..2ca720d73b 100644
          buf_state_stage.reset();
          // the pinned type of the output device (the first simple device of a meta device), as for the outputs
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 558f7a2411..0c7d1e46af 100644
+index 0848a001fb..78c64b8469 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -1444,6 +1444,22 @@ private:
+@@ -1459,6 +1459,22 @@ private:
          }
      }
  
@@ -555,7 +555,7 @@ index 558f7a2411..0c7d1e46af 100644
      // a spare of exactly n bytes: no new allocation and no zero fill when the checkpoint is written into it
      common_state_data ckpt_take(size_t n) {
          for (auto it = ckpt_spare.begin(); it != ckpt_spare.end(); ++it) {
-@@ -3467,7 +3483,15 @@ private:
+@@ -3482,7 +3498,15 @@ private:
                  cur.data_dft = ckpt_take(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
              }
          }
@@ -572,7 +572,7 @@ index 558f7a2411..0c7d1e46af 100644
          cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
          // stash the draft's speculative state with the checkpoint
          common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
-@@ -4254,6 +4278,7 @@ private:
+@@ -4269,6 +4293,7 @@ private:
      }
  
      void update_slots() {
@@ -580,7 +580,7 @@ index 558f7a2411..0c7d1e46af 100644
  #ifdef DEBUG_TIMINGS
          static int64_t t_prev = 0;
          int64_t t_start = ggml_time_us();
-@@ -5503,6 +5528,23 @@ private:
+@@ -5513,6 +5538,23 @@ private:
                          // extract the logits only for the last token
                          batch.set_output(batch.size() - 1, true);
  
@@ -604,7 +604,7 @@ index 558f7a2411..0c7d1e46af 100644
                          // and at the answer of each packed question
                          for (const int32_t pos : slot.task->decision.label_pos) {
                              batch.set_output(batch.size() - slot.task->n_tokens() + pos, true);
-@@ -5655,7 +5697,12 @@ private:
+@@ -5660,7 +5702,12 @@ private:
          // note: the sync is done here too, so that the wait is also covered by the yield
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {

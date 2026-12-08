@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 17:49:24 +0000
-Subject: [PATCH 26/27] ggml-cuda: the rs_replay window-form GDN conv launch
+Subject: [PATCH 26/33] ggml-cuda: the rs_replay window-form GDN conv launch
  also runs the F32 gate / beta rows and the beta SIGMOID
 
 On a GDN layer with separate F32 ssm_alpha / ssm_beta projections (Flash-Next UD-IQ4_XS), the window-form conv launch at
@@ -53,10 +53,10 @@ unchanged (merged BF16 gate / beta: never matches).
  6 files changed, 421 insertions(+), 2 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index c6a82cbe85..6b5b63773f 100644
+index e863d575e7..0b3304d69c 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1998,6 +1998,9 @@ struct ggml_backend_cuda_context {
+@@ -2041,6 +2041,9 @@ struct ggml_backend_cuda_context {
          size_t  offs = 0;                       // the history within the row, bytes
          int64_t cs   = 0;                       // the history's column stride, floats
      } gdn_row_rec;
@@ -452,10 +452,10 @@ index f18582da03..1007a58538 100644
 +// also run: its MUL_MAT index (the SIGMOID is + 8), or -1.  Structure only (graph_optimize holds the conv's inputs until it)
 +int ggml_cuda_gdn_conv_front_gb_chain(const ggml_cgraph * cgraph, const ggml_cuda_gdn_conv_match & m);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 34857bf7ba..927e7c6081 100644
+index 3183170266..cc3bf960f2 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -11467,6 +11467,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11504,6 +11504,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              // form (ggml_cuda_gdn_conv_row_decide) and how many declined (with the first reason)
              static const bool gdn_row_log = [] { const char * e = getenv("GGML_CUDA_GDN_CONV_REPLAY_ROW_LOG"); return e != nullptr && atoi(e) != 0; }();
              int gdn_row_fold = 0, gdn_row_decl = 0, gdn_row_why = 0;
@@ -466,7 +466,7 @@ index 34857bf7ba..927e7c6081 100644
              cuda_ctx->gdn_gather_index_cur = &gdn_gather_index;
              cuda_ctx->gdn_gather_mode_cur  = fuse_gdn_state_gather ? gdn_gather_index_mode : -1;
              struct gdn_gather_index_reset_t {
-@@ -11642,6 +11646,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11679,6 +11683,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                  fprintf(stderr, "gdn_conv_row: device %d nodes %d: %d folded, %d declined (first reason %d)\n", cuda_ctx->device,
                          cgraph->n_nodes, gdn_row_fold, gdn_row_decl, gdn_row_why);
              }
@@ -477,7 +477,7 @@ index 34857bf7ba..927e7c6081 100644
          }
  
  #ifdef USE_CUDA_GRAPH
-@@ -12911,6 +12919,21 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -12948,6 +12956,21 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                              params->add_alloc_dep(params->user_data, root_of(row_ids), until);
                          }
                      }
@@ -500,10 +500,10 @@ index 34857bf7ba..927e7c6081 100644
                      if (ggml_tensor * until = ggml_cuda_gdn_conv_gate_beta_hold_until(cgraph, gm)) {
                          params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x_root), until);
 diff --git a/ggml/src/ggml-cuda/mmvf.cu b/ggml/src/ggml-cuda/mmvf.cu
-index 283cdcaaf7..be57de0bc1 100644
+index d89d5f0283..b4d9d5d6ed 100644
 --- a/ggml/src/ggml-cuda/mmvf.cu
 +++ b/ggml/src/ggml-cuda/mmvf.cu
-@@ -1472,7 +1472,8 @@ bool ggml_cuda_should_use_mmvf(const ggml_tensor * src0, ggml_type type_src1, in
+@@ -1478,7 +1478,8 @@ bool ggml_cuda_should_use_mmvf(const ggml_tensor * src0, ggml_type type_src1, in
  // alpha rows before the store.  Each row runs the instantiation the unfused MUL_MAT would take, so both outputs are
  // bit-identical.  The Q8_0 pair is ggml_cuda_gate_beta_verify_try_fuse (mmvq.cu) and the K-quant pair is the row
  // concat's epilogue there (mmvq_gdn_epi_find).  Returns 7 when fused, 0 otherwise.
@@ -513,7 +513,7 @@ index 283cdcaaf7..be57de0bc1 100644
      static const bool fuse = [] { const char * e = getenv("GGML_CUDA_FUSE_GATE_BETA_BF16"); return e == nullptr || atoi(e) != 0; }();
      static const bool fuse_f32 = [] { const char * e = getenv("GGML_CUDA_FUSE_GATE_BETA_F32"); return e == nullptr || atoi(e) != 0; }();
      if (!(fuse || fuse_f32) || i + 7 >= cgraph->n_nodes || cgraph->nodes[i]->op != GGML_OP_MUL_MAT) {
-@@ -1527,6 +1528,30 @@ int ggml_cuda_gate_beta_bf16_try_fuse(ggml_backend_cuda_context & ctx, const ggm
+@@ -1533,6 +1534,30 @@ int ggml_cuda_gate_beta_bf16_try_fuse(ggml_backend_cuda_context & ctx, const ggm
              !ggml_cuda_should_use_mmvf(wb, y->type, cc, warp_size, y->ne[1], /*mul_mat_id =*/ false)) {
          return 0;
      }

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 15:34:43 -0800
-Subject: [PATCH 17/27] ggml-cuda: qwen4exp decode -- the GDN conv and the
+Subject: [PATCH 17/33] ggml-cuda: qwen4exp decode -- the GDN conv and the
  merged ssm_beta_alpha gate / beta rows in one launch
 
 On a decode step the direct conv (with its q / k l2 norm fold) and the merged BF16 gate / beta launch
@@ -467,10 +467,10 @@ index 2c216f5d02..b613c24314 100644
 +// the gate / beta chain's last node when the conv + gate / beta one launch may take it (graph_optimize holds the conv's inputs until it)
 +ggml_tensor * ggml_cuda_gdn_conv_gate_beta_hold_until(const ggml_cgraph * cgraph, const ggml_cuda_gdn_conv_match & m);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index d814387c9d..0010bb8ca1 100644
+index a2cc1e1070..4edaeb71eb 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -12859,6 +12859,13 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -12896,6 +12896,13 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                          params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x_root), until);
                          params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state), until);
                      }
@@ -485,10 +485,10 @@ index d814387c9d..0010bb8ca1 100644
                  continue;
              }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index dedce407ec..e14c52e6e7 100644
+index ee1f24697c..b92a1568ad 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -3741,7 +3741,8 @@ bool ggml_cuda_gate_beta_merged_pattern(const ggml_cgraph * cgraph, int i) {
+@@ -3769,7 +3769,8 @@ bool ggml_cuda_gate_beta_merged_pattern(const ggml_cgraph * cgraph, int i) {
          sg->op == GGML_OP_UNARY && ggml_get_unary_op(sg) == GGML_UNARY_OP_SIGMOID && sg->src[0] == bv;
  }
  
@@ -498,7 +498,7 @@ index dedce407ec..e14c52e6e7 100644
      static const bool fuse_verify = [] { const char * e = getenv("GGML_CUDA_FUSE_GATE_BETA_VERIFY"); return e == nullptr || atoi(e) != 0; }();
      if (!ggml_cuda_gate_beta_merged_pattern(cgraph, i)) {
          return 0;
-@@ -3796,6 +3797,10 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
+@@ -3824,6 +3825,10 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
      const bool verify   = T > 1;
      const char * what   = nullptr;
  
@@ -509,7 +509,7 @@ index dedce407ec..e14c52e6e7 100644
      if (W->type == GGML_TYPE_Q8_0) {
          // the plain merged MUL_MAT's mmvq launch: decode, and the verify band unless GGML_CUDA_FUSE_GATE_BETA_VERIFY=0;
          // a batch the few-row MMQ would take is not that launch
-@@ -3820,6 +3825,19 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
+@@ -3848,6 +3853,19 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
          if (overlap(mul, y) || overlap(sg, y) || overlap(mul, sg)) {
              return 0;
          }
@@ -530,7 +530,7 @@ index dedce407ec..e14c52e6e7 100644
          gb.gb_x2       = w_beta.data;
          gb.gb_dst2     = (float *) sg->data;
 diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
-index 05621dd510..20716502a4 100644
+index e4bbce53de..953e430c13 100644
 --- a/ggml/src/ggml-cuda/mmvq.cuh
 +++ b/ggml/src/ggml-cuda/mmvq.cuh
 @@ -32,7 +32,25 @@ void ggml_cuda_op_ssm_gate_beta(
