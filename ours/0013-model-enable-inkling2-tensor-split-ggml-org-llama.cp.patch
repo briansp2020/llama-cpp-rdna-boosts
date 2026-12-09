@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: David Friehs <david@friehs.info>
 Date: Thu, 3 Dec 2026 17:57:44 +0000
-Subject: [PATCH 13/33] model: enable inkling2 tensor split
+Subject: [PATCH 13/36] model: enable inkling2 tensor split
  (ggml-org/llama.cpp#32751)
 
 Upstream PR ggml-org/llama.cpp#32751 (open; its 10 commits as of 2026-11-28), squashed:
@@ -36,7 +36,7 @@ Conflicts with this series: the test arch list; supports_op drops the flash-atte
  8 files changed, 80 insertions(+), 35 deletions(-)
 
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index 9b6b8ba991..8ae6904d1d 100644
+index 59a622687a..27c62bb38a 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -221,10 +221,6 @@ static ggml_backend_buffer_type_t ggml_backend_meta_device_get_buffer_type(ggml_

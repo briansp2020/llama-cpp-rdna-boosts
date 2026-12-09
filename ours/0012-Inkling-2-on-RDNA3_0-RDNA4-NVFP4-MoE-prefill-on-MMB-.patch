@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 1 Dec 2026 17:20:56 -0800
-Subject: [PATCH 12/33] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 MoE prefill on
+Subject: [PATCH 12/36] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 MoE prefill on
  MMB (RDNA4), short conv state read in place, relative-bias table in one
  launch, bias index filled in place, 64-column FA tile for the indexed bias,
  MoE GEMV rows-per-block packing, depth mix read without a copy, NVFP4 MoE
@@ -1063,7 +1063,7 @@ index 65875bcb6f..7d565d3b98 100644
          return 0;
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index e62acd1dec..a2cc1e1070 100644
+index f4772df0c5..4a56e7460a 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -29,6 +29,7 @@
@@ -1074,7 +1074,7 @@ index e62acd1dec..a2cc1e1070 100644
  #include "ggml-cuda/fattn-qsa.cuh"
  #include "ggml-cuda/indexer-topk.cuh"
  #include "ggml-cuda/kv-pool.cuh"
-@@ -9336,6 +9337,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -9647,6 +9648,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
      // from a per-type number of src1 columns up to 24, few-row MMQ is faster than MMVF (F8_E4M3), MMVQ and MMQ
      const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);
      if (!use_mmq_few && ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11_mmvf, /*mul_mat_id =*/ false)) {
@@ -1085,7 +1085,7 @@ index e62acd1dec..a2cc1e1070 100644
          // The custom vector kernel can be used over batched cuBLAS GEMM.
          // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
          MMB_T(ggml_cuda_mul_mat_vec_f(ctx, src0, src1, nullptr, dst), 1);
-@@ -9561,8 +9566,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -9872,8 +9877,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
              const int mmvq_mmid_max = get_mmvq_mmid_max_batch(src0->type, cc);
              if (ne2 <= mmvq_mmid_max) {
                  moe_cache_prefill_resolve(src0, ctx.device, ctx.stream(), false, nullptr, nullptr, nullptr, nullptr);
@@ -1099,7 +1099,7 @@ index e62acd1dec..a2cc1e1070 100644
                  ggml_cuda_mul_mat_vec_q(ctx, src0, src1, ids, dst, fold ? &fusion : nullptr);
                  return fold;
              }
-@@ -9588,6 +9596,14 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -9899,6 +9907,14 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
  
          if (ggml_cuda_mmb_supported_mmid(src0, src1, ids, dst)) {
              moe_cache_prefill_resolve(src0, ctx.device, ctx.stream(), false, nullptr, nullptr, nullptr, nullptr);

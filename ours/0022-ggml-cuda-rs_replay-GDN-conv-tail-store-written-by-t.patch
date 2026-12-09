@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 19:53:54 -0800
-Subject: [PATCH 22/33] ggml-cuda: rs_replay GDN conv tail store written by the
+Subject: [PATCH 22/36] ggml-cuda: rs_replay GDN conv tail store written by the
  window-form conv launch
 
 build_conv_state_replay stores the committed conv tail as CPY(CONCAT(VIEW(win, last nw cols), VIEW(x), 1), hist_dst)
@@ -294,10 +294,10 @@ index 6c9f25d37d..9cf4fb9f44 100644
      // batched copy (GGML_CUDA_FUSE_CPY_BATCH=0: off): consecutive same-layout f32 copies as one launch
      if (const int n_cpy_batch = ggml_cuda_cpy_batch_try_fuse(*cuda_ctx, cgraph, i)) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 229757b623..04f6324303 100644
+index cdb4339d21..806e7d0d3f 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -11498,6 +11498,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11809,6 +11809,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              }();
              ggml_cuda_gdn_gather_index gdn_gather_index;
              cuda_ctx->gdn_deferred_gathers.clear();
@@ -305,7 +305,7 @@ index 229757b623..04f6324303 100644
              cuda_ctx->gdn_gather_index_cur = &gdn_gather_index;
              cuda_ctx->gdn_gather_mode_cur  = fuse_gdn_state_gather ? gdn_gather_index_mode : -1;
              struct gdn_gather_index_reset_t {
-@@ -11650,6 +11651,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -11961,6 +11962,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                      try_launch_concurrent_event(node);
                 }
              }

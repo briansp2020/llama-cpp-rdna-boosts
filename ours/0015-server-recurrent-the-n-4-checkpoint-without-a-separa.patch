@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 03:54:26 +0000
-Subject: [PATCH 15/33] server, recurrent: the n - 4 checkpoint without a
+Subject: [PATCH 15/36] server, recurrent: the n - 4 checkpoint without a
  separate pass -- short remainders in one pass, keep-tail on a replay memory
 
 * server: no checkpoint tail break when a batch starts with at most LLAMA_CKPT_SHORT_TAIL (64) prompt tokens left
@@ -45,8 +45,8 @@ Qwen4 MTP-3 on 2 x R9700 -sm tensor: prompt time -22 ms per request from 64 word
  src/llama-memory-recurrent.cpp        |  46 +++++++++--
  src/llama-memory-recurrent.h          |   9 +-
  src/models/delta-net-base.cpp         |  27 ++++--
- tools/server/server-context.cpp       | 113 +++++++++++++++++++++++++-
- 13 files changed, 286 insertions(+), 33 deletions(-)
+ tools/server/server-context.cpp       | 114 +++++++++++++++++++++++++-
+ 13 files changed, 287 insertions(+), 33 deletions(-)
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
 index 406e568114..00b64babf9 100644
@@ -262,10 +262,10 @@ index 167240f461..6707a13452 100644
              ggml_cuda_gdn_mma_launch(ctx.device, args, stream);
              return;
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index e43743321f..e4d9a0fa56 100644
+index 1a408c98a8..ec933f9148 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -7224,6 +7224,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
+@@ -7220,6 +7220,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
      return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, 1, keep);
  }
  
@@ -310,7 +310,7 @@ index e4061966db..d89adec71d 100644
  
      LLAMA_API size_t llama_state_seq_get_size_ext(
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 294a88c917..a5555456fe 100644
+index 0a816d4f4a..ac3c5df235 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -14,6 +14,7 @@
@@ -321,7 +321,7 @@ index 294a88c917..a5555456fe 100644
  #include "llama-kv-cache-iswa.h"
  #include "llama-mmap.h"
  #include "llama-model.h"
-@@ -7758,6 +7759,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
+@@ -7768,6 +7769,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
      return ctx->get_memory();
  }
  
@@ -357,10 +357,10 @@ index 294a88c917..a5555456fe 100644
      ctx->synchronize();
  
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 035317b7b4..b97003940b 100644
+index 4c2c5fd441..fb8b563fec 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -730,6 +730,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
+@@ -735,6 +735,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
      res &= head == mctx->get_head();
      res &= rs_z == mctx->get_rs_z();
      res &= rs_in_place == mctx->get_rs_in_place();
@@ -369,7 +369,7 @@ index 035317b7b4..b97003940b 100644
  
      return res;
  }
-@@ -1464,6 +1466,7 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
+@@ -1459,6 +1461,7 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -377,7 +377,7 @@ index 035317b7b4..b97003940b 100644
  
      return res;
  }
-@@ -1514,6 +1517,7 @@ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
+@@ -1499,6 +1502,7 @@ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -385,7 +385,7 @@ index 035317b7b4..b97003940b 100644
  
      return res;
  }
-@@ -1590,6 +1594,7 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
+@@ -1565,6 +1569,7 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -393,7 +393,7 @@ index 035317b7b4..b97003940b 100644
  
      return res;
  }
-@@ -1678,6 +1683,7 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
+@@ -1643,6 +1648,7 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -401,7 +401,7 @@ index 035317b7b4..b97003940b 100644
  
      return res;
  }
-@@ -4448,6 +4454,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
+@@ -4430,6 +4436,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
  
          inp->n_conv = std::max(n_conv_r, n_conv_p);
          inp->n_pend = cparams.n_rs_seq + 1;
@@ -410,10 +410,10 @@ index 035317b7b4..b97003940b 100644
          inp->rep_cols = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->n_conv, n_seqs);
          ggml_set_input(inp->rep_cols);
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index bad40233f9..b4ec555872 100644
+index 397bacbd24..9bf54e80c9 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -356,6 +356,7 @@ public:
+@@ -360,6 +360,7 @@ public:
      bool          has_rep  = false;
      int64_t       n_conv   = 0;       // conv window columns, the widest conv of the model
      int64_t       n_pend   = 0;       // pending slots per seq
@@ -634,7 +634,7 @@ index db2f44a65c..e658bafc77 100644
      }
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 115c17dd93..e6933ee9b9 100644
+index 115c17dd93..5bd3591f2c 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -321,6 +321,11 @@ struct server_slot {
@@ -705,7 +705,7 @@ index 115c17dd93..e6933ee9b9 100644
 +    // flags_tgt: extra state flags for the target state (keep-tail: LLAMA_STATE_SEQ_FLAGS_RS_COMMITTED)
 +    // spec_row (keep-tail, >= 0): the last decode's row whose nextn hidden state is the draft stash (see below)
 +    void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max,
-+            llama_state_seq_flags flags_tgt = 0, int64_t spec_row = -1) {
++            llama_state_seq_flags flags_tgt = 0, int64_t spec_row = -1, bool defer = true) {
          const int id_task = slot.task->id;
  
          // nothing decoded since this task restored the checkpoint at this position: it already holds the current state
@@ -723,7 +723,7 @@ index 115c17dd93..e6933ee9b9 100644
          // happen in a later pass or after a state op that finishes it.  The copies sit on the streams the next graph
          // runs on, so the graph overwrites the recurrent rows only after they are read.
 -        cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY, ckpt_async());
-+        cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | flags_tgt, ckpt_async());
++        cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | flags_tgt, defer && ckpt_async());
          cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
          // stash the draft's speculative state with the checkpoint
          common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
@@ -831,7 +831,7 @@ index 115c17dd93..e6933ee9b9 100644
          if (ret != 0) {
              {
                  std::string err;
-@@ -5802,6 +5890,23 @@ private:
+@@ -5802,6 +5890,24 @@ private:
              }
          }
  
@@ -846,9 +846,10 @@ index 115c17dd93..e6933ee9b9 100644
 +            if (n_pend > 0 && n_pend < slot->kt_n) {
 +                const llama_pos pos_min = llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot->id);
 +                const llama_pos pos_max = llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot->id);
-+                // both bounds move back: the recurrent cell IS the position range of a hybrid state (pos_min = pos_max)
++                // both bounds move back: the recurrent cell IS the position range of a hybrid state (pos_min = pos_max).
++                // Taken after llama_process(): no batch follows to overlap a deferred copy with, so it is not deferred
 +                create_checkpoint(*slot, n_pend, pos_min - n_pend, pos_max - n_pend, LLAMA_STATE_SEQ_FLAGS_RS_COMMITTED,
-+                        idx - off - n_pend);
++                        idx - off - n_pend, /*defer =*/ false);
 +            }
 +        }
 +

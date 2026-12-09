@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 17:22:02 -0800
-Subject: [PATCH 19/33] ggml-cuda: qwen4exp verify -- the GDN norm + gate ->
+Subject: [PATCH 19/36] ggml-cuda: qwen4exp verify -- the GDN norm + gate ->
  Q8_1 kernel takes the merged qkvz z at a verify width
 
 At an MTP verify width (T 2..16) the GDN output gated norm ran as four launches per GDN layer (rms_norm_f32,

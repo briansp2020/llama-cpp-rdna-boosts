@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Tue, 8 Dec 2026 21:21:53 +0000
+Subject: [PATCH 02/36] qwen4exp: gate copy before attention on prefill-sized
+ graphs
+
+* qwen4exp: gate copy before attention on prefill-sized graphs so Qcur_full dies early (LLAMA_GATE_EARLY)
+
+(The Q8_0 cache -> qsa3 pack half of this patch is upstream since Stew r456: the launcher dequantizes Q8_0 while packing.)
+---
+ src/models/qwen4exp.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index ca138ba34f..2b0c72a0fc 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -3040,6 +3040,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+         ggml_element_size(Qcur_full) * n_embd_head);
+     gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
+     cb(gate, "gate_reshaped", il);
++    // Materialize the gate copy now, so Qcur_full (n_tokens x 2 x n_embd_head x n_head f32) dies before the attention
++    // instead of staying live to the output gate (-192 MiB at the -ub 4096 prefill peak).  Node order only;
++    // LLAMA_GATE_EARLY=0 restores the old order (A/B).
++    static const bool gate_early = [] { const char * e = getenv("LLAMA_GATE_EARLY"); return e == nullptr || atoi(e) != 0; }();
++    // Prefill-sized graphs only: at decode/verify widths (<= 8 tokens, the mmvq band) the gate CONT must stay next to
++    // its SIGMOID -> MUL -> matmul consumers, which fuse and elide it (ggml_cuda_cont_gate_q8_1_try_fuse).
++    if (gate_early && n_tokens > 8) {
++        ggml_build_forward_expand(gf, gate);
++    }
+ 
+     Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
+ 
+-- 
+2.53.0
+

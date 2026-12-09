@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 15:34:43 -0800
-Subject: [PATCH 17/33] ggml-cuda: qwen4exp decode -- the GDN conv and the
+Subject: [PATCH 17/36] ggml-cuda: qwen4exp decode -- the GDN conv and the
  merged ssm_beta_alpha gate / beta rows in one launch
 
 On a decode step the direct conv (with its q / k l2 norm fold) and the merged BF16 gate / beta launch
@@ -467,10 +467,10 @@ index 2c216f5d02..b613c24314 100644
 +// the gate / beta chain's last node when the conv + gate / beta one launch may take it (graph_optimize holds the conv's inputs until it)
 +ggml_tensor * ggml_cuda_gdn_conv_gate_beta_hold_until(const ggml_cgraph * cgraph, const ggml_cuda_gdn_conv_match & m);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index a2cc1e1070..4edaeb71eb 100644
+index 4a56e7460a..269edfffb7 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -12896,6 +12896,13 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -13207,6 +13207,13 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                          params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x_root), until);
                          params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state), until);
                      }

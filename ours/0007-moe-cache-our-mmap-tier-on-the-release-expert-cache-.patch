@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 03:54:06 +0000
-Subject: [PATCH 07/33] moe cache: our mmap tier on the release expert cache --
+Subject: [PATCH 07/36] moe cache: our mmap tier on the release expert cache --
  heat map, KV segment, remap and in-place prefill guards, prefill staging
 
 * moe cache: our mmap tier (moe-expert-tier*.inc), hooked into Stew's moe-expert-cache.cu
@@ -212,13 +212,13 @@ GGML_MOE_PF_TRIM_SUCC=0 restores the whole copy.
  ggml/src/ggml-cuda/moe-expert-cache.cu       |  241 +-
  ggml/src/ggml-cuda/moe-expert-cache.h        |    7 +
  ggml/src/ggml-cuda/moe-expert-tier-state.inc |  109 +
- ggml/src/ggml-cuda/moe-expert-tier.inc       | 4399 ++++++++++++++++++
+ ggml/src/ggml-cuda/moe-expert-tier.inc       | 4404 ++++++++++++++++++
  src/llama-expert-tier.cpp                    |   23 +-
  src/llama-ext.h                              |    8 +
  src/llama-kv-cache.cpp                       |   78 +-
  src/llama-kv-cache.h                         |    1 +
  tools/server/server-context.cpp              |   19 +
- 14 files changed, 4919 insertions(+), 46 deletions(-)
+ 14 files changed, 4924 insertions(+), 46 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/moe-expert-tier-state.inc
  create mode 100644 ggml/src/ggml-cuda/moe-expert-tier.inc
 
@@ -237,7 +237,7 @@ index 016500c271..3fe9b3df7e 100644
      // issue #164: the byte size of device `dev`'s slice of `tensor` under `split_state`.  This is the
      // single definition of the meta split size -- `ggml_backend_meta_stage_input` sizes the H2D ring slot
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index b8af612745..9b6b8ba991 100644
+index e3a8b0afd7..59a622687a 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -1114,6 +1114,14 @@ struct ggml_tensor * ggml_backend_meta_buffer_simple_tensor(const struct ggml_te
@@ -256,7 +256,7 @@ index b8af612745..9b6b8ba991 100644
  static size_t ggml_backend_meta_inner_extent(const struct ggml_tensor * tensor, int skip_dim) {
      size_t extent = 0;
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 55e08323db..99d5546f3a 100644
+index f1e23f57e7..5e660af3fe 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -1578,6 +1578,11 @@ struct ggml_backend_sched_split {
@@ -382,10 +382,10 @@ index 55e08323db..99d5546f3a 100644
              if (pipe_off != (size_t) -1 && sched_stage_batch_tokens(split) > SCHED_STAGE_CAPTURE_SAFE_TOKENS) {
                  const int b = sched->pipe_cur;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 85d4e1654e..c24076ac4d 100644
+index 28a90cd703..f10281fe95 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -9393,7 +9393,19 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -9704,7 +9704,19 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
          // TODO #335/#336: the cache declined this table.  If a take-over hook had told the scheduler to skip
          // `input_cpy` for it (and the slab then took its arena before this launch), that buffer holds stale or
          // uninitialised bytes; re-fill it from the host master.  No promise outstanding -> no work.
@@ -1289,10 +1289,10 @@ index 0000000000..0474d0d179
 +                                   const std::vector<int> & layer_order);
 diff --git a/ggml/src/ggml-cuda/moe-expert-tier.inc b/ggml/src/ggml-cuda/moe-expert-tier.inc
 new file mode 100644
-index 0000000000..5b7dae6814
+index 0000000000..9bc5f356fc
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/moe-expert-tier.inc
-@@ -0,0 +1,4399 @@
+@@ -0,0 +1,4404 @@
 +// moe-expert-tier.inc: included at the end of moe-expert-cache.cu.  Our --host-experts mmap code.
 +#include <thread>
 +
@@ -2402,6 +2402,9 @@ index 0000000000..5b7dae6814
 +        (void) cudaDeviceSynchronize();   // no swap or cold read of a tier may still be in flight
 +    }
 +    kvl_forget_all_locked();   // the cold pointers are all rewritten below (to the file); no tier, no victims
++    // the tier's bytes are freed below: the sparse registrations made in the same loop budget without them
++    const double tier_freed = (double) g_tier_bytes;
++    g_tier_bytes = 0;
 +    for (table_t & t : g_tables) {
 +        if (t.ram_base == nullptr) {
 +            continue;
@@ -2435,8 +2438,7 @@ index 0000000000..5b7dae6814
 +        }
 +    }
 +    GGML_LOG_WARN("moe_cache RAM tier off (%s): %.0f MiB freed, cold experts are read from the file mapping\n", why,
-+                  g_tier_bytes / 1048576.0);
-+    g_tier_bytes = 0;
++                  tier_freed / 1048576.0);
 +}
 +// Build the tier of a sized sparse table: copy every expert the arena does not hold from the (populated) mapping.
 +static int64_t tier_kept_reg_bytes_locked(const table_t & t) {
@@ -4268,6 +4270,9 @@ index 0000000000..5b7dae6814
 +        (void) cudaMemcpy(pw.first, &pw.second, sizeof(uintptr_t), cudaMemcpyHostToDevice);
 +    }
 +    (void) cudaDeviceSynchronize();
++    // the lending overwrote the staging: nothing staged in it is valid any more
++    g_pf[g_kvl_device].cur_layer   = -1;
++    g_pf[g_kvl_device].ahead_layer = -1;
 +    (void) cudaGetLastError();
 +    g_pf_takes++;
 +    g_pf_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -4297,7 +4302,7 @@ index 0000000000..5b7dae6814
 +}
 +static bool pf_table_ok(const table_t & t, int device) {
 +    return g_sized && !g_tier_off && t.host_sparse && !t.sparse_off && t.arena != nullptr && t.slots >= 2 &&
-+           !t.identity && t.device == device && t.ram_base != nullptr && t.ram_bytes > 0 && t.expert_bytes > 0 &&
++           !t.identity && t.device == device && t.ram_base != nullptr && !t.ram_partial && t.ram_bytes > 0 && t.expert_bytes > 0 &&
 +           t.n_experts > 0 && (int) t.slot_expert.size() == t.slots && (int) t.ram_slot.size() == t.n_experts;
 +}
 +static bool pf_init_locked(pf_dev_t & P, int device) {

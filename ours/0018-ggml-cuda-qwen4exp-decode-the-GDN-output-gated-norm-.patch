@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 17:00:13 -0800
-Subject: [PATCH 18/33] ggml-cuda: qwen4exp decode -- the GDN output gated norm
+Subject: [PATCH 18/36] ggml-cuda: qwen4exp decode -- the GDN output gated norm
  produced by the GDN launch's last CTA per head
 
 The GDN output gated norm (RMS_NORM over each 128-wide head row, MUL by ssm_norm, the SIGMOID(z) gate, quantized to
@@ -557,10 +557,10 @@ index 7d565d3b98..39afc843fb 100644
      if (const int n_gdn_norm_skip = ggml_cuda_gdn_norm_gate_skip(cuda_ctx, cgraph, i)) {
          return n_gdn_norm_skip;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 4edaeb71eb..aa1ac812d8 100644
+index 269edfffb7..5e82135238 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -2011,6 +2011,9 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+@@ -2023,6 +2023,9 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
      if (hc_down_done != nullptr) {
          CUDA_CHECK(cudaFree(hc_down_done));
      }
