@@ -137,6 +137,8 @@ already named its own cause.  Two decisions are worth knowing when reading it:
 | `GGML_STAGE_META_REDIRECT` | off | **A/B only — it is not a correct configuration** | Restores the Meta staging **redirect** (point the split's tensor at the staged slot) instead of copying the slot back into the tensor's real buffer.  A host-offloaded expert table's consumer does not read that tensor through `simple_tensor->data`, so the slot is ignored and the stale real buffer is used: measured on 2 cards (GSQ-IQ3_XXS, `-sm tensor -ub 4096`, ~3.7k-token prompt) the redirect reads `////` x1 at MTP acceptance 1.00 against coherent text at 3.88.  It exists only to reproduce that corruption; the copy is unconditional in the delivery. |
 | `GGML_STAGE_NO_RESTORE` | off | diagnostic | Skip the redirect restore (debug only — unsafe). |
 | `GGML_STAGE_GATHER_SCRATCH` | off | diagnostic | Force the gather scratch path. |
+| `GGML_SCHED_PREFETCH_AFTER` | **on** | kill-switch | The split-input prefetch's **post-compute** pass (r458, issue #434): the prefetch had always declined a next-split input the current split produces -- exactly a CPU split's input under a routed MoE -- so each hosted layer's copy fell to `copy_input`'s synchronous fallback, a full source-device synchronize plus a blocking copy per input (**16 per decoded token at `-ncmoe 8`**).  The pass now queues those `get_tensor_async` copies stream-ordered after the split's compute and covers both passes with the one event the next split waits on.  `0` restores the pre-r458 arm (one synchronize per input).  A Meta (`-sm tensor`) backend is covered since **r459**, when its planner learned to serve the window of a VIEW whose split state was never established (r458 declined the pass there, which is why a tensor split was neutral in that cut).  Gate `scripts/gate-sched-prefetch.sh` (its section B requires the pass to FIRE through the Meta backend); `INVARIANTS.md` r458/r459. |
+| `GGML_SCHED_PREFETCH_LOG` | off | diagnostic | One INFO line per prefetch (`ggml_backend_sched_prefetch_inputs: split N -> M: prefetched K input(s), D of them after the split's compute`).  It is the only oracle for *which* pass queued a copy -- the two arms produce identical text, so a text hash cannot tell them apart, and it is how the gate proves the post-compute pass is not vacuous.  `-lv 4`. |
 | `GGML_SCHED_COPY_EVENT` | `per-copy` | kill-switch (value) | The cross-backend split-input copy is ordered on a **per-copy** event instead of the backend's shared per-device `copy_event`.  A queued HIP stream wait resolves against the latest record of its event, so a copy still in flight re-records the shared event and re-binds consumers already queued on it — independent copies serialize.  `shared` restores the single event.  Bit-exact and throughput-neutral on this box; the win is on a box where two cross-backend copies overlap. |
 | `GGML_MOE_HOST_OFFLOAD` | **`1`** | kill-switch | A routed `MUL_MAT_ID` whose expert bank is in the HOST-EXPERT tier is offloaded to the GPU at **every** ubatch width instead of being judged by `GGML_OP_OFFLOAD_MIN_BATCH` (upstream's, default 32) above the cache band.  The band relaxation covered decode; the 17..31-token window above it used to take the CPU, where the generic premise (a host weight is uploaded whole) does not hold — the GPU arm streams only the routed experts through the pool's read engine.  `0` restores the pre-r305 decision.  A plain CPU-buffer expert bank, the APU GTT store and a Meta-merged weight are unaffected.  A change here also owes a short-prompt arm at the default `GGML_OP_OFFLOAD_MIN_BATCH`. |
 | `GGML_MOE_CACHE_STAGE` | on | kill-switch | A whole-table staging copy is filled from the arena for the experts already resident and from the pinned host master for the rest, so only the non-resident experts cross PCIe.  `0` restores the full table upload.  It declines (with a WARN naming the reason) for a table the slab stood down mid-prefill, an unpinned master or a geometry mismatch.  **Each arm wins somewhere**: `0` is 5–10× slower for any *pageable* master, staging is the stable arm for a high-residency pinned master across 2 devices, and `0` is ~13 % faster for a low-residency pinned master on ONE device (where the one-launch fill kernel is a worse engine). |
@@ -1046,6 +1048,7 @@ moved cell's planes (`build_rs`, `s_copy_extra`) — which is what the surviving
 | variable | default | what it does |
 |---|---|---|
 | `LLAMA_RS_MOVED_OUT_ROLLBACK` | **unset (on)** | `0` restores upstream's rule (upstream #31669) that a cell `find_slot()` moves **out** of a ubatch's range drops its rollback bound (`src_cell.rs_max = 0`, the r400..r411 behaviour).  The delivery keeps the bound, because `build_rs` relocates the moved cell's snapshot planes 1..`n_rs_seq` together with its final state (`s_copy_extra`, block `0012`), so they sit at the index the *next* ubatch reads.  It applies to the **SSM snapshot form only** (`!rs_replay`): the GDN family has no planes to move. |
+| `LLAMA_RS_KEEP_EMPTY_COPY` | unset | `1` makes `build_rs` emit upstream's constant-shape no-ops again (upstream #30139): the `rs_z` fill, the in-place move and the extra-state copy even when they have no rows, three graph nodes per state tensor each.  The default emits nothing when the set is empty, which is what a graph that gets REBUILT pays for (a speculator's changing verify width: 4282 -> 3994 nodes on the reserve graph and 4350 -> 3483 on an in-place decode graph of Qwen3.8-27B, +1.2 % tg128 with `LLAMA_GRAPH_REUSE_DISABLE=1` and +0.8 % on `llama-server draft-mtp -np 2`).  It moves no number, only the node count, so its only use is the `GGML_SCHED_NO_REALLOC` build (a debug option that aborts on a graph that grows) and the A/B.  `scripts/gate-rs-empty-copy.sh` grades both sides. |
 | `LLAMA_RS_ROLLBACK_DEBUG` | unset | `1` logs one `RSPREP` line per prepared ubatch and one `RSMOVE` line per `find_slot` move, plus one `RSROLL` line per partial rollback (rollback distance, the ubatch shape, `n_rs_seq`).  Verbose; diagnosing only. |
 
 **The deleted switch, for the record.**  `LLAMA_RS_REPLAY=1` was the r383..r416 A/B arm that reached upstream's
@@ -1469,3 +1472,58 @@ gfx1201 76.1 -> 87.0 (+14.3 %); Flash-Next GSQ-IQ3_XXS (rank 320) flat (68.1 -> 
 (`--tensor-type hc_attn_down_inject=bf16 ...`) — an A/B on the code, not on the contributor's own GGUF.  (b) Text
 identity cannot see a uniform logit shift — `scripts/gate-prefill-logits.sh` is that instrument and is a release
 gate.
+
+## 46. The mixed-architecture comm domain: the diagnostic that runs the cross-library mechanics on one architecture (`GGML_CUDA_AR_COMM_STREAM`, `GGML_CUDA_AR_MIXED_ALL_SIZES`) — block `0001`, r454
+
+A `-sm tensor` split whose devices come from more than one per-arch variant library is served by ONE library's
+comm layer (issue #453): a rank another library owns is resolved through the public device properties (PCI bus id
+to runtime ordinal) and runs on a stream the comm creates, the collective is the RCCL ring in FP32 (librccl is the
+only architecture-agnostic arm; the internal pipeline, the copy-engine arm and the q8 wire all launch the hosting
+library's kernels), and each call is bracketed with a per-device drain. None of that can be exercised on a box
+whose second architecture is an iGPU, because librccl ships no kernel for gfx1036 at all, so the split correctly
+declines at init. These two switches exist so the mechanics still have an instrument and an A/B:
+
+| variable | default | what it does |
+|---|---|---|
+| `GGML_CUDA_AR_COMM_STREAM` | `0` | run EVERY rank of a **single-architecture** split through the mixed mechanics: a comm-owned stream per rank instead of the compute stream, the drain bracket, and the FP32 RCCL wire. This is what `gate-arch-variants.sh` arm 9 grades, and it must read bit-identical text to the default chain (`gate` arm 9: `787406751c1b` == the reference). Never a supported configuration: it changes the wire from the BF16 arm to FP32. |
+| `GGML_CUDA_AR_MIXED_ALL_SIZES` | `0` | keep RCCL for **decode-sized** tensors in a mixed set. The default declines them to the Meta backend's generic reduction, because a mixed set has no low-latency small-tensor arm and RCCL's per-call latency is what the internal pipeline exists to avoid. Measured on two R9700s with `GGML_CUDA_AR_COMM_STREAM=1`: tg64 **24.39** t/s with the default, **20.73** with every size on RCCL (prefill unchanged, 1605 vs 1594 t/s). A/B arm only. |
+
+**What the census says, and what a decline means.** A mixed split logs one of:
+* `mixed-architecture comm domain: N rank(s) over N runtime device(s), RCCL ring, FP32 wire` — the fast path;
+* `no comm domain: an integrated device (NAME) is not used as a collective rank` — an iGPU cannot be a RCCL rank
+  here, and an unsupported rank HANGS in RCCL's bootstrap (measured: gfx1036 as the bootstrap master spins for
+  ever, as rank 1 it fails to dispatch and is caught). A mixed split over an iGPU therefore takes the generic
+  per-device all-reduce: correct, slow, and said once;
+* `the RCCL probe did not dispatch on every rank` — the init-time probe (one 1-element collective, synchronised)
+  found that this ROCm ships no RCCL kernel for one rank's architecture. The probe exists because the first real
+  collective would otherwise fail ASYNCHRONOUSLY, after writing into the caller's tensors;
+* `GGML_CUDA_ALLREDUCE=<arm> is not available across backend libraries` — a request for `ce`/`q8ce`/`internal` on a
+  mixed set, which cannot run: those arms launch the hosting library's kernels.
+
+None of the decline lines is an error: the split is still correct through the generic path. A run that reports
+NEITHER a comm domain NOR a reason is the only vacuous outcome, and `gate-arch-variants.sh` arm 8 fails on it.
+
+## 47. The pipeline-prefill reuse skip (`LLAMA_PIPELINE_PREFILL_REUSE`) — block `0012`, r456
+
+With `cparams.pipeline_parallel` (more than one device, `-sm layer`, every layer offloaded, no tensor overrides and no
+MoE cache) the scheduler runs `n_copies = 4` and the graph-reuse branch carries a
+`ggml_backend_sched_synchronize` -- kept against upstream `62d6c8cb3` (D103) because the delivery's `set_tensor_async`
+orders an upload against the NEXT graph, never against the previous compute's reads.  The delivery's power-of-2 KV
+bucketing makes `can_reuse()` true across dozens of consecutive prefill ubatches, so every chunk was reused, kept
+`sched->cur_copy` pinned to one slot and drained both GPUs: 2 GPUs measured *slower* than 1 in the contributor's
+report.  Since r456 a prefill ubatch wider than 65 tokens (strictly above the HIP graph-capture cap and the
+n-gram/MTP verify width) skips reuse, so `alloc_graph` rotates `cur_copy` across the slots; decode and speculative
+verify keep 100 % graph reuse and HIP graph replay.
+
+| variable | default | what it does |
+|---|---|---|
+| `LLAMA_PIPELINE_PREFILL_REUSE` | unset (= the skip is ON) | `=1` restores the pre-r456 behaviour (reuse during pipeline prefill).  A/B and bisect only: measured 63k prefill **3173.5 t/s** with the old behaviour against **4983.6** with the skip, on 2x R9700 `-sm layer`; the skip is also +23.5 % on a dense 27B (`ub 256`, `pp8192`), so it is not qwen4exp-specific. |
+
+**What a census looks like.** `-lv 4` prints `pipeline parallelism enabled` and the per-slot `graphs reused = N`:
+during a 63k prefill the skip shows a handful (the first chunks) where the old behaviour showed one per chunk.
+
+## 48. (pointer) `LLAMA_QSA_PREFILL_POOL` — an end-user opt-in, not a diagnostic
+
+It *enables* a beneficial feature (the -563 MiB compute buffer and `O(ubatch)` indexer work at depth) that cannot be
+default-on because it is not an exact fallback; the catalogue entry, its limits and its measurements are
+[`ENVIRONMENT.md` §48](ENVIRONMENT.md#48-llama_qsa_prefill_pool--the-qwen4exp-derived-indexer-pools-prefill-arm-opt-in-default-off).

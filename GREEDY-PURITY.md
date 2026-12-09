@@ -3815,3 +3815,51 @@ guard is trusted on its own record rather than re-measured per change, so no gfx
 `patches/README.md` block `0003`; `TODO` #424 (closed); `scripts/gate-spec-purity.sh` (its probe + text arms are the
 gate, and they run on a 1-device gfx1151 with `--devices 0`); `benchmarks/` — the arm is small enough that its tables
 are in this entry (the numbers above are the record).
+
+## 119 (r455, block `0012`; issue #433 follow-up) — a weight TYPE is a fusion ADMISSION key, so the quantizer's floor for that type is a quality decision, and the FILE is the oracle
+
+**Claim.**  A fusion can be bit-identical to its chain and still be worth a quantizer rule, because the fusion's
+admission may depend on the WEIGHT TYPE a file ships.  The qwen4exp hyper-connection fused paths take Q8_0 or float
+hc weights; a stock K/IQ quant of Qwen4-35B-A3B writes those 168 matrices at the quant's K type, so all 80 trunk
+mixers silently run the unfused chain.  The weights are 0.3-0.6 % of the params and the KL difference is much larger
+than the size cost, so "the file is a valid Q4_K_M" is not the same as "the file is the best Q4_K_M this tree can
+produce".
+
+**Rule.**  When a fusion's admission keys on a weight type, keep that weight class at the admitted type in the
+quantizer (a floor; float targets unchanged; `--pure`/`--tensor-type` bypass), default-on.  The oracle is the
+produced FILE, never a text arm: the fused path reproduces its chain bit for bit, so the decision is invisible to
+every greedy-text gate.  The two arms are the fusion's own CENSUS on the produced file and a KLD comparison of two
+files that differ only in that type.
+
+**Numbers.**  Qwen4-35B-A3B Q4_K_M from the Q8_0 source, hc types the only difference: mean KLD 0.389487 → 0.090726
+(−77 %), same-top-p 75.294 → 87.098 %, size +0.46 %; tg128 97.97 → 111.24 on 2× gfx1201 `-sm tensor` and 113.54 →
+139.48 on gfx1100; census silent → `lowrank256-rows8`.  Full table and methodology:
+`benchmarks/2026-12-08-qwen4exp-hc-q8-floor.md`.
+
+**Record.**  This entry; `INVARIANTS.md` r455; `WORKLOG.md` 261208.003; `patches/README.md` block `0012` (and the
+mechanism side in block `0010`); `scripts/gate-hc-fusions.sh`.
+
+## 120 (r456, block `0004`; contributor PR #457) — a kernel FAMILY switch needs a point that REACHES it and a same-kernel control, and its fallback is not evidence
+
+**Claim.**  A prefill kernel family (VEC -> packed WMMA) changes the reduction order and the input precision, so its
+divergence is tuning, not a defect -- but three things make the naive measurement worthless: (a) the *fallback* path
+is bit-correct by construction, so "it fell back and the text matched" measures nothing; (b) a dispatch that needs a
+depth (gfx1201's QSA dense shortcut attends dense below `top_k + ratio - 1` = 2051 cells) reads **0.000000** at a
+short point on both arms, i.e. the kernel was never executed; (c) the point's own same-kernel noise can exceed the
+switch's divergence.  So: an **op-level** oracle at the model's own shape, a point that reaches the kernel, and a
+same-kernel reordering control on the fallback arm.
+
+**Rule.**  A new kernel family (or a new row map / packed type inside one) ships only with (1) an op case at the
+shape the model builds -- for `qsa3`, `test-backend-ops -o FLASH_ATTN_QSA` with the packed views attached, one case
+per `GQA` ratio the model set uses and per pack type; (2) `gate-prefill-logits.sh --family-switch` at a point with
+`n_kv` past the dense-shortcut threshold; (3) the control arm reported beside the candidate.  A text hash is not an
+oracle for the fallback *or* the family: the fallback is correct by construction and the family is rounding.
+
+**Numbers.**  Qwen4-35B-A3B Q8_0, 2-3x R9700, ctx 8192/chunks 10 (wikitext, base PPL 5.79): candidate (qsa3, GQA=8,
+F16 pack) **0.012641 / 95.519 %**, same-kernel control (`GGML_CUDA_QSA3=0`, `-ub 256`) **0.014361 / 95.145 %** --
+absolute limits (0.005 / 98 %) missed, candidate no worse than the control.  At `--ctx 512` the same A/B reads
+0.000000 / 100.000 % (vacuous: the dense shortcut).  Op matrix **29/29** (26 existing + 3 `GQA=8` cases, packed F16
+128/192 and BF16 192, plus the unpacked control).  Wikitext PPL 5.7876 (VEC) -> 5.7917 (qsa3), inside the +-0.071
+standard error; a 294k-token needle retrieves its code on both arms.  Throughput: 294k prefill 4238.3 vs 3725.8 t/s
+(+13.8 %), 16k `-sm tensor` 4099.5 -> 4541.1 (+10.7 %).  Record: `benchmarks/2026-12-08-pr457-review.md`,
+`WORKLOG.md` 261208.006, `TODO` #458.

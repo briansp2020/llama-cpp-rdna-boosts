@@ -261,6 +261,20 @@ carries (a replay op owns `src[6..9]`; the snapshot form passes `K` only), and s
 **Gate** `scripts/gate-glu-inplace.sh`, `gate-meta-seg-drain.sh`, `gate-seqpar.sh`, `gate-fused-probe-splits.sh`,
 `gate-node-budget.sh`.
 
+**r458 (+ r459: the tensor split) — the split-input prefetch's post-compute pass (issue #434).**  `ggml_backend_sched_prefetch_inputs` gained
+a second pass.  It had always declined a next-split input the CURRENT split produces, and that is exactly a CPU
+split's input under a routed MoE: the GPU split before it produces the routed input, so every hosted layer's copy
+fell to `copy_input`'s synchronous fallback (`ggml_backend_synchronize(source)` + a blocking copy), **16 full
+source-device drains per decoded token at `-ncmoe 8`**.  The second pass queues those same `get_tensor_async` copies
+stream-ordered after the split's compute and covers both passes with the one event the next split waits on; it also
+takes the input loop's own `hv_tensor_requires_copy` rule (an input kept in the split for the allocation's stability
+is not read) and declines a Meta backend, which plans a piecewise host read from the tensor's own split state and
+has none for a VIEW of a just-computed tensor.  `GGML_SCHED_PREFETCH_AFTER=0` is the pre-r458 arm and
+`GGML_SCHED_PREFETCH_LOG=1` is the census.  **Gate** `scripts/gate-sched-prefetch.sh`; the win is +11.2 % tg2000 on
+35B-A3B Q4_K_M `-ncmoe 8` (one device) and +1.5 % on a 2-device `-sm tensor` arm (**r459**, which also needed block
+`0012`'s planner half below), and 0 on `-ncmoe 0` / the expert-cache path
+(`benchmarks/2026-12-08-sched-prefetch.md`).
+
 **Credit** @overdoingism (the in-place GLU), @slavap (the per-copy input event on this iface).
 
 **r436 — one interface addition (issue #439).**  `ggml_backend_dev_mem_pool_separate()` + the
@@ -449,13 +463,50 @@ arch except RDNA3_0, pads only the FIRST full load (at two loads a long-K launch
 `GGML_CUDA_GRID_STALL_PAD_DEBUG=1` switch as the gfx1201 pad, because a launch-shape pad that stopped firing would
 read identical text.
 
-**Gate** `gate-stage-keepup.sh` (the carve/probe and the declined arm), `gate-graph-replay-width.sh`,
+**r453/r454 (issue #453): a `-sm tensor` split that SPANS two libraries is served by ONE of them, fast.**  Two
+defects of the per-arch split, both reachable only on a mixed-architecture box, both a regression against the
+pre-r401 fat library (the first `-sm tensor` arm silently wrong, the second a hard abort at model load), and then
+the performance half that the first fix exposed.
+(a) `ggml_backend_meta_context`'s constructor took the comm layer (`ggml_backend_comm_init`) from the FIRST simple
+device's registry and handed it every device of the split.  A comm domain indexes devices by ITS OWN table, so with
+a split over two libraries the ranks landed on the wrong GPUs (positions are only accidentally in range; the
+reporter's 2-device arm "worked" with both ranks on one GPU) and the 3-device arm aborted in `ggml_cuda_set_device`
+(`GGML_ASSERT(device >= 0 && device < info.device_count)`, a position past the one-device table that received it).
+r453 fixed the abort by refusing the comm outright; **r454 serves the split instead**, which is what makes the
+feature usable: the library that owns the most ranks resolves a foreign rank through the PUBLIC device properties
+(PCI bus id -> runtime ordinal, never through a foreign `ggml_backend_cuda_context`), runs it on a stream the comm
+creates, brackets each call with a per-device drain (it cannot order against a foreign compute stream), and uses
+the RCCL ring in **FP32** -- librccl is the only architecture-agnostic arm, so `ce`/`q8ce`/`internal` are reported
+unavailable for such a set.  Two guards learned the hard way: an **integrated** device is refused as a RCCL rank
+(librccl has no kernel for this delivery's iGPUs, and an unsupported rank HANGS in RCCL's bootstrap), and the
+collective is **probed once at init** (one 1-element reduction, synchronised), because otherwise the first real
+collective fails asynchronously after writing into the caller's tensors.  Measured on two supported GPUs with the
+diagnostic that forces the mechanics (`DIAGNOSTIC.md` §46): pp512 1605 / tg64 24.4 t/s, against the same-arch
+default chain's 2141 / 36.1, and **bit-identical text** to it -- so a cross-architecture split is exact, ~25 % off
+prefill and ~32 % off decode versus a single-architecture pair, and 12-16x faster than the generic fallback it
+would otherwise take (the reporter measured 91 t/s prefill against 1493 on the fat library).
+(b) `ggml_backend_cuda_guid()` was one constant for every variant library, and it is the identity check
+(`ggml_backend_is_cuda`) that base's cross-backend copy dispatch asks from the DESTINATION library.  Two libraries
+therefore "were" the same backend to each other and the copy-engine path took one library's `ctx->device` into the
+other's index space (a wrong-GPU drain/sync, or the same assert).  The guid now folds the library's
+`GGML_CUDA_DEVICE_ARCHES` list into its tail bytes, so a cross-library copy declines the fast path and takes base's
+generic (host-staged) one, which is correct by construction; a library that serves every visible device keeps the
+historic guid.
+(c) The device census names a device the way `-dev` does.  Each library printed `Device 0` for its own table
+position, so a two-library log read `Device 0: <V620>` next to `Device 0: <7900 XTX>` and a reader could not tell
+which GPU a line was about; it is now `Device ROCm<runtime ordinal>` (the issue #413 name) and the per-library
+total names the architecture the library serves.
+
+**Gate** `gate-stage-keepup.sh` (the carve/probe and the declined arm), `gate-graph-replay-width.sh`,**Gate** `gate-stage-keepup.sh` (the carve/probe and the declined arm), `gate-graph-replay-width.sh`,
 `gate-node-budget.sh`, `check-shlib-symbols.sh`, `check-gpu-faults.sh`, `gate-prefill-logits.sh` where a kernel moved.
 
 **Credit** @briansp2020 (the scheduler/slab/offload series, the Windows host-memory work, the r413 grid-stall pad
 arch default of PR #397), @DanoPTT (the reports
 behind the r369 transport), @Nyshone (issue #409: the Windows `path::native()` build stop), @julianlam (issue #413:
-the duplicate device names the per-arch split introduced).
+the duplicate device names the per-arch split introduced), @slavap (issue #453: the mixed-GPU `-sm tensor` abort,
+the two-command reproduction that separated the silently-wrong 2-device arm from the aborting 3-device one, and the
+follow-up measurement -- 91 t/s prefill against 1493 on the fat library -- that showed the first fix had made the
+feature correct but useless).
 
 **r436 — the CUDA/HIP answer (issue #439).**  `ggml_backend_cuda_device_mem_pool_separate` returns TRUE for a
 discrete device's VRAM (any platform) and for an integrated device under **Windows/WDDM**, where the BIOS/UMA
@@ -700,6 +751,23 @@ in `0000`, wired in `0001`) compiles it out, taking its sched fence with it beca
 @ravel7524 (the RDNA3 head-256 prefill), @jstamagal (the FA tile cap and the RDNA2 items), @RikshaDriver (the kq-mask
 buffer guards), @d32768 (masked-V and the prefill staging bound), @a-n-t-0 (the issue-#30 reproduction), @tazmaniax
 (the issue-#401 token-37 pivot and the one-header revert the r405 Q-in-registers escape answers).
+
+**r456 — the qsa3 row map is templated on the head ratio and the descriptor is 32-bit (contributor PR #457).**  Two
+independent defects in `fattn-qsa3.cu`, both found by the contributor's 1M-context Qwen4-35B-A3B profile and both
+reproduced here.  (1) `ublk` held the merged union's KV **block** ordinals in a `uint16_t` with a `0xFFFF` sentinel,
+so every block past 65,534 (262,140 tokens) aliased onto an earlier block: a 294k-token prefill measures
+**2,100,133** merged entries per launch above 65535, and the `uint32_t` / `0xFFFFFFFFu` form is what makes the deep
+context's answer reproducible.  A 16-bit negative-control build answers the same *text* on a needle arm, which is the
+finding: **no text gate can see this class** (`INVARIANTS.md` r456).  (2) `qsa3_attn_kernel` hardcoded
+`QSA3_HQ 12` rows per query (`NTILES 3`, `NROWS 48`), so the GQA=8 row map `Qwen4-35B-A3B` uses was rejected and that
+model ran the SIMT `fattn-qsa.cu` VEC kernel on every prefill; it is now `template <int HQ>` over `{8, 12}`
+(`NTILES = 2`/`3`, `NROWS = 32`/`48`), and the fused pack dequantises **F16, BF16 and now Q8_0** in-kernel from the
+natural contiguous KV view, so a `q8_0` cache no longer materialises an F32/F16 cast buffer in the graph (~4 GiB/GPU
+at 1M ctx).  Op oracle: `test-backend-ops -o FLASH_ATTN_QSA` at `hsk=256 nh=16 nh_kv=2 n_tps=128` (packed vs
+unpacked, F16 and BF16) -- the two `GQA=8` cases ship in this block, and the matrix is 29/29 on gfx1201.  The switch
+is a kernel**family** change against the VEC path, so its numerics are judged by
+`gate-prefill-logits.sh --family-switch` (`GREEDY-PURITY.md` §120, `TODO` #458): 13.8 % faster prefill at 294k
+tokens, +10.7 % at 16k `-sm tensor`, PPL 5.7876 -> 5.7917 on wikitext with the same-top-p control satisfied.
 
 ### `0005` — F3 · the GDN family
 *+4124 / −17 · 18 files · absorbed r382 03 (84 %), 12 (6 %)*
@@ -1005,7 +1073,7 @@ the decision.  Measured interleaved (3 rounds, both kill switches as the control
 16384 on gfx1100 (7900 XTX, UD-IQ4_NL, `-ncmoe 39`), **+7.4 % / +7.3 %** on 3× gfx1201 (Q8_0, `-sm tensor`) and
 **+5.4 % / +5.1 %** on gfx1151 (Strix Halo), the matcher being +2.7 %/+1.6 %, +2.4 %/+2.2 % and +1.1 %/+1.1 % of that;
 text byte-identical to the unpatched build in every arm on all three arches and draft acceptance identical to the last
-digit (17/89, same per-position rates), and the `-npl 1,4,8` batched arm +5.3 / +15.3 / +24.5 % TG with prefill flat.  **r402 (issue #407): this block owns the conv fold's alloc deps.**  The in-place
+digit (17/89, same per-position rates), and the `-npl 1,4,8` batched arm +5.3 / +15.3 / +24.5 % TG with prefill flat.  **r455 (the issue #433 follow-up, register @mrkucuk): the file-side half of this win.**  These paths admit Q8_0 or float hc weights only, so a stock K/IQ quant of Qwen4-35B-A3B left all 80 trunk mixers on the unfused chain; block `0012`'s `llama_tensor_get_type_impl` now floors a `QWEN4EXP` `hc_` tensor at Q8_0 (float and Q8_0 unchanged, `--pure`/`--tensor-type` bypass), which is what makes a stock Q4_K_M reach this block's paths.  File-level A/B (the hc types are the only difference): tg128 97.97 -> 111.24 on 2× gfx1201, 113.54 -> 139.48 on gfx1100 and 61.09 -> 65.91 on gfx1151, mean KLD 0.389487 -> 0.090726 with same-top-p 75.294 -> 87.098 %, size +0.46 %; the full record is `benchmarks/2026-12-08-qwen4exp-hc-q8-floor.md`.  **r402 (issue #407): this block owns the conv fold's alloc deps.**  The in-place
 recurrent-state exception (`gdn_conv_dst_is_state`) is what made the fold fire on qwen4exp, and its pointer comparison
 was being asked BEFORE allocation, where every tensor of a Meta (tensor-split) buffer shares one sentinel pointer — so
 the pre-allocation matcher declined the whole match and the fold registered **no deps at all**.  `gdn_conv_check` /
@@ -1196,6 +1264,10 @@ with `tests/test-qsa-multiseq-purity.cpp` (a logits oracle: derived == the uploa
 derived arm's census proving a multi-column batch, on Qwen4-35B-A3B Q8_0 and Flash-Next GSQ-IQ3_XXS).
 `INVARIANTS.md` r451, `WORKLOG.md` 261207.021.
 
+**r455 (the issue #433 follow-up, register @mrkucuk): the qwen4exp `hc_*` quantize floor.**  `llama_tensor_get_type_impl` now floors an `LLM_ARCH_QWEN4EXP` `hc_` tensor at Q8_0.  The fused hyper-connection paths (block `0010`, r432) admit Q8_0 or float hc weights only, so a stock K/IQ quant of Qwen4-35B-A3B left every one of its 80 trunk mixers on the unfused chain: more launches per decode token and a worse KL than the 0.3-0.6 % of params the Q8_0 weights cost.  The rule is the same shape as the glm5-next and raon1-mini floors: a float target (`F32`/`BF16`/`F16`) and Q8_0 are unchanged, and `--pure` / `--tensor-type` bypass it; the 84 hc norms are F32 and never reach it.  It changes what `llama-quantize` writes and no runtime code, so its oracle is the produced file: the 168 hc matrices read q4_K ×147 + q6_K ×21 on a stock Q4_K_M and q8_0 ×168 with the rule, the size moves 34396.35 -> 34554.63 MiB in the dry run (+159 MiB / +0.46 % on the written files) and `GGML_CUDA_HC_UP_CENSUS` is silent on the stock file and reads `lowrank256-rows8` on the rule file.  Measured on the pair (same source, same quantizer, the hc types the only difference): mean KLD against the Q8_0 base 0.389487 -> 0.090726, same-top-p 75.294 -> 87.098 %, tg128 97.97 -> 111.24 on 2× gfx1201 (`-sm tensor`), 113.54 -> 139.48 on gfx1100 and 61.09 -> 65.91 on gfx1151; `scripts/gate-hc-fusions.sh` PASSes with every hard arm on one text.  Full record: `benchmarks/2026-12-08-qwen4exp-hc-q8-floor.md`.  The block `0010` note carries the mechanism side.
+
+**r457 (GitHub issue #418, register @DanoPTT; upstream ggml-org/llama.cpp#33399): `build_rs` emits no node for an empty move set.**  Upstream #30139 (`7b74cb92d`) makes the recurrent readers read the cache row in place and keeps the move's `CPY` even when the move set has no rows, to hold the graph's shape constant under `GGML_SCHED_NO_REALLOC`; the `rs_z` fill and the extra-state copy were empty in the same shapes.  Each is three graph nodes per state tensor (the op and its two views) and a hybrid has one per state: Qwen3.8-27B (48 recurrent layers x `R`/`S`) reserved 4282 nodes and carried 4350 in its steady-state decode graph, against **3994 / 3483** now (-288 / -867).  Nothing on the device changes (a zero-row `CPY` launches nothing), so the cost is the graph build, which a speculator pays per step because its verify width changes the graph: `llama-bench tg128` at `LLAMA_GRAPH_REUSE_DISABLE=1` +1.2 % and `llama-server draft-mtp -np 2` +0.8 % on Qwen3.8-27B Q5_K_XL (the reporter's -1.0 % / -1.1 %).  **The input had to follow the node**: an input no node consumes is never allocated, so `rs_s_copy`'s host fill met a null buffer and aborted in `ggml_backend_buffer_is_host` on the first in-place ubatch -- the four hybrid wrappers (`mem_hybrid`, `_k`, `_iswa`, `_iswa_rel`) now share `llm_graph_input_rs::set_input_s_copy()`, the same guard `s_copy_extra` already carried.  Text is byte-identical across the switch on five arms (dense f16/q8_0 KV, the `GGML_FORCE_N_RS_SEQ=4` snapshot engine, `draft-mtp`, and a 3-device `-sm tensor` MoE), `test-recurrent-state-depth`'s FAIL set is identical on CPU / 1 GPU / 3-GPU `-sm tensor`, and `test-llama-context` reads 18/19 both sides.  `LLAMA_RS_KEEP_EMPTY_COPY=1` restores upstream's shape (`GGML_SCHED_NO_REALLOC`).  Gate: `scripts/gate-rs-empty-copy.sh` (gate 59); `benchmarks/2026-12-08-rs-empty-copy.md`; `INVARIANTS.md` r457.
+
 **Knobs** `LLAMA_KV_*` (the region/window/pool surface), `GGML_CUDA_MOE_*` where the loader decides placement,
 `LLAMA_STATE_*`, `GGML_SCHED_*` where the scheduler is asked, `LLAMA_LAZY_READER_*`.
 
@@ -1361,6 +1433,34 @@ subset into a full-vocabulary `-inf` row (`qwen4exp.cpp`, `gemma4-assistant.cpp`
 precedence is decided and where the census line is printed** — one `-lv 4` line per MTP draft context naming the arm
 that ran (runtime subset / `d2t` trim / full vocabulary) plus a warning naming the fallback when a request is declined.
 That line is the only oracle for the arm: the target verifies either way, so two arms can read identical text.
+
+**r456 — the `-sm layer` compute-buffer skew, the prefill reuse skip, and the indexer pool's prefill arm (PR #457).**
+Three separate mechanisms, deliberately recorded separately.  (1) `score_wmma_mask` / `score_wmma_weights` were
+shared across layers **by name**, while the scheduler deduplicates a split input by `hash_id(tensor)` -- the
+per-layer `ggml_view_4d` pointer -- so under `-sm layer` (where `n_copies = 4`) a zero mask was copied once per layer
+per copy slot onto every *other* device: keying the tensors by `model.dev_layer(il)` and returning the base tensor
+when the dims already match measures **1972.49 -> 625.76 MiB** of `ROCm1` compute buffer at `-c 131072 -ub 1024
+-sm layer` on 2x R9700 (the author's 1M-ctx shape is -10.73 GiB).  `-sm tensor` is one Meta device with
+`sched copies = 1`, so the defect cannot exist there and the change is inert (273.56 MiB on both builds).  (2)
+`process_ubatch` skips graph reuse for prefill ubatches wider than 65 tokens when `cparams.pipeline_parallel`: the
+reuse branch's `ggml_backend_sched_synchronize` (kept against upstream `62d6c8cb3`, D103) drains both GPUs between
+chunks while the KV bucketing keeps `can_reuse()` true across a whole prefill -- **63k prefill 3173.5 -> 4983.6 t/s
+(+57.0 %)** plus +23.5 % on a *dense* 27B at ub 256 / pp8192, so it is a generic layer-split fix, not a qwen4exp one;
+`LLAMA_PIPELINE_PREFILL_REUSE=1` restores the old behaviour (`DIAGNOSTIC.md` §47).  (3) the derived indexer pool
+(`qsa_pool` + `ggml_indexer_fill`, previously reachable only on the single-token decode append) gained a
+single-stream **prefill** arm behind a monotonicity/contiguity guard, and it ships **OPT-IN**
+(`LLAMA_QSA_PREFILL_POOL=1`, `ENVIRONMENT.md` §48): against the `mean -> rms_norm -> rope_multi` chain it replaces it
+measures mean KLD 0.0040 (f16) / 0.0055 (bf16) / 0.0061 (q8_0) at ctx 8192, because the fill kernel's arithmetic is
+the fused `INDEXER_SCORE` raw pass's, not the chain's (`TODO` #459).  Its throughput value on the delivery's own
+shapes is nil (5967.3 t/s with the pool vs 5931.5 without at 63k), so what the opt-in buys is the -563 MiB compute
+buffer and the `O(ubatch)` indexer work at 1M ctx.  The pool's **decode** arm is unchanged.
+
+**r459 — the Meta planner serves the window of a state-less VIEW (issue #434).**  `ggml_backend_meta_split_plan` now
+resolves a contiguous view whose split state is `GGML_BACKEND_SPLIT_AXIS_UNKNOWN` to its base and shifts the window,
+and the scheduler's prefetch skips a zero-byte input; together they are what lets a `-sm tensor` CPU split's input be
+prefetched instead of synchronized per input (block `0000`'s r458/r459 pass).  A non-contiguous view asserts with a
+named message rather than planning something wrong.  **Gate** `test-backend-meta-plan` (26/26), `gate-seqpar.sh`,
+`gate-meta-slot.sh`, and `gate-sched-prefetch.sh`'s section B.
 
 ### `0013` — F5/F6 · the MTP draft family
 *+1519 / −81 · 9 files · absorbed r382 02 (43 %), 13 (31 %)*
