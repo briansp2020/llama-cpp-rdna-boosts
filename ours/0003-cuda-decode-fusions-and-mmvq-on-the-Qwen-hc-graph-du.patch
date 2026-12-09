@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 8 Nov 2026 21:45:55 +0000
-Subject: [PATCH 03/36] cuda: decode fusions and mmvq on the Qwen / hc graph --
+Subject: [PATCH 03/35] cuda: decode fusions and mmvq on the Qwen / hc graph --
  dual-output mmvq leaf check, MoE gate+up+GLU over the unfilled weight copy,
  the layer-input Q8_1 carried into the routed MoE, dense GLU at the verify
  width on RDNA4, RDNA4 MoE rows per block, hc_combine_norm writes the MMQ Q8_1
@@ -71,10 +71,10 @@ mode 2: 16,800 compares, 0 differ; prod-config references unchanged.
  12 files changed, 504 insertions(+), 14 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index a91afd1577..c84ef5dbc6 100644
+index b96d4a9347..6750897709 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2049,6 +2049,8 @@ struct ggml_backend_cuda_context {
+@@ -2064,6 +2064,8 @@ struct ggml_backend_cuda_context {
      // tensor is written once and its data is immutable until the next graph.
      // Cleared at graph start; entries are also keyed by the stream they were
      // quantized on, so forked streams never read unsynchronized data.
@@ -83,7 +83,7 @@ index a91afd1577..c84ef5dbc6 100644
      struct q8_1_cache_entry {
          const ggml_tensor * src1 = nullptr;
          const void * data = nullptr;
-@@ -2062,7 +2064,14 @@ struct ggml_backend_cuda_context {
+@@ -2077,7 +2079,14 @@ struct ggml_backend_cuda_context {
          int64_t s13 = 0;
          size_t offset = 0;
          size_t size   = 0;
@@ -98,7 +98,7 @@ index a91afd1577..c84ef5dbc6 100644
      char * q8_1_arena = nullptr;
      size_t q8_1_arena_size = 0;
      std::vector<char *> q8_1_arena_retired;
-@@ -2243,7 +2252,7 @@ struct ggml_backend_cuda_context {
+@@ -2258,7 +2267,7 @@ struct ggml_backend_cuda_context {
              }
              if (same) {
                  found = true;
@@ -107,7 +107,7 @@ index a91afd1577..c84ef5dbc6 100644
              }
          }
          found = false;
-@@ -2276,6 +2285,13 @@ struct ggml_backend_cuda_context {
+@@ -2291,6 +2300,13 @@ struct ggml_backend_cuda_context {
          return data;
      }
  
@@ -121,7 +121,7 @@ index a91afd1577..c84ef5dbc6 100644
      // Stale-source-pointer guard for the on-the-fly Q8_1 quantize / fused-write launches: the
      // source read range (the tensor's own ne/nb extent) must lie within the root tensor's
      // buffer allocation.  A compute buffer that is reallocated while a cache entry still
-@@ -3116,6 +3132,41 @@ struct ggml_backend_cuda_context {
+@@ -3131,6 +3147,41 @@ struct ggml_backend_cuda_context {
      static void bf16_src1_buf_del(void * p) {
          delete (ggml_cuda_pool_alloc<nv_bfloat16> *) p;
      }
@@ -163,7 +163,7 @@ index a91afd1577..c84ef5dbc6 100644
      void bf16_src1_cache_clear() {
          pool_stack_kill(bf16_src1_cache.buf.release());
          bf16_src1_cache.src1 = nullptr;
-@@ -3176,6 +3227,12 @@ int  ggml_cuda_get_physical_device(int device);
+@@ -3191,6 +3242,12 @@ int  ggml_cuda_get_physical_device(int device);
  bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct ggml_tensor * dst);
  
  
@@ -176,7 +176,7 @@ index a91afd1577..c84ef5dbc6 100644
  // BF16 src1 cache (GGML_CUDA_BF16_SRC1_CACHE=0: off), shared by the MMB / HC producers.
  static inline bool ggml_cuda_bf16_src1_cache_on() {
      static const bool on = [] { const char * e = getenv("GGML_CUDA_BF16_SRC1_CACHE"); return e == nullptr || atoi(e) != 0; }();
-@@ -3235,6 +3292,9 @@ bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
+@@ -3250,6 +3307,9 @@ bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
                                     const ggml_tensor * ffn_gate_bias = nullptr);
  
  struct ggml_cuda_mm_fusion_args_host {
@@ -546,7 +546,7 @@ index 66fb4d5858..5892a8dc77 100644
      // guards a replay is O(nodes) and runs on EVERY graph_compute (the scheduler mints a fresh
      // `cgraph->uid` per split, so the `uid` early-out in ggml_cuda_graph_update_required cannot fire),
 diff --git a/ggml/src/ggml-cuda/hc-mix.cu b/ggml/src/ggml-cuda/hc-mix.cu
-index 5f2c9f1cb5..d16e73885e 100644
+index 017a3f20e5..95fbc207da 100644
 --- a/ggml/src/ggml-cuda/hc-mix.cu
 +++ b/ggml/src/ggml-cuda/hc-mix.cu
 @@ -2176,6 +2176,7 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
@@ -822,7 +822,7 @@ index 9cb9f8b8c7..5cc82895b4 100644
          GGML_UNUSED_VARS(use_gate, use_bias, use_gate_bias, use_scale, use_gate_scale, use_dst_gate, use_conv_input, active_glu, glu_limit, gate_bias, x_bias, x_scale, gate_scale, tmp_gate, dst_gate, conv_input, conv_states, conv_kernel_size);
      }
 diff --git a/ggml/src/ggml-cuda/mmvq-moe.cu b/ggml/src/ggml-cuda/mmvq-moe.cu
-index e562205a1d..62daa1f42d 100644
+index f9a9aeed70..468bc10389 100644
 --- a/ggml/src/ggml-cuda/mmvq-moe.cu
 +++ b/ggml/src/ggml-cuda/mmvq-moe.cu
 @@ -892,6 +892,24 @@ void mul_mat_vec_q_moe_launch(

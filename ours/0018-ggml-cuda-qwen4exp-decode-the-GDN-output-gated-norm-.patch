@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 17:00:13 -0800
-Subject: [PATCH 18/36] ggml-cuda: qwen4exp decode -- the GDN output gated norm
+Subject: [PATCH 18/35] ggml-cuda: qwen4exp decode -- the GDN output gated norm
  produced by the GDN launch's last CTA per head
 
 The GDN output gated norm (RMS_NORM over each 128-wide head row, MUL by ssm_norm, the SIGMOID(z) gate, quantized to
@@ -39,10 +39,10 @@ UD-Q4_K_XL 2K / short / MTP-2 (the verify width does not take it: the keep_rs fo
  create mode 100644 ggml/src/ggml-cuda/gdn-norm-gate.cuh
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 098072001a..390b45f60e 100644
+index 9b51bcadc4..d1e38bfc48 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1967,6 +1967,20 @@ bool ggml_cuda_fusion_disabled();
+@@ -1982,6 +1982,20 @@ bool ggml_cuda_fusion_disabled();
  #define GGML_CUDA_HC_DOWN_DONE 1024   // >= n_tokens * (hc_lr/32) of the Q8_0 hc_mix band
  #define GGML_CUDA_MOE_GLU_Q8_CNT 4096
  #define GGML_CUDA_MOE_RED_CNT 4096
@@ -63,7 +63,7 @@ index 098072001a..390b45f60e 100644
  
  struct ggml_backend_cuda_context {
      int device;
-@@ -2164,6 +2178,17 @@ struct ggml_backend_cuda_context {
+@@ -2179,6 +2193,17 @@ struct ggml_backend_cuda_context {
          return hc_q8_cnt + curr_stream_no*GGML_CUDA_HC_Q8_CNT;
      }
  
@@ -81,7 +81,7 @@ index 098072001a..390b45f60e 100644
      unsigned int * hc_down_done_counters() {
          if (hc_down_done == nullptr) {
              CUDA_CHECK(ggml_cuda_device_malloc((void **) &hc_down_done, GGML_CUDA_MAX_STREAMS*GGML_CUDA_HC_DOWN_DONE*sizeof(unsigned int), device));
-@@ -2183,6 +2208,13 @@ struct ggml_backend_cuda_context {
+@@ -2198,6 +2223,13 @@ struct ggml_backend_cuda_context {
      // GDN output norm (RMS_NORM + MUL) skipped at its node; the gate -> Q8_1 kernel computes it (ggml_cuda_gdn_norm_gate_*)
      const ggml_tensor * gdn_norm_pending = nullptr;
      int                 gdn_norm_gate_at = -1;   // the gate node that computes it

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 07:40:23 -0800
-Subject: [PATCH 29/36] ggml-cuda: the GDN output gated norm fold takes the MTP
+Subject: [PATCH 29/35] ggml-cuda: the GDN output gated norm fold takes the MTP
  verify width
 
 At an MTP verify width the rs_replay pending-row stores (views, reshapes and CPYs into the cache leaves, which the GDN
@@ -32,10 +32,10 @@ decode is flat (sky 170.1 / 170.1, hash table 158.6 / 158.6 t/s).
  3 files changed, 53 insertions(+), 3 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 0b3304d69c..c0aef315fa 100644
+index 66ec89ded6..2b5f68f8be 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2044,6 +2044,11 @@ struct ggml_backend_cuda_context {
+@@ -2059,6 +2059,11 @@ struct ggml_backend_cuda_context {
      // the window-form conv + F32 gate / beta one launch (gdn-conv.cu) in the current graph evaluation: launches that took the
      // chain, launches that did not, and the first decline's reason (GGML_CUDA_GDN_FRONT_GB_LOG=1 prints them per graph)
      int gdn_fgb_fold = 0, gdn_fgb_decl = 0, gdn_fgb_why = 0;

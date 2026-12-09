@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 9 Nov 2026 06:08:29 +0000
-Subject: [PATCH 09/36] ggml-cuda runtime: graph eviction on the active clock,
+Subject: [PATCH 09/35] ggml-cuda runtime: graph eviction on the active clock,
  queued row-block reads without per-row copies, graph chunks of 1024 nodes on
  RDNA3_0
 
@@ -48,10 +48,10 @@ Its grid stall pad on RDNA4 only (rdna-boosts PR #397) is in the release since r
  2 files changed, 145 insertions(+), 20 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index f911fdee68..4531baf334 100644
+index 6eef2e3801..3c870abb2d 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2020,12 +2020,13 @@ struct ggml_backend_cuda_context {
+@@ -2035,12 +2035,13 @@ struct ggml_backend_cuda_context {
      // graph per decode/verify width.
      std::unordered_map<ggml_cuda_graph_key, std::unique_ptr<ggml_cuda_graph>, ggml_cuda_graph_key_hash> cuda_graphs;
  

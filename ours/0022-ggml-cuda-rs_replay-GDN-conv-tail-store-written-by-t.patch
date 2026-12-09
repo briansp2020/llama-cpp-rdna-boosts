@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 19:53:54 -0800
-Subject: [PATCH 22/36] ggml-cuda: rs_replay GDN conv tail store written by the
+Subject: [PATCH 22/35] ggml-cuda: rs_replay GDN conv tail store written by the
  window-form conv launch
 
 build_conv_state_replay stores the committed conv tail as CPY(CONCAT(VIEW(win, last nw cols), VIEW(x), 1), hist_dst)
@@ -27,10 +27,10 @@ GGML_CUDA_GDN_CONV_REPLAY_TAIL=0: off.
  6 files changed, 168 insertions(+), 15 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 390b45f60e..4fb5f8e6f4 100644
+index d1e38bfc48..f8a1a74c20 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2022,6 +2022,9 @@ struct ggml_backend_cuda_context {
+@@ -2037,6 +2037,9 @@ struct ggml_backend_cuda_context {
  
      // GET_ROWS state gathers skipped in the current graph evaluation; the GDN reading them loads the cache rows itself
      std::vector<const ggml_tensor *> gdn_deferred_gathers;

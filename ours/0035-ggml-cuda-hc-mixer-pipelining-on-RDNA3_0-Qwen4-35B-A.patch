@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 8 Dec 2026 10:42:55 -0800
-Subject: [PATCH 36/36] ggml-cuda: hc mixer pipelining on RDNA3_0
+Subject: [PATCH 35/35] ggml-cuda: hc mixer pipelining on RDNA3_0
  (Qwen4-35B-A3B shapes)
 
 Three bit-identical changes to the Q8_0 hc mixer (combine -> down dots -> up + collapse) at the qwen4exp shapes
@@ -21,7 +21,7 @@ texts and acceptance, depth test, Q4_K_M and Qwen3.6 identical.  Found with AMD 
  1 file changed, 254 insertions(+), 23 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/hc-mix.cu b/ggml/src/ggml-cuda/hc-mix.cu
-index d16e73885e..4fda9c0ef4 100644
+index 95fbc207da..6e437382ac 100644
 --- a/ggml/src/ggml-cuda/hc-mix.cu
 +++ b/ggml/src/ggml-cuda/hc-mix.cu
 @@ -247,17 +247,141 @@ static __global__ void hc_mix_combine_rms_gamma(
@@ -217,13 +217,13 @@ index d16e73885e..4fda9c0ef4 100644
 +    if constexpr (BPR > 0) {
 +#pragma unroll
 +        for (int t = 0; t < NT; ++t) {
-+            lov[t] = __builtin_nontemporal_load(&lo[(int64_t) t*lo_stride_t + kb*32 + lane]);
++            lov[t] = GGML_CUDA_NT_LOAD(&lo[(int64_t) t*lo_stride_t + kb*32 + lane]);
 +        }
 +    }
  #pragma unroll
      for (int t = 0; t < NT; ++t) {
--        const float x = ggml_cuda_op_silu_single(__builtin_nontemporal_load(&lo[(int64_t) t*lo_stride_t + kb*32 + lane]) * inv_hc);
-+        const float x = ggml_cuda_op_silu_single((BPR > 0 ? lov[t] : __builtin_nontemporal_load(&lo[(int64_t) t*lo_stride_t + kb*32 + lane])) * inv_hc);
+-        const float x = ggml_cuda_op_silu_single(GGML_CUDA_NT_LOAD(&lo[(int64_t) t*lo_stride_t + kb*32 + lane]) * inv_hc);
++        const float x = ggml_cuda_op_silu_single((BPR > 0 ? lov[t] : GGML_CUDA_NT_LOAD(&lo[(int64_t) t*lo_stride_t + kb*32 + lane])) * inv_hc);
          float amax = fabsf(x);
          float sum  = x;
          amax = warp_reduce_max<32>(amax);

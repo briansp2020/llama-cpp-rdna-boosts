@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 08:29:20 -0800
-Subject: [PATCH 24/36] ggml-cuda: gfx1100 Q8_0 verify-width GEMV rows per
+Subject: [PATCH 24/35] ggml-cuda: gfx1100 Q8_0 verify-width GEMV rows per
  block (Hyperloom ws-q4d iter 1)
 
 ---

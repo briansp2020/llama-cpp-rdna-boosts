@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 17:49:24 +0000
-Subject: [PATCH 26/36] ggml-cuda: the rs_replay window-form GDN conv launch
+Subject: [PATCH 26/35] ggml-cuda: the rs_replay window-form GDN conv launch
  also runs the F32 gate / beta rows and the beta SIGMOID
 
 On a GDN layer with separate F32 ssm_alpha / ssm_beta projections (Flash-Next UD-IQ4_XS), the window-form conv launch at
@@ -53,10 +53,10 @@ unchanged (merged BF16 gate / beta: never matches).
  6 files changed, 421 insertions(+), 2 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index e863d575e7..0b3304d69c 100644
+index 6932a82908..66ec89ded6 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2041,6 +2041,9 @@ struct ggml_backend_cuda_context {
+@@ -2056,6 +2056,9 @@ struct ggml_backend_cuda_context {
          size_t  offs = 0;                       // the history within the row, bytes
          int64_t cs   = 0;                       // the history's column stride, floats
      } gdn_row_rec;

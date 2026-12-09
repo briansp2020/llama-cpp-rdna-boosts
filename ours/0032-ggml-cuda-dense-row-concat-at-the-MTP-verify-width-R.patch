@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 14:34:11 -0800
-Subject: [PATCH 32/36] ggml-cuda: dense row concat at the MTP verify width
+Subject: [PATCH 32/35] ggml-cuda: dense row concat at the MTP verify width
  (RDNA3_0, Q8_0)
 
 At an MTP verify width the shared-expert gate and up GEMVs of every layer, and the K and V GEMVs of every attention

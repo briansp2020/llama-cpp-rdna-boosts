@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 8 Dec 2026 15:45:47 +0000
-Subject: [PATCH 34/36] qwen4exp: LLAMA_QWEN4EXP_DFLASH_TAP_MIX taps the
+Subject: [PATCH 33/35] qwen4exp: LLAMA_QWEN4EXP_DFLASH_TAP_MIX taps the
  post-mix attention input for DFlash drafters
 
 A DFlash drafter conditions on the target's hidden state at its target_layer_ids. qwen4exp exports the
@@ -21,10 +21,10 @@ MTP-3 232 t/s. The tensor of layer i + 1 instead measured worse (0.15).
  1 file changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 9d6b77b70d..2b66aa1336 100644
+index aa87229fc7..43cbe5de26 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -1271,7 +1271,10 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+@@ -1302,7 +1302,10 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
          // target_layers): the tap wants the n_embd-wide mean over the hc streams, not the wide residual
          // (upstream #30927 lands the same collapse as hc_stream_mean).  Gated, so a graph that taps
          // nothing (plain decode, MTP, QSA) gains no node at all.
@@ -36,7 +36,7 @@ index 9d6b77b70d..2b66aa1336 100644
              res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
              cb(res->t_layer_inp[il], "layer_inp", il);
              ggml_build_forward_expand(gf, res->t_layer_inp[il]);
-@@ -1313,6 +1316,16 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+@@ -1344,6 +1347,16 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
  
          ggml_build_forward_expand(gf, cur);
  

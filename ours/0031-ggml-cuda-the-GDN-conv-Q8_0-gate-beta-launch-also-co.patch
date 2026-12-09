@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 08:51:54 -0800
-Subject: [PATCH 31/36] ggml-cuda: the GDN conv + Q8_0 gate / beta launch also
+Subject: [PATCH 31/35] ggml-cuda: the GDN conv + Q8_0 gate / beta launch also
  copies the pending-input gathers (MTP verify)
 
 At an MTP verify width the rs_replay GDN layer gathers its pending inputs (pk / pv / pgb on s_copy) with one
@@ -36,10 +36,10 @@ per member row instead of per chunk made the launch 14 us and decode -1.5..-2.2 
  5 files changed, 248 insertions(+), 34 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index c0aef315fa..542231825f 100644
+index 2b5f68f8be..7ac24d4e18 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1982,6 +1982,22 @@ struct ggml_cuda_gdn_ng_request {
+@@ -1997,6 +1997,22 @@ struct ggml_cuda_gdn_ng_request {
      int                 gate_skip = 0;
  };
  
@@ -62,7 +62,7 @@ index c0aef315fa..542231825f 100644
  struct ggml_backend_cuda_context {
      int device;
      std::string name;
-@@ -2041,6 +2057,16 @@ struct ggml_backend_cuda_context {
+@@ -2056,6 +2072,16 @@ struct ggml_backend_cuda_context {
          size_t  offs = 0;                       // the history within the row, bytes
          int64_t cs   = 0;                       // the history's column stride, floats
      } gdn_row_rec;
@@ -79,7 +79,7 @@ index c0aef315fa..542231825f 100644
      // the window-form conv + F32 gate / beta one launch (gdn-conv.cu) in the current graph evaluation: launches that took the
      // chain, launches that did not, and the first decline's reason (GGML_CUDA_GDN_FRONT_GB_LOG=1 prints them per graph)
      int gdn_fgb_fold = 0, gdn_fgb_decl = 0, gdn_fgb_why = 0;
-@@ -2049,6 +2075,7 @@ struct ggml_backend_cuda_context {
+@@ -2064,6 +2090,7 @@ struct ggml_backend_cuda_context {
      // exist for that form (the NG replay scan, the conv + Q8_0 gate / beta launch, its gather copies) cost nothing on
      // other models (Flash-Next's separate F32 alpha / beta projections)
      bool gdn_merged_gb = false;

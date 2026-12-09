@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 16:15:12 +0000
-Subject: [PATCH 25/36] ggml-cuda: rs_replay GDN conv reads its window from the
+Subject: [PATCH 25/35] ggml-cuda: rs_replay GDN conv reads its window from the
  cache row
 
 build_conv_state_replay gathers the history row (G1 = GET_ROWS(conv_states_all, s_copy), the whole [C*n_hist] row) and then
@@ -46,10 +46,10 @@ history gathers folded and declined (with the first decline's reason code).
  6 files changed, 335 insertions(+), 8 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 4fb5f8e6f4..e863d575e7 100644
+index f8a1a74c20..6932a82908 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2025,6 +2025,22 @@ struct ggml_backend_cuda_context {
+@@ -2040,6 +2040,22 @@ struct ggml_backend_cuda_context {
      // an rs_replay conv tail store skipped at its CONCAT (ggml_cuda_gdn_conv_tail_try_fuse) that the window-form conv launch
      // has not written yet; must be nullptr again by the next skip and at the next graph evaluation
      const ggml_tensor * gdn_tail_pending = nullptr;

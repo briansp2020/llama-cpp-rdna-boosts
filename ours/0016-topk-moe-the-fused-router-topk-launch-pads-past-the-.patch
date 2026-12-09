@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 15:24:37 -0800
-Subject: [PATCH 16/36] topk-moe: the fused router + topk launch pads past the
+Subject: [PATCH 16/35] topk-moe: the fused router + topk launch pads past the
  gfx1201 grid stall, and RDNA4 takes it with 256 experts
 
 The router + topk launch is n_experts blocks of 256 threads: 256 experts x 256 threads is the gfx1201
@@ -21,10 +21,10 @@ GGML_CUDA_ROUTER_TOPK_LOG=1 prints one line when the fold launches (device, expe
  2 files changed, 33 insertions(+), 9 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index fcf72dbfde..098072001a 100644
+index d22f08be05..9b51bcadc4 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1906,7 +1906,7 @@ static inline int ggml_cuda_rdna3_wave_stall_pad(const dim3 & grid, const dim3 &
+@@ -1921,7 +1921,7 @@ static inline int ggml_cuda_rdna3_wave_stall_pad(const dim3 & grid, const dim3 &
  }
  
  static inline bool ggml_cuda_grid_stall_pad(const dim3 & grid, const dim3 & block,
@@ -33,7 +33,7 @@ index fcf72dbfde..098072001a 100644
  #if defined(GGML_USE_HIP)
      // -1 unset: RDNA4 only (the arch test is below, so only a launch that would really pad reads the device);
      //  0: off on every arch;  otherwise: forced on every arch (an A/B or a box whose stall is not RDNA4).
-@@ -1933,13 +1933,13 @@ static inline bool ggml_cuda_grid_stall_pad(const dim3 & grid, const dim3 & bloc
+@@ -1948,13 +1948,13 @@ static inline bool ggml_cuda_grid_stall_pad(const dim3 & grid, const dim3 & bloc
      if (nblk_pad % 256 == 0 || (nblk_pad * nthr) % 65536 == 0) {
          // A one-step pad adds a multiple of 256 blocks (a grid.x that is itself one): this launch cannot be padded
          // off the stall without adding a dimension, so do not spend an empty block row on it.
@@ -50,7 +50,7 @@ index fcf72dbfde..098072001a 100644
                        site ? site : "?", grid.x, grid.y, grid.z,
                        block.x, block.y, block.z, (long long) nblk, (long long) nblk_pad);
 diff --git a/ggml/src/ggml-cuda/topk-moe.cu b/ggml/src/ggml-cuda/topk-moe.cu
-index cdc472113b..a9f806fdf6 100644
+index b78b8a8ad4..76d7b82ec3 100644
 --- a/ggml/src/ggml-cuda/topk-moe.cu
 +++ b/ggml/src/ggml-cuda/topk-moe.cu
 @@ -285,6 +285,9 @@ __global__ void topk_moe_cuda(const float *         logits,

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 19:37:10 +0000
-Subject: [PATCH 27/36] ggml-cuda: the router + topk-moe fold takes 512
+Subject: [PATCH 27/35] ggml-cuda: the router + topk-moe fold takes 512
  experts, BF16 router weights and the 2..4-token verify columns on RDNA4
 
 The one-launch router MUL_MAT + topk-moe fold (topk_moe_cuda<NE, false, true>) only took F32 routers with 64/128/256
@@ -226,7 +226,7 @@ index 8a3f5f112c..804b23466c 100644
      const ggml_cuda_mm_fusion_args_host * fusion = nullptr, const ggml_cuda_mm_fusion_args_device * gb = nullptr);
  
 diff --git a/ggml/src/ggml-cuda/topk-moe.cu b/ggml/src/ggml-cuda/topk-moe.cu
-index a9f806fdf6..f799d1eaa2 100644
+index 76d7b82ec3..d592ac6c5a 100644
 --- a/ggml/src/ggml-cuda/topk-moe.cu
 +++ b/ggml/src/ggml-cuda/topk-moe.cu
 @@ -6,6 +6,9 @@
