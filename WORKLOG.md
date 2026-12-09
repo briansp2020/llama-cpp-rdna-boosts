@@ -16,6 +16,134 @@ index below.  That is the whole roll-over: one move, one row.
 A reference written `WORKLOG.md` 261124.012 means entry `261124.012` — it is in this file if it is today's,
 otherwise look its day up in the index.
 
+## 261208.016 (r461, issue #454) -- the qwen4exp MTP h norm: the grouped per-stream form becomes the DEFAULT and upstream's whole-width form becomes the kill switch, because the form is a property of the HEAD FILE and both heads here prefer grouped
+
+**What arrived.**  Issue #454 (`@briansp2020`): after the r450 re-base their Flash-Next decode at depth dropped
+-5.9 % with identical text and lower draft acceptance (0.88 -> 0.81), and the only change in that path was D203's
+adoption of upstream's `mtp_hnorm` -- one RMS over the whole `hc*n_embd` row -- over the delivery's grouped form (one
+RMS per hyper-connection stream, then the `[hc_dim]` gamma, which is what `build_hc_mix` does).  Their A/B read grouped
+ahead **+5.3 %** on the Flash-Next head and **-3.2 %** on the old Qwen4 head, i.e. the better form looked per-model;
+their follow-up on the new Unsloth head read Qwen4 neutral.  The maintainer's direction was an environment variable so
+either form can be tried, and then, once this box's own four-axis measurement came back grouped-ahead on **both** heads,
+the grouped form as the default.
+
+**What the tree does** (block `0012`, `src/models/qwen4exp.cpp`'s `graph_mtp`): `mtp_hnorm` takes the grouped form by
+default -- `ggml_rms_norm` on the `[n_embd, hc, n_tokens]` view reduces over `ne[0] = n_embd`, i.e. per stream, and the
+`[hc_dim]` gamma then scales the flattened row -- and `LLAMA_MTP_HNORM_GROUPED=0` restores upstream's single
+whole-width reduction.  The arm taken is logged once (`qwen4exp_mtp_hnorm_grouped: MTP h norm: the GROUPED per-stream
+form ...` / `the WHOLE-WIDTH form`), because **no text can show it**: the norm is on the DRAFT's own hidden input, so a
+form can only lose or gain a proposal and never move an accepted token, which is the whole reason this is a default plus
+a kill switch and not a fix.
+
+**The measurement** (the four-axis protocol, `-n 3000`, MTP n3, 3 devices `-sm tensor`, one text hash per axis across
+BOTH forms; full record `benchmarks/2026-12-08-issue-454-mtp-hnorm.md`): Flash-Next GSQ-RCO-IQ3_S with its shared Q8_0
+head **+2.4 %** mean decode (R 93.2 -> 98.0, P 118.3 -> 123.7, C 137.5 -> 139.7, K flat), acceptance 0.486 -> 0.527 /
+0.722 -> 0.774 / 0.884 -> 0.911 / 0.992 flat; Qwen4-35B-A3B Q8_0 **+1.9 %** (143.1 -> 147.4, 154.6 -> 160.1, 193.4 ->
+196.2, 209.5 -> 210.4), acceptance 0.562 -> 0.582 / 0.664 -> 0.696 / flat on C and K.  Every axis reads ONE hash across
+the two forms and across `--spec-type none` (R `c1d34b08ebf8`, P `a45859dfe89e`, C `29b98ee7044c`, K `a87c4318b649` on
+Flash-Next; R `0d19e2033537`, P `5e8c4b72151e`, C `f97666600534`, K `a87c4318b649` on Qwen4), so a release that flips the
+default moves no target text by construction.  The Qwen4 head here was refreshed on the measurement day and reads
+acceptance 0.992 on the recall axis where D203 recorded 0.689 on the same model and shape -- the two records are not
+comparable, and a head that prefers whole-width is one `=0` away, which is why the switch stays.
+
+**New instrument: gate 61, `scripts/gate-mtp-hnorm.sh`.**  The default arm's `-lv 4` census must read the GROUPED form
+and the `=0` arm's the WHOLE-WIDTH one; `--spec-type none` == the default == the kill switch on one greedy hash per model
+(no `-lv` on a text arm); and **the two forms' draft acceptance must differ** -- two dead arms read one text and would
+pass every other check, which is the failure mode of a draft-side switch.  It SKIPs a model whose drafter never runs (and
+exits 3 if none did) rather than passing vacuously, and its first run immediately earned that: passing the Flash-Next
+head to the Qwen4 model made every draft arm fail to load, and the gate now reports SKIP for that model instead of a
+form verdict.  `INVARIANTS.md` r461, `DIAGNOSTIC.md` §3 (kill-switch class; the feature is on), `ENVIRONMENT.md` §3
+points at it, `AGENTS.md`'s gate map/table, `MANIFESTS.md` gate 61, `scripts/README.md`, `patches/README.md` block
+`0012`.
+
+**Gates.**  gate 61 **PASS** on both models (Qwen4-35B-A3B Q8_0 `3304 chars sha=0f1a0999e3a1` across plain / default /
+kill switch; Flash-Next GSQ-RCO-IQ3_S with its shared Q8_0 head), GPU journal clean over the gate's window; the whole-set
+`all` build at the tip; `check-shlib-symbols.sh` 24/24; `check-gen-docs.sh` clean (no option moves, `cbce90315`);
+`validate-set.sh` green (tree `8a8e6e9d2`, both optional artifacts re-applied strictly and their trees re-recorded);
+`gate-prefill-logits.sh` at the canonical point (**mean KLD 0.000000, same-top-p 100.000 %**).  Cross-arch: gate 61 **PASS** on gfx1100 (1x 7900 XTX, Qwen4-35B-A3B UD-IQ4_NL, `5902 chars sha=0ea4bb41e70a`) and gfx1151 (1x Strix Halo, `4931 chars sha=5156ecea2052`), same mechanism and same text across the three arms on both; recorded with them, the short single-device arm reads the whole-width form slightly ahead there (0.513 against 0.479 and 0.457 against 0.430 at `-n 300`), which is the sampling window the `-n 3000` four-axis protocol exists to remove, and it is why the switch stays: the default is a 3-device `-sm tensor` answer.  Evidence ledger rows recorded against tree `8a8e6e9d2`.  Not owed and said so: `check-offline-tests.sh` (no option, no upstream
+asserted behaviour), gate 47 (neither optional artifact patches `src/models/qwen4exp.cpp`, and check 8 proves both still
+apply strictly), `gate-hc-fusions.sh` (the trunk's hc mixers are untouched -- this norm is the MTP head's).
+
+## 261208.015 (no release, r460 untagged, issue #451) -- the CUDA/nvcc portability pass, its scoping: only the two defects that are wrong for ANY second compiler are fixed, and the hybrid HIP+CUDA build stays an unvalidated configuration that the reporter's PR can finish
+
+**What arrived.**  Issue #451 (`gyzod`): a **hybrid HIP+CUDA tree** (`-DGGML_HIP=ON -DGGML_CUDA=ON
+-DGGML_BACKEND_DL=ON`, RX 6800 `gfx1030` + RTX 3060 `sm_86`, the only arrangement in which their 30 GB MoE fits).
+Both backend targets glob the SAME `ggml/src/ggml-cuda/*.cu`, so nvcc compiles the delivery's whole backend, and it
+stopped at three blockers in the order the compiler reached them.
+
+**What the tree actually said, measured here.**  (1) `ggml_cuda_nt_load()` in `common.cuh` called
+`__builtin_nontemporal_load` unguarded, and 22+3 sites called the builtins raw.  (2) `fattn-qsa3.cu` has no
+top-level portability guard, unlike its correctly gated callers.  (3) the report's own diagnosis of blocker 3 is
+WRONG and the correction matters: `fattn-tile.cuh:437`'s `static_assert(cpy_el == GGML_CUDA_FA_Q8_CHUNK)` is not a
+"16 vs 32 byte copy contract", it is a **non-dependent** compile-time decision fed by
+`ggml_cuda_get_max_cpy_bytes()`, which reads `__CUDA_ARCH__`; that macro is undefined in nvcc's HOST pass, where the
+helper therefore answers the pre-Volta 8 bytes and `cpy_el` reads 4.  The assert rejects a good `sm_86` build from the
+host pass alone, and would equally reject a clang-CUDA one.  It is the delivery's own defect (added by block `0004`)
+and it is a latent trap for any second compiler, not an AMD-vs-NVIDIA arithmetic difference.
+
+**What changed (two classes, both HIP-neutral by construction).**  Block `0001` gains the
+`GGML_CUDA_NT_LOAD(p)` / `GGML_CUDA_NT_STORE(v, p)` macro pair: `#if defined(__clang__)` expands to the builtins
+exactly as today, `#else` to a plain access (the hint is a cache policy, never a value).  Blocks `0006`, `0007` and
+`0010` route their 22 raw load and 3 raw store sites through it (`mmvq-moe.cu`, `topk-moe.cu`,
+`moe-weighted-reduction.cu`, `concat.cu`, `dsv4-hc.cu`, `hc-mix.cu`).  Block `0004` makes the `0004` assert
+conditional on a pass where the copy width is arch-aware: `#if defined(GGML_USE_HIP) || (defined(__CUDA_ARCH__) &&
+__CUDA_ARCH__ >= GGML_CUDA_CC_VOLTA)`, so HIP still asserts and the check stays meaningful in any device pass.
+
+**Verification: the r459 ladder re-run on the new tree, plus a token-level identity proof.**  All nine gates the
+r459 tree carried were re-run here and recorded against the new tree `a11e75a68` (`scripts/gate-evidence.sh`):
+`validate-set`, `coherence`, `check-shlib-symbols`, `gate-prefill-logits` (mean KLD 0.000000, same top p 100 %),
+`gate-optional-build` (PASS at the new `optional_tree` `4200564d`), `gate-sched-prefetch`, `gate-seqpar`,
+`gate-host-pool` (13 arms, `takeover=0` under the fill faults) and `gate-meta-slot`.  The stronger statement is a
+token-level one: all seven touched TUs preprocess for the HIP configuration (`-E -P`, the build's own `flags.make`) are **byte-identical**
+before and after apart from `__LINE__` values, so the AMD device code is unchanged by construction rather than by
+measurement.  The whole-set build is green, and the coherence arm (`Qwen3.5-4B Q8_0`, 3 devices `-sm tensor`,
+`-n 48`, `ROCBLAS_USE_HIPBLASLT=0` on both, per `INVARIANTS.md` §44) reads **`220 chars sha=6ff72e08d38b`** before
+and after.  Both optional artifacts are re-cut against the new default tree (`0100` alone `aa0622ed`, `0101` alone
+`1f8c95ff`, cumulative `4200564d`) and `scripts/check-credit.sh` is green.  Nothing here is a kernel change, so no
+timing arm was re-bought; the ladder above was re-run because a PASS is a fact about a TREE and the tree moved.
+
+**Untagged, and deliberately so.**  The cut is `v18-8e821c729-r460` in `release.json`; there is no tag, no push and no
+container build.  The remaining nvcc blockers are exactly the ones this pass did NOT take, because each would either
+re-express delivery code without a measurement (`INVARIANTS.md` r383) or restructure a kernel we cannot compile for
+NVIDIA at all: `fattn-qsa3.cu`'s and `mmb.cu`'s clang vector/WMMA constructs, the ~30 new TUs with no top-level
+`#if defined(GGML_USE_HIP)`, `moe-weighted-reduction.cu`'s `moe_nt_f4` `ext_vector_type`, and the pre-Volta
+`cpy_ne`/`J_padding` question the assert no longer hides.  `TODO` #460 carries them, the scope policy in `AGENTS.md`
+now says the CUDA backend is compile-reachable but unvalidated, and the report was answered with the two fixes, the
+correction of blocker 3, and an invitation to PR the rest: this fleet has no NVIDIA device and no CUDA toolkit, so
+`nvcc` output is the one thing nobody here can produce (`TODO` #380's ruling, 2026-12-01, extended to the backend).
+
+## 261208.014 (r459 ops) -- tagged and pushed, CI green on tag and branch, the fork branch refreshed to the recorded tip, the six container tags verified, and the issue's follow-up comment posted
+
+**Release ops.**  Two block amendments in one cut: block `0000` (drop the r458 Meta declination, skip a zero-byte
+prefetch input) and block `0012` (the planner plans a state-less view's window against its base).  Each carries its
+own r459 paragraph in the commit message; the block`0012` hunk was confirmed to be in the block that OWNS the
+function (`grep '^+static bool ggml_backend_meta_split_plan('`), because r459 is exactly the kind of change that
+lands in whichever block happens to be open.  `make-patches.sh` regenerated the 19 default patches plus both optional
+artifacts (both re-cut against the new tree: `0100` tree `092b50203`, `0101` `a2f8040f7`, both-applied `ae4e5a49b`),
+`make-release.sh` recorded `v18-8e821c729-r459` (tip `4786982a9`, tree `8627496ed`), and `validate-set.sh` went green
+with the file-set reconciliation clean against r458 (new gate file + new env vars, nothing lost).
+
+**Gates on the shipped tree**, `gate-evidence.sh` rows: `gate-sched-prefetch` (its section B rewritten to REQUIRE the
+pass to fire through the Meta backend at a prefill width, 3118 after-compute inputs, one text across all arms),
+`gate-prefill-logits` on the canonical point AND on `--sm tensor --device 0,2` (**0.000000 / 100.000 %** against a
+base recorded from the r458 build, which is the arm this cut could have moved), `gate-meta-slot`, `gate-seqpar`,
+`gate-host-pool` (11/11 arms), `gate-optional-build` (`ae4e5a49b`), `validate-set`, `check-shlib-symbols`; plus
+`test-backend-meta-plan` **26/26**, `check-gen-docs`, `check-windows-portability`, `check-credit`.
+
+**Delivery repo and CI.**  `main` and the tag pushed (`6920d99a` -> `6dd6fca3`), both workflows green on the tag and
+on the branch push (`Validate delivery set` 2m30s / 2m4s, `Release patch set` 19s).  `fork-refresh.sh --build --push`
+force-with-leased `rdna-boosts` (`11fddc5a7 -> 4786982a9`) and `gh api
+repos/stew675/llama.cpp/branches/rdna-boosts` reads that SHA back.
+
+**Containers.**  The worker's 14:40 tick picked the tag up and pushed at **14:46:49**;
+`scripts/build-containers.sh --verify-only` reads all **6/6** tags PRESENT with every moving tag (`full-rocm-10.2`,
+`rocm-10.2`, `latest`) on `sha256:30f8ab02e21f`, this release's digest.
+
+**Issue #434** got a follow-up comment (both answers with the numbers, the two code pieces and why the zero-byte skip
+is its reporter's `FASTXFER` bit 1, the neutrality set, and the note that their single-card Windows configuration is
+unaffected by the r459 half).  The issue stays closed: r458 fixed their shape, r459 closes the scope hole the
+maintainer's two questions found in it.
+
 ## 261208.013 (r459 RELEASED) -- issue #434, follow-up: the tensor split had the same per-input drain, and it needed the Meta planner to serve a state-less VIEW plus a zero-byte skip (+1.5 % tg2000 on a 2-device `-sm tensor` arm)
 
 **Released as `v18-8e821c729-r459`**, tip `4786982a9671243526ffdcceb013c72822414571`, tree
@@ -91,11 +219,11 @@ tree (`c18eabd41`) and the tip (`11fddc5a7`), built the `all` profile, and force
 `rdna-boosts` (`91c23d5ed -> 11fddc5a7`) to the personal fork; `gh api repos/stew675/llama.cpp/branches/rdna-boosts`
 reads that SHA back.
 
-**Containers: OWED, not verified.**  `radiance` carries the watcher on a `*/10` cron but no watcher process was
-running when the tag landed, so the images are owed to the next tick plus its build; `scripts/build-containers.sh
---verify-only` is the read that closes this, and until it reads 6/6 with the moving tags on this release's digest
-this release's images are UNPUBLISHED in exactly the sense issue #364 records.  Do not read the cron's presence as
-a publish.
+**Containers (corrected after the fact).**  This entry first recorded them as OWED, because no watcher process was
+running when the tag landed.  That was the wrong read: `radiance` runs the watcher from a `*/10` cron, not as a
+daemon, and its log shows `13:50:02 new release v18-8e821c729-r458` then `14:01:19 pushed`.  So r458's images WERE
+published, and the lesson for the record is that "no process is running" is not evidence about a cron-scheduled
+worker: read its log, then `scripts/build-containers.sh --verify-only`.
 
 **Issue #434** was replied to (the mechanism and the census that named it, the rate table, the neutrality, why the
 transport half is not shipped, what bit 2 measured, the Meta scope, and the ask for a post-r458 arm on their box)
