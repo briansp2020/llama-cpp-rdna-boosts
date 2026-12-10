@@ -1,0 +1,5 @@
+# built probes (rebuild with the clang++ line in each source header; see README sec 13)
+arpair
+convcheck
+dmaverify
+arbytes

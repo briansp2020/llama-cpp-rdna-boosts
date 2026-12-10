@@ -24,7 +24,7 @@ the patched tree the same way the consumer workflow does:
 3. write the build-context `.dockerignore` (from `.devops/dockerignore`) and
    build with [`.devops/rdna-rocm.Dockerfile`](.devops/rdna-rocm.Dockerfile),
    an adaptation of upstream llama.cpp's `.devops/rocm.Dockerfile`
-   (adds `-DGGML_HIP_RCCL=ON`, an RDNA-only `AMDGPU_TARGETS`, and a
+   (adds `-DGGML_HIP_RCCL=ON`, `-DGGML_RPC=ON`, an RDNA-only `AMDGPU_TARGETS`, and a
    `ROCM_IMAGE_SUFFIX` switch for the `-complete`/`-full` base images).
    The ignore list is documented in the file itself: version control, build output, and the artifacts that would
    make the context unsendable (a 36 GB model shard, a 5 GB KLD base).  A pattern must never match a tracked source
@@ -36,6 +36,22 @@ the patched tree the same way the consumer workflow does:
    fork-point tag and the **release** tag (`<tag>-<release>`, r222), pass the
    release provenance as build args (`RELEASE_TAG`/`RELEASE_TIP`/`RELEASE_BLOCKS`
    become the OCI labels) and, with `--push`, push them to GHCR.
+
+## RPC: mixing a card of another vendor
+
+The image carries the RPC backend (`libggml-rpc.so`) and the **`ggml-rpc-server`** binary, both built from the
+release tag's own tree (`-DGGML_RPC=ON` in the Dockerfile; ggml's own default is OFF).  That is the supported way
+to pair an RDNA card with a card of another vendor without a hybrid build: one process per driver, joined with
+`--rpc HOST:PORT` in layer or tensor split.  The image is the same tree on both sides, so a `llama-server` from
+the image and a `ggml-rpc-server` from the image always agree.
+
+**Both ends must come from the same tree.**  The protocol version, the `ggml_op` table and the `rpc_tensor` layout
+are one shared definition per tree and never per backend, so any two binaries from this image, or from one source
+build, agree whichever backend each one serves.  A peer from a *different* tree does not: this delivery's op table
+has nine more entries and `GGML_MAX_SRC` is 12 against upstream's 10, so an `rpc_tensor` record is 320 bytes here
+against 304 there.  Upstream's handshake compares the major and minor digits only, so a stock server is accepted
+and then rejects the first request as `malformed request`.  Build both ends from the same tree; do not pair a
+release binary with a distribution package.  `INVARIANTS.md` r469.
 
 ## Images
 
@@ -152,6 +168,38 @@ What that means for a user:
   single-GPU deployment; each arch is one more compile of the `ggml-hip` target and ~390 MB in the image.
 * **A source build is unaffected**: it compiles one library for its own `-DGPU_TARGETS`/`-DAMDGPU_TARGETS`
   and links it directly (or, with `-DGGML_BACKEND_DL=ON`, ships it as the plain `libggml-hip.so`).
+* **The image also carries the collective module** (`/app/lib/libggml-multi-ar.so`, ~170 KiB for one arch and
+  ~700-850 KiB for all eleven).  It holds the collective's kernels -- the all-reduce pipeline, the 2-rank
+  single-exchange form, the N-rank copy-engine form (r468) and the two sequence-parallel slice forms (ABI 2) -- for
+  **every** arch in the image's list, and it is what lets a `-sm tensor` split that spans two architectures run its
+  collectives without RCCL and without a per-user source build (`BUILDING.md` shape B, `INVARIANTS.md` r463/r468).
+  It is not a backend: its name is
+  outside the loader's `libggml-<backend>-*` pattern, so the loader never opens it -- measured inside the image,
+  `LD_DEBUG=files` over a real `--list-devices` references it **0** times -- and the comm layer opens it privately,
+  and only for a mixed split.  Its device code is 42-46 KiB per arch, which is 0.13 % of one per-arch library, so
+  it does not move the ~2 GiB link ceiling above.  The image build compiles it in its own `build-multi-ar` directory
+  and fails the build if the module is missing (`FATAL: no libggml-multi-ar.so`), because a silently absent module
+  turns every mixed run into the slower fallback.
+* **The module must cover EVERY architecture in the image, and the build proves it in three stages.**  The module's
+  code objects are one per architecture in `ROCM_DOCKER_ARCH`, so a module that carries fewer than the image serves
+  cannot serve a split that reaches one of the others: the launch fails with `invalid kernel file` unless the
+  delivery declines it at init (it does, since r467 -- a slower split, not a dead process).  **Two releases shipped
+  exactly that**: r463 `libggml-multi-ar.so` carried `gfx1030` only (issue #453 comment 7571464162), because the
+  FIRST architecture's build directory builds every target, module included, and a later generic `.so` copy into
+  `/app/lib` replaced the eleven-arch module with that one-architecture file; and **r467 shipped it again** (issue
+  #453 comment 7585522716) from a second site of the same class -- `/app/full` was filled with `cp build/bin/*`,
+  which carries the first arch's module, and the `full` stage's `COPY --from=build /app/full /app` put it back
+  AFTER the build-stage guard had passed.  The shipped README's `llvm-objdump --offloading` on the r467 image read
+  `gfx1030` while `/app` served eleven.  The fix is one implementation with three call sites --
+  `.devops/check-module-arches.sh` -- run in the build stage, in `base` after `COPY --from=build /app/lib/`, and in
+  `full` after `COPY --from=build /app/full /app`, so the guard runs on the file that ships, after the LAST copy;
+  `/app/full` no longer carries a module at all.  The image also states its own list in the
+  `io.github.stew675.rdna-boosts.arches` label, which is what `scripts/build-containers.sh --verify-only` grades the
+  PUBLISHED module against -- it now reads the `.so` out of the image and fails on a short list, so "every tag
+  resolves" can no longer stand in for "the image works" (the r467 defect had all six tags resolving perfectly).
+  `scripts/build-containers.sh --check-module` is the cheap instrument: ~10 s of compile for the eleven-arch module
+  and the same guard, with no image build at all.  Read the number out of any image with
+  `podman run --rm --entrypoint llvm-objdump IMAGE --offloading /app/libggml-multi-ar.so | grep -oE -- '--gfx[0-9a-z]+'`.
 
 **Why the APU and RDNA2 rows are in the list.**  A device with no code object in the image is a device the
 image cannot serve -- issue #158 was RDNA2, and issue #404 was a Phoenix `gfx1102` iGPU used for a multimodal

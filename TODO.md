@@ -24,7 +24,7 @@ records it points at (`WORKLOG.md`, the campaign, the `benchmarks/` or `archive/
 **Numbers are never reused.**  `#NN` is a permanent handle: an old `WORKLOG.md` entry that cites `TODO #74`
 still means the same subject after that item is closed and removed from this file.  New items append.
 
-**Current state:** the **19-patch default set** (18 official blocks `0000`-`0017` + the temporary `0300`)
+**Current state:** the **20-patch default set** (19 official blocks `0000`-`0018` + the temporary `0300`)
 at the fork point and release id `release.json` records -- that file is the single source of truth for the
 base, the tip/tree and the counts, so this line repeats none of them.  **Block 17 (the two-arm server) remains WITHDRAWN from the delivery** (r352) and its
 repair is the standalone project `wip/prefill-decode-arms-v2/` -- **this file carries no row for that feature**
@@ -49,12 +49,11 @@ left in this file.  The r236 re-base
 
 | # | subject | kind | status |
 |---|---|---|---|
+| **470** | the mixed pair's `-sm layer` decode gap is its clock state (`INVARIANTS.md` r467, `WORKLOG.md` 261210.008), and the state that produced the recorded -12 % cannot be re-entered with a sysfs write: it needs a driver reload/reboot | correctness of a measurement (mixed pair, `radix`) | **OPEN** (2026-12-10) -- at the start of that session the arm read tg128 **0.879** of one library's with the XTX's live sclk at 3286 MHz; after pinning the level to `high` for the control (94.83 against 96.32 = **0.984**) and restoring `manual`, it read **0.987**, and re-committing the OD table (`s 1 3000` + `c`) did not bring it back (95.1, then 90.1 t/s with the live clock at 1910, then 1624 MHz).  All three states read `performance_level=manual` and `OD_SCLK 1: 3000Mhz`.  Next: after a reboot (or a driver reload), re-take the interleaved `T L L T` tg128 pair and record the live sclk WITH each rate; if 0.879 comes back, decide whether the OD SCLK override (500..3000 MHz) is a criterion of the gap, because the stock-ceiling state reads 0.987 either way.  `scripts/tune-gpu.sh --watch SEC` is the readout.  Do not quote the -12 % as a software regression meanwhile |
 | **116** | native FP8 E4M3 for RDNA4: a `GGML_TYPE_F8_E4M3` weight type plus an aiter-style `mul_mat_fp8_wmma` GEMM | performance / new type (`wip/fp8-support/`) | **PARKED** (2026-09-26) — builds on gfx1201, gate 2 fails (0.69x Q8_0) — §116 |
-| **455** | a mixed-architecture `-sm tensor` split whose second device is an **INTEGRATED** GPU faults in the split prefill on a gfx1100 box (a `mul_mat_q` page fault on the iGPU), while `-sm layer` on the same two devices is clean -- exposed, not caused, by r453's comm-domain fix (the pre-fix build aborted earlier, at load).  r454 does not touch it: an iGPU rank is now refused by the comm at init, so that box takes the same generic per-device path the fault was seen on | correctness / mixed-vendor split (`gate-arch-variants.sh` arm 8) | **OPEN** (2026-12-07) -- gfx1100 (7900 XTX) + gfx1036 (Radeon 610M), the r453 release tree, a 27B IQ3_S: `GGML_CUDA_FORCE_MMQ` untested, the build carries `GGML_HIP_NO_VMM`; the same arm on gfx1201 + gfx1036 reads clean (4B Q8_0 and 27B Q8_0 at `-ub 32`), so the difference to rule in or out is the integrated (GTT) device in the split, the i-quant tile shape, or the NO_VMM build -- §455 |
-| **457** | `--fit` (default-on) HANGS on a mixed-architecture box whose device list puts an architecture the ROCm install has no kernel for first: `common_fit_params` builds its trial context and the iGPU it tried spins in a kernel after `[FATAL ERROR]: HIP failure: 'invalid device function'`, so llama-cli never reaches model load.  `-fit off` avoids it, and a card first in `-dev` avoids it | robustness / startup (common `--fit`, block `0001`'s device census) | **OPEN** (2026-12-08, found while validating issue #453) -- reproduced here with `-dev ROCm3,ROCm0` (iGPU first) on the 4B Q8_0; `-dev ROCm0,ROCm3` is clean, and `-fit off` is clean in both orders, so the fix is either to skip a device the trial cannot run on (decode / gate must then say so) or to bound the trial -- §457 |
+| **455** | a mixed-architecture `-sm tensor` split whose second device is an **INTEGRATED** GPU faults in the split prefill on a gfx1100 box (a `mul_mat_q` page fault on the iGPU), while `-sm layer` on the same two devices is clean -- exposed, not caused, by r453's comm-domain fix (the pre-fix build aborted earlier, at load).  r454 did not touch it (an iGPU rank was refused by the comm at init there, so that box took the generic per-device path the fault was seen on), and **r463 changes which path reaches it**: the refusal retired with r454's RCCL branch, so an iGPU is a collective rank again and that shape is now served by the collective module or by `mixedce` -- re-enter by re-running the arm on the r463 tree, because the pre-fix path it was seen on no longer exists | correctness / mixed-vendor split (`gate-arch-variants.sh` arm 8) | **OPEN** (2026-12-07) -- gfx1100 (7900 XTX) + gfx1036 (Radeon 610M), the r453 release tree, a 27B IQ3_S: `GGML_CUDA_FORCE_MMQ` untested, the build carries `GGML_HIP_NO_VMM`; the same arm on gfx1201 + gfx1036 reads clean (4B Q8_0 and 27B Q8_0 at `-ub 32`), so the difference to rule in or out is the integrated (GTT) device in the split, the i-quant tile shape, or the NO_VMM build.  **RE-MEASURED ON r463 (2026-12-09, `fingon`, the r463 release tree rebuilt there: tip `1de847b36`, tree `a5518b84`, both views + the module): the fault REPRODUCES and the row's three candidates are now ANSWERED, none of them is it.**  (a) The weight type is not the trigger: `Gemma4 12B Q8_0` faults on the same split too (1 of 2 tries), and the faulting kernels span four templated instantiations (`mul_mat_q<...,48>`, `<...,64>`, types 8/19/23), never one tile shape.  (b) `GGML_HIP_NO_VMM` is not the trigger: a NO_VMM build of the same tree faults the tensor split **2 of 2** and is clean on `-sm layer` 2 of 2, while the VMM build faulted `-sm layer` once.  (c) It needs TWO devices: the iGPU alone is clean at `-ub 32/64/128/256` (4 of 4).  (d) A SMALLER ubatch makes it MORE likely, not less: `-ub 32` faulted **3 of 3**, `-ub 64` 3 of 8, so it is not a wide-prefill-only shape.  (e) The transport does not decide it: the module arm passed and failed, and the `mixedce` and butterfly arms each passed.  Every abort is the same line: `Memory access fault by GPU node-2 ... kernel: void mul_mat_q<...>` at `GPU index: 1`, during prompt processing at ~89 % of a 534-token prompt, with `-c 1024 -b 256 -ub 64 -f prompts/recall.txt -n 8 -dev ROCm0,ROCm1 -sm tensor -ts 1/1` (7900 XTX = ROCm0, Raphael iGPU = ROCm1).  **It is a gfx1100+iGPU defect**: the same shape is clean on gfx1201 + gfx1036 here.  Next discriminators, in order: a build with `-DGGML_CUDA_NO_PEER_COPY` (a COMPILE-TIME define, not an env switch: at `ggml-cuda.cu:2957/2987/12052/14740` a cross-device copy declines instead of issuing a peer copy), `HSA_XNACK=0`, and `GGML_SCHED_PIPELINE=0`.  **The mechanism this points at**: the delivery's only peer-copy admission test is `ggml_cuda_slab_peer_copy_ok()`, and it scans the SLAB arenas' grant masks, so a split's activation copy between ordinary buffers is not covered by it.  The meta backend's per-device split copies and every `cudaMemcpyPeerAsync` on the split path therefore issue on a pair the driver's grants may not cover, which is exactly the APU case (a dGPU reading or writing the iGPU's GTT system memory).  Fix candidates, in order: treat an INTEGRATED rank as not peer-copyable and route its copies through the existing host bounce (`ggml_cuda_peer_copy_staged`); add a system-scope fence at the exchange for an integrated rank; and, as the safe stance if neither holds, refuse `-sm tensor` when a rank is integrated and print a census line naming `-sm layer` (what r454 did; it was deleted with its RCCL branch and is independent of RCCL).  **Note the runtime precondition: `LD_LIBRARY_PATH` must name the build's ROCm** (`scripts/rocmlib.sh`), or `fingon`'s `/usr/lib64` ROCm 7.2 runtime is loaded instead of 10.2 and every arm segfaults inside `libamdhip64.so.7.2.53211` before any test begins -- that is a host misconfiguration, not this defect.  `#457` does NOT reproduce on `fingon` (`--fit` on with the iGPU first runs clean, and the fit trial is confirmed engaged at `-lv 4`): it needs a ROCm install with no kernel for one of the listed arches, which is `soar`'s shape -- §455 |
 | **460** | the CUDA/nvcc portability of `ggml/src/ggml-cuda/`: two construct classes are fixed (the non-temporal builtins, the pass-dependent `static_assert`), and the REST still stops an `nvcc` build of the backend -- the clang vector/WMMA TUs (`fattn-qsa3.cu`, `mmb.cu`, `mmvq-wmma.cu`, the `_Float16`/`ext_vector_type` fragments), the ~30 new TUs that carry no top-level `#if defined(GGML_USE_HIP)`, `moe-weighted-reduction.cu`'s `moe_nt_f4`, and the pre-Volta `cpy_ne`/`J_padding` copy-width question that block `0004`'s assert no longer hides | portability / non-AMD backend (issue #451, blocks `0001`/`0004`/`0006`/`0007`/`0010`) | **WAITING** (2026-12-08) -- no NVIDIA device and no CUDA toolkit in this fleet, so no `nvcc` output can be produced here (`TODO` #380's ruling extended to the whole backend); the reporter has the box and offered a PR, and issue #451 is closed on that basis -- §460 |
-| **458** | **qsa3's packed-block WMMA prefill is not the VEC QSA kernel's numbers, and no gate owns that comparison**: reaching qsa3 at `GQA=8` (`Qwen4-35B-A3B`, PR #457 opt 4) reads **mean KLD 0.012641 / same-top-p 95.519 %** at the canonical Qwen4 prefill-logit point against its `GGML_CUDA_QSA3=0` (VEC, F32) arm -- outside the 0.005 / 98 % limits -- and clears only the `--family-switch` calibration, where a same-kernel `-ub 256` reordering of the fallback arm reads **0.014361 / 95.145 %** (candidate no worse than the control, and the point's own floor is larger than the effect being judged).  qsa3 packs K/V to F16 (`_Float16`) and runs the QK/PV products on WMMA F16 inputs, where the VEC path reads the cache at its own type in F32; nothing in `MANIFESTS.md` or the `AGENTS.md` gate table covers a qsa3-vs-VEC comparison, and qsa3 was unreachable at `GQA=8` before PR #457, so no existing point could have measured it | delivery numerics / gate coverage (the qwen4exp prefill kernel family) | **OPEN (issued 2026-12-08, during the PR #457 review; narrowed at r456)** -- the op arm SHIPPED with the feature: `test-backend-ops -o FLASH_ATTN_QSA` now carries the `GQA=8` packed F16 128/192 and BF16 192 cases beside the contributor's kernels, and the matrix is 29/29 on gfx1201 (the packed `GQA=12` cases still pass, so the `HQ` templating did not disturb them).  What is still owed: a packed **`Q8_0`** case (the new fused pack kernel has no oracle at all -- the existing cases cast to F16 in the graph, so a Q8_0 fixture needs the natural view built as the cache, not a cast), and a **confident in-domain point** (a `prompts/kld-corpus-*` file) so the family-switch arm has a control smaller than the effect.  Until then `AGENTS.md` -> *Pick the gate* names the op matrix as the oracle and `GREEDY-PURITY.md` 120 records the calibration.  **Closes when** both are done and a family-switch arm passes at the confident point, recorded in `WORKLOG.md`.
-| **459** | the derived indexer pool's **`indexer_fill_kernel` is not the per-op chain's numbers**: on Qwen4-35B-A3B the pool path reads **mean KLD +0.0040 (f16) / +0.0055 (bf16) / +0.0061 (q8_0)** against the `mean -> rms_norm -> rope_multi` chain it stands in for, so PR #457's prefill extension of the pool **fails the 0.005 limit at the PR's own cache type** (q8_0).  Not the increment (a forced full `[0, n_bid)` refill each step reads the identical number), not the delivery fusions (`GGML_CUDA_DISABLE_FUSION=1` on both arms: 0.003834), not hipBLASLt (the pinned arm reproduces at 0.006457): the difference is inside the kernel's own pass 1-3 replication.  Its header asserts equivalence to the fused `INDEXER_SCORE` **raw pass**, and `INDEXER_FILL` has no `test-backend-ops` case and no CPU reference, so chain-equivalence has never been measured | delivery numerics / kernel equivalence (the qwen4exp derived cache, blocks `0012`/`0014`) | **OPEN (issued 2026-12-08 at the PR #457 review; contained at r456)** -- the prefill arm now ships **OPT-IN** (`LLAMA_QSA_PREFILL_POOL=1`, default off), so the delivery default reads **0.000000 / 100.000 %** against the chain at f16 and q8_0 and no consumer gets the divergence; the opt-in keeps the -563 MiB compute buffer and the `O(ubatch)` indexer work at 1M ctx, at a measured throughput cost of nothing (63k `-sm layer`: 5931.5 t/s without the pool vs 5967.3 with it).  What is owed is the exactness: an `INDEXER_FILL` op case with a chain-reference fixture (the instrument that would have caught it -- the op has no `test-backend-ops` case and no CPU reference today) plus a pass-by-pass bisect of pool / norm / rope against the `mean -> rms_norm -> rope_multi` chain.  The decode arm compares against the fused `INDEXER_SCORE` raw pass (same theta/norm code), so it cannot see this class either, and its byte-identical-to-the-chain claim is what this measurement contradicts.  **Closes when** the op case exists and the prefill arm reads 0.000000 with the pool ON.
+| **464** | `scripts/gate-fusion-alias-copy.sh` arm A's fused-vs-chain KLD is **RED identically on the r464 and r465 trees** (Qwen3.6-35B-A3B UD-Q4_K_M, `-ub 14`, `NCMOE=99`, the gate's own pins): mean KLD **0.002778 / same-top-p 95.276 %** against the r340 record's 0.000002 / 100.000 %, while the fused text anchor `3fab4da87774` passes on both.  The r340 oracle is stale at this shape: `GGML_CUDA_DISABLE_FUSION=1` no longer builds the chain it built then (every default-on fold added since r340 changes its kernel selection), and 0.002778 sits close to the gate's own same-kernel control (0.003746 / 93.701 %), which is the "placement selects the MoE kernel set" class | correctness / gate reference (delivery) | **OPEN** (2026-12-09) -- re-derive the KLD oracle at this shape on a known-good tree (record a chain base from a build whose `DISABLE_FUSION=1` arm is the r340 chain), or pin the chain's kernel set; it does NOT gate r465 because it reads the same on both trees -- §464 |
 | **363** | `-of`/`--optional-features` exists with ONE tag (`tp-ffn-even`); the delivery's other env-only opt-in features are still environment-only, so a user who reads `--help` still cannot find them | tooling / docs (delivery) | **OPEN** -- migrate them one at a time: add the row to `common_optional_features()` with its switch, confirm the tag produces exactly what the env var produces (the arm `gate-ffn-even-split.sh` C-section runs), and delete the row if the feature gets a first-class option; candidates are the opt-in switches `ENVIRONMENT.md` already marks as such (§4 `LLAMA_KV_N_PAD_MIN`, §7.6 `--wmma-verify`-adjacent switches are options already, §1.2's arena knobs, block 14's `LLAMA_KV_SPILL_RAM_PCT`); §363 |
 | **378** | the `wip/prefill-decode-arms/` two-arm server **corrupts output under heavy concurrent load**: the maintainer reproduced a corruption on 2026-11-24 by pushing it hard (pair ON, concurrent prefill + decode; the candidate otherwise passes its own crash/state/text/gate ladder).  No reproducer, no captured failing run and no localisation yet -- this is the campaign's last known open defect and it is why the artifact ships as BETA | beta candidate / correctness | **OPEN -- TWO SUSPECTS, one now fixed.**  **SUSPECT 1 (r363): block 14's attendance pool served STALE K/V after any batch that wrote the KV mirror without resolving through it (a prefill chunk, the QSA dense/shortcut arm) — i.e. exactly a slot re-prefilling cells another slot left resident, which is what a pair under concurrent prefill + decode does constantly.  The pool WAS ON in the corruption run: `LLAMA_KV_REGION_POOL=N` (`--kv-region-pool N`) is the same switch as `--kv-attendance-pool on` (the numeric size is IGNORED since r247, the placement is not), and this box's Flash-Next IQ4_NL `runme` sets `LLAMA_KV_REGION_POOL=32768`.  It is FIXED in block 14 (r363, `ggml_kv_pool_drop`, GitHub PR #369) and the pool ALONE is measured to corrupt an answer (225-228 M VERIFY mismatches on the r362 tree, 0 with the fix, gfx1201 and gfx1100) — see §378.**  SUSPECT 2 is the pair itself, still needing a REPRODUCER first (the shape, the request pattern and the symptom are not recorded beyond "pushed hard"); then the usual split: text/KLD oracles on the same shape, the gate that owns the mechanism, and `INVARIANTS.md` for the fact.  **AND AS OF THE r369 PORT (2026-11-27, `WORKLOG.md` 261127.023) THE PAIR NO LONGER SHARES THE STAGED TRANSPORT** -- `llama_context_disable_staged_transport()` puts both arms on the plain whole-table/gather transport because r369's pipeline slots, transport region and Meta ring are backend state booked per scheduler -- so the slot-aliasing and the release race are gone *by construction*, which removes a whole candidate mechanism for a two-arm-only corruption (a re-test should start from the ported artifact; nothing published was ever affected, and the port also measures 33 % faster prefill on the pair's host-expert arm).  Re-entry: any pair run that returns text differing from the single-context server at the same seed, or a `state-split`/`arms` gate failure that is not reproducible on the pair-off arm |
 | **379** | `ggml_cuda_try_fuse` still costs ~7 ms per `graph_compute` on the 27B (~890 calls) even with the GDN norm-gate fold switched OFF: *other* matchers count readers over the whole graph too, and every count is a full node walk | performance / host time (delivery) | **OPEN** -- take the reader counts ONCE per graph (a per-graph `count_uses` cache, or a single pass that fills every tensor's count) and let the matchers read it instead of walking. It is a matcher-design change, not a fold: it must keep every matcher's decision identical (the r355 instrument -- re-run the pre-change matcher at every accept site and compare -- is the cheap oracle), and it pays only where the node loop runs (`GGML_CUDA_DISABLE_GRAPHS=1`, prefill, verify, recapture). Left out of PR #361 for that reason; `archive/work/gdn-norm-gate-once/`, `INVARIANTS.md` r355 |
@@ -395,7 +394,7 @@ line showing it engaged (it prints why it declines today, which makes the contro
 
 A `fattn-mma-f16-instance` TU is the WMMA prefill FA kernel with its Q x KV tiling comptime-fixed — the specialisation
 that makes it fast at run time and the most expensive thing in the tree to compile.  The delivery's set is *typed per
-(K,V) pair* (five diagonal pairs in the image, nine in a source build since r404) and carries two families upstream has none of (the band arm; QSA/GQA-6
+(K,V) pair* (five diagonal pairs in the image, seven in a source build since r433, nine from r404 to r432) and carries two families upstream has none of (the band arm; QSA/GQA-6
 outside `template-instances/`).  That is 2.8x in count and 9x in the dominant family, which is why a single-arch build
 is ~10 min where upstream is ~2.  The container then multiplies it by its `--offload-arch` list: 15 arches in one
 `clang` invocation is the ~70 min per-image pass on 16 cores.
@@ -463,6 +462,40 @@ paid that cost again.  Decide the whole set of Dockerfile knobs **before** start
 flight, finish it rather than editing under it: measure, then change once.  (A `patches/` change such as the
 `GGML_CUDA_FA_QUANTS` narrowing in `#411` is not even an option mid-release -- it is a re-cut, which is why it landed
 at r401, the first moment the tree was not being shipped.)
+
+## 468. A speculator's text at ~35 % expert-cache residency is not reproducible run to run — on stock r470 as well (FOUND 2026-12-10 during the PR #443 assessment)
+
+**The finding.** With `MOE_EXPERT_CACHE_MIB=8192` per device (about 35 % of the cache-managed expert set) on
+Qwen3.6-35B-A3B Q8_0 (`-sm layer -c 32768 -b 2048 -ub 2048 -ctk/-ctv f16 -fa auto -ncmoe 24
+--limit-host-experts 8`, `MOE_EXPERT_HEATMAP=load`, `ROCBLAS_USE_HIPBLASLT=0`, prose prompt, greedy
+`--seed 42`), two runs of the SAME build read different texts: `e8a81d5f6f52` / `9e4d95dad60c`.  At
+`MOE_EXPERT_CACHE_MIB=12288` and at the auto arena (both ~59 %) the same arm reads `92021e56ee6e` twice, so the
+class is **pressure-thresholded**.  It is **pre-existing**: the arms above are the stock r470 build, and it is not
+the promoted r471 decay change (that change is a residency-policy unit change and reads text-identical wherever the
+arm reproduces).
+
+**What it is NOT (each measured).**  Not the speculator's numeric purity in general: **plain decode
+(`--spec-type none`) is stable at the same 8 GiB arena**, 3/3 `92021e56ee6e`.  Not placement-by-policy: the eager
+`GGML_MOE_DEVREMAP=0` arm at 8 GiB made the SAME residency decisions to the digit (`hits=356122 fills=8733
+colds=15857`) and still diverged.  Not graph capture: `GGML_CUDA_DISABLE_GRAPHS=1` diverges too.  Not the CPU: the
+`ROCm_Host` compute backend (64.23 MiB) is present at EVERY arena, including the auto one where the arm is stable.
+
+**The leading class.** With the census and the draft-acceptance counts identical (`0.68228`, 335/…) and the tokens
+different, the values themselves move inside a run: a **value-path race under heavy fill pressure** — a read that
+is not ordered against the fill that produces its bytes (the take-over/fill-promise family, or an event the fill
+path does not wait on).  At 12 GiB almost no fills happen, which is why the arm is stable there.
+
+**What it needs.** An instrument first, because no current gate reaches it: a `gate-host-pool.sh` arm at a
+~35 % arena with the speculator armed and a generation long enough to cross thousands of fills (the gate's own arms
+run 32 tokens and do not reproduce it).  The oracle is "N repeats of ONE build read one text" — not a cross-build
+diff, which cannot see a race.  Then the fix belongs to the fill/take-over path (the two promise sites are
+`INVARIANTS.md` r445's neighbourhood).  Re-entry: a repeat-spread at a budgeted arena on any MoE model with
+`draft-mtp`, which is also the condition under which a residency arm may be quoted as text-neutral at all.
+
+**Why it is filed rather than fixed here.** It is not caused by the change under assessment, it does not affect the
+delivery's default (auto/covering arena) or its gates, and fixing it is its own campaign with its own validation —
+but **it is a correctness defect, not a tuning matter**: a consumer who budgets a small arena and runs `draft-mtp`
+gets a different answer per run.
 
 ## Accepted limitations (deliberately not fixed — do not re-report)
 
@@ -936,6 +969,26 @@ shape, and the iGPU is not an architecture this delivery validates (the 610M is 
 gate arm that covers the fixed defect (arm 8) SKIPs on a box whose ROCm has no kernel library for the second
 arch and PASSes on the one box this delivery can vouch for.
 
+## 464. `gate-fusion-alias-copy.sh`'s fused-vs-chain KLD is stale at its own shape (red identically on r464 and r465)
+
+Arm A compares the default tree's prefill logits to the `GGML_CUDA_DISABLE_FUSION=1` chain at `-ub 14` on
+Qwen3.6-35B-A3B UD-Q4_K_M (`-ncmoe 99`).  On 2026-12-09 it reads **mean KLD 0.002778 / same-top-p 95.276 %** (limit
+0.001 / 99.9 %) **on the r464 build and on the r465 build alike** (both runs: the same numbers to the digit, fused
+text anchor `3fab4da87774` on both), so the divergence is a property of the two graphs, not of any change in r465.
+
+Why the oracle is stale: the r340 record (0.000002 / 100.000 %) describes a chain that no longer exists -- every
+default-on fold landed since (r437's conv replay form, r441's merged gate_beta / PLE-from-concat / shared-expert
+gate, r442's MTP vocab, r451's QSA derived visibility, r463's collective module, and this release's five GDN folds)
+changes which kernels the *unfused* arm reaches, so `DISABLE_FUSION=1` is not the same chain.  The measured value is
+close to the gate's own same-kernel reordering control (0.003746 / 93.701 %), i.e. the "placement selects the MoE
+kernel set and the sets are not bit-identical" class (`GREEDY-PURITY.md` §89), not corruption: the text anchor and
+the trace arms (fill-fault, alias copy, cache-on) pass.
+
+Re-entry: re-derive the KLD oracle at this shape (a chain base recorded from a tree whose `DISABLE_FUSION=1` arm is
+the r340 chain, or a pinned kernel set), then either restore the 0.001 limit or record the new one as the shape's.
+Do not weaken the limit without the re-derivation: the control's 0.003746 is what separates this class from a
+materially different prefill.
+
 ## 457. `--fit` hangs when its trial reaches a device this ROCm has no kernel for
 
 **The finding (r454 validation, 2026-12-08).**  `llama-cli ... -dev ROCm3,ROCm0` (iGPU gfx1036 first) on any model:
@@ -984,76 +1037,21 @@ green/red per push, and is the reason this row is WAITING on a compiler rather t
 the bargain is held by the two rules in `INVARIANTS.md` and the scope policy in `AGENTS.md`; the review is a build,
 `scripts/validate-set.sh` and the AMD ladder, since no AMD line can change from a `#if defined(__clang__)` branch.
 
-## 458. qsa3 against the VEC QSA kernel is a numerics family no gate owns (issued at the PR #457 review, 2026-12-08)
+### #461
+**The MTP draft-vocab ORACLE: pick the subset size from the MODEL at load time, not from the user's guess** (r464, the
+maintainer's design, PR #442's follow-up).  Today a consumer chooses `--spec-draft-mtp-vocab N` by hand and the only
+guidance is "it pays when `N * n_devices < the head's row count`" plus the r464 per-request fallback, which covers the
+mistake at run time.  The campaign: analyse the model's weights (the LM head's row count and type, the tokenizer's
+merge ranks, which scripts the covered ids decode to) at load time and choose `N` for the layouts the box serves -- so
+the option becomes a default rather than a knob.  Campaign doc: [`wip/mtp-vocab-oracle/`](wip/mtp-vocab-oracle/README.md).
+A block amendment is a maintainer decision; nothing here is scheduled.
 
-**The measurement.**  PR #457's opt 4 templates `qsa3_attn_kernel<int HQ>` so the packed-block WMMA prefill path
-reaches `GQA = 8` (`Qwen4-35B-A3B`); before it, `QSA3_HQ 12` in the support predicate rejected every `GQA=8`
-qwen4exp batch, so those prefills ran the SIMT VEC kernel in F32.  On the r455 tree with that patch applied:
+### No handle — the model scan's known limits (block `0018`, r469) — accepted, not defects
 
-```
-LLAMA_PPL=<patched>/bin/llama-perplexity ./scripts/gate-prefill-logits.sh \
-  --model /llm/models/Qwen4/35B-A3B/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf \
-  --device 0,1,2 --ctx 8192 --chunks 10 --record --ab "GGML_CUDA_QSA3=0" --family-switch
-
-candidate (qsa3, default)             mean KLD = 0.012641   same top p = 95.519 %
-control (same kernel, VEC arm, -ub 256) mean KLD = 0.014361   same top p = 95.145 %
-```
-
-**Why the point cannot decide it, and the trap that hides it.**  A same-kernel ubatch reordering on the fallback
-arm moves both metrics further than the switch does, so the wikitext point's floor is larger than the effect being
-judged: `--allow-control-pass` would accept the switch on exactly the rule `#377` accepted the Flash-Next bf16 wire
-on, and neither reading is evidence.  The trap is one point lower: at `--ctx 512` the *same* A/B reads
-**0.000000 / 100.000 %** on both arms, because gfx1201's dense shortcut (`n_kv <= top_k + ratio - 1` = 2051 cells)
-attends dense and builds no score at all -- qsa3 is never reached, so a canonical-point-only check passes an
-unmeasured kernel.
-
-**What is owed.**  An op-level oracle is the only class-wide instrument: `test-backend-ops -o FLASH_ATTN_QSA` at
-`hsk=256 nh=16 nh_kv=2` with the packed (qsa3) arm against the reference, which also covers the fused `Q8_0`/`BF16`
-pack kernels; and a confident in-domain point (`prompts/kld-corpus-*`, the reason `kld-corpus-35b-in-domain.txt`
-exists) so the family-switch control collapses to a number smaller than the effect.  If the PR is accepted,
-`AGENTS.md` -> *Pick the gate* gains the row ("a qsa3 `ATTN`/pack change, or reaching a new `GQA`") and the op arm
-becomes the gate's non-vacuity check; a qsa3 change also moves the *whole* prefill class of every `GQA=12` model,
-so the row is not PR-#457-specific.
-
-**Progress at the review (2026-12-08).**  The op arm was run: `test-backend-ops -o FLASH_ATTN_QSA` is **26/26** on
-the patched tree (the existing packed `GQA=12` F16/BF16 cases still pass, so the `HQ` templating did not regress
-them), and **29/29** with three locally added `GQA=8` cases -- packed F16 (128 and BF16 192) and unpacked F16 --
-which is the first measurement that clears the kernel itself.  So the divergence is the *point's* sensitivity, not
-a qsa3 defect; what remains owed is (a) those `GQA=8` cases committed, (b) a packed **`Q8_0`** case (the PR's new
-fused pack kernel has no oracle at all), and (c) the confident in-domain KLD point.
-
-## 459. The derived indexer pool's fill kernel is not the per-op chain's numbers (issued at the PR #457 review, 2026-12-08)
-
-**The finding.**  PR #457 extends the derived indexer pool (the per-layer F32 `qsa_pool`, filled by
-`ggml_indexer_fill` and previously reached only on the single-token decode append) to single-stream **prefill**,
-where the reference is not the fused `INDEXER_SCORE` op but the per-op chain `get_rows -> mean -> rms_norm ->
-rope_multi`.  Against that chain the pool is not an exact fallback:
-
-```
-LLAMA_PPL=<build>/bin/llama-perplexity ./scripts/gate-prefill-logits.sh \
-  --model /llm/models/Qwen4/35B-A3B/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf \
-  --device 0,1,2 --ctx 8192 --chunks 10 --kv {f16,bf16,q8_0} --pin "ROCBLAS_USE_HIPBLASLT=0" \
-  --ab "LLAMA_QSA_PREFILL_POOL=0"
-
-f16    mean KLD 0.004038   same top p 98.325 %   (PASS, at the limit)
-bf16   mean KLD 0.005485   same top p 97.499 %   (FAIL)
-q8_0   mean KLD 0.006066   same top p 97.363 %   (FAIL -- the PR's own cache type)
-```
-
-**What it is not.**  Three arms isolate it, and all three keep the number: a forced full `[0, n_bid)` refill on
-every step (identical 0.004038, so the *increment's* range bookkeeping is innocent), `GGML_CUDA_DISABLE_FUSION=1`
-on both arms (0.003834, so no delivery fusion -- the Q8_1 pre-quantize of the chain's normed keys was the first
-suspect and is refuted), and the hipBLASLt pin (0.006457, reproducing the unpinned 0.006066).  The remaining
-candidate is the fill kernel's own pass 1-3 replication of the chain's arithmetic.  Its header claims equivalence
-to the fused **`INDEXER_SCORE` raw pass** -- not to the chain -- and there is no `INDEXER_FILL` case in
-`test-backend-ops` and no CPU reference for the op, so chain-equivalence has never been measured by anything.
-
-**Why the review's fix is the opt-in, not a kernel rewrite.**  The prefill extension's measured throughput value on
-the delivery's own shapes is **zero**: `-sm layer` 2 devices 63k prefill 5967.3 t/s with the pool versus 5931.5
-without (the author's own ladder shows the same sign: 4,265 without the pool vs 4,169 with it at 54K), and
-`-sm tensor` 16k 4510.3 vs 4541.1.  Its real value is the **-563 MiB** compute buffer and the `O(ubatch)` indexer
-work at 1M ctx.  So the prefill pool ships as an explicit opt-in (`LLAMA_QSA_PREFILL_POOL=1`, default off), the
-default reads **-0.000000 / 100.000 %** against the chain at f16 and q8_0, and nothing measurable is given up.
-Making the kernel exact is owed, and it is the *decode* path's contract claim that needs re-reading when it is
-done -- the decode arm compares against the fused score (which shares this kernel's theta/norm code), so it cannot
-see this class.
+The GGUF scan's metadata caps are **per value**: a payload split over many keys passes.  A tail read from an open
+`FILE` is not checked (`llama.h` allows a GGUF embedded in a larger file).  The template scan samples **six shapes of
+conversation**: a condition on a conversation none of them has (seven messages, a tool name, the date) passes, and the
+TTS template gets the source rules only.  These are documented in `DIAGNOSTIC.md` §50 and `patches/README.md` block
+`0018`; the rule set is expected to be revised as new samples appear (a rule change is a block amendment), and a
+whole-metadata-total cap is the obvious next hardening.  Re-entry: a sample that passes all six shapes and adds a
+command, a leftover payload the per-value caps miss, or a reviewed template the scan refuses (a false positive).

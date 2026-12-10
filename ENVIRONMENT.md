@@ -69,7 +69,7 @@ different live set.  Value-gated, read once per process, RDNA/ROCm only.  `0` re
 | `MOE_EXPERT_CACHE_MIN_RES_PCT` | `18` when auto | tuning | Minimum residency worth keeping. |
 | `MOE_EXPERT_CACHE_AUX_RESERVE_MIB` | unset = derived | tuning | The **draft/auxiliary context's** reserve (KV + narrow-2 compute + slack); unset/`0` uses the derived value.  An explicit value wins.  Also how the two-arm server declares its decode arm's reserve (§23). |
 | `MOE_EXPERT_CACHE_SLOTS` | `0` | tuning | Explicit slot count hint (`0` = derive from the budget). |
-| `MOE_EXPERT_CACHE_PERIOD` | `32` | tuning | Promotion/rebalance period, in tokens. |
+| `MOE_EXPERT_CACHE_PERIOD` | `32` | tuning | LFRU decay period, in decay-clock ticks: every resident's use count and every ghost halve once per `PERIOD` ticks.  The clock advances by **one token's routed ids** (`n_used`) once per decode policy call, whatever the call's width, so a halving comes every `PERIOD / n_used` calls — about every 4 calls at top-k 8: 4 tokens at T = 1, 16 tokens when an MTP verify call carries T = 4, and likewise for an `n_parallel` batched decode call (the unit is the CALL, so the window in tokens scales with the call's width).  With `MOE_EXPERT_CACHE_DECAY_PER_CALL=0` ([`DIAGNOSTIC.md`](DIAGNOSTIC.md) §1.2) every routed id ticks it instead: a halving every `PERIOD / n_used` tokens at any width, about once per verify call at T = 4. |
 | `MOE_EXPERT_CACHE_TOUCH` | `2` | tuning | `admit=touch`: uses since last resident before a fill is allowed.  `3` damps churn and gives up hit rate for nothing measurable — keep the default. |
 | `MOE_EXPERT_CACHE_PREFILL_SEED_N` | `0` | tuning | How many prefill seeds (`0` = default). |
 | `MOE_EXPERT_SEED` | **`eager`** | **opt-in (measured arm)** | How much of the sizing fill (arena seed and host-pool prewarm) happens up front.  `eager` = the pre-r270 behaviour; `auto`/`lazy` move the same bytes into the request and cost the device remap on a covering pool.  Neither is a default (`benchmarks/2026-11-12-expert-seed-policy.md`). |
@@ -208,7 +208,7 @@ only moves draft acceptance -- so its switch is the kill-switch `LLAMA_MTP_HNORM
 | `LLAMA_MTP_SPARSE` / `LLAMA_MTP_SPARSE_DECODE` | unset | tuning | Sparse MTP variants. |
 | `LLAMA_MTP_INGEST_TAIL` | unset/`0` = every row | **opt-in tuning** | Feeds the MTP draft only the last N positions of each prompt (the server reports each prompt end; generation rows are always fed).  Output is unchanged but draft acceptance drops — a speed/look-back trade.  The target side is skipped too: a prompt ubatch below the installed tail no longer copies its nextn hidden state to the host, which removes a whole-path synchronise.  Tools other than the server never report a prompt end. |
 | `LLAMA_MTP_DEV_ROWS` | unset/`0` = host rows | **opt-in** | Keeps the target's MTP hidden rows (`h_nextn`) in a device buffer and lets the drafter read them in place instead of copying them back after every target decode.  **Off by default**: neutral on this box, and a measured decode **loss** on a Windows/HIP box, where the cost is the ordering handshake (one blocking event wait plus two blocking row copies per round).  It cannot change a token.  Gate `scripts/gate-mtp-dev-rows.sh`.  **Inert on the two-arm server** (§23/§24): the device path binds a draft to ONE target context and the pair has one per arm — the server keeps the host readback. |
-| `--spec-draft-mtp-vocab N` | `0` (off) | **opt-in option** (env alias `LLAMA_ARG_SPEC_DRAFT_MTP_VOCAB`) | MTP drafts only: score the draft with the LM head's rows for token ids `< N` plus the control/user-defined ids, then scatter those logits into a full-vocabulary row of `-inf`.  The **target still verifies the full vocabulary**, so a trim can lose a proposal and never accept a different token.  **Three-way precedence** (`INVARIANTS.md` r447): the flag wins when given (`N` rows of the head the graph scores with — on a file that also carries a `d2t` table that head is already trimmed, and the scatter uses the table's MAPPED token ids); with no flag a file that carries `d2t` keeps upstream's trim; otherwise the full head.  An `N` that cannot be honoured **warns and falls back** in that order (`requested subset -> d2t if present -> full vocabulary`) and the `-lv 4` census line says which arm ran.  **It pays when `N * n_devices < the head's row count`** (measured `+1.4 %` on the dense 27B at 2 devices, `-2.2 %` at 3 — the subset head is mirrored per device while the untrimmed one is split), so the default is off.  Pair it with `--spec-draft-n-max 7`: above that the purity promise does not hold with or without the trim (`GREEDY-PURITY.md` §48, `benchmarks/mtp-adaptive-methodology.md`). |
+| `--spec-draft-mtp-vocab N` | `0` (off) | **opt-in option** (env alias `LLAMA_ARG_SPEC_DRAFT_MTP_VOCAB`) | MTP drafts only: score the draft with the LM head's rows for token ids `< N` plus the control/user-defined ids, then scatter those logits into a full-vocabulary row of `-inf`.  The **target still verifies the full vocabulary**, so a trim can lose a proposal and never accept a different token.  **Three-way precedence** (`INVARIANTS.md` r447): the flag wins when given (`N` rows of the head the graph scores with — on a file that also carries a `d2t` table that head is already trimmed, and the scatter uses the table's MAPPED token ids); with no flag a file that carries `d2t` keeps upstream's trim; otherwise the full head.  An `N` that cannot be honoured **warns and falls back** in that order (`requested subset -> d2t if present -> full vocabulary`) and the `-lv 4` census line says which arm ran.  **It pays when `N * n_devices < the head's row count`** (measured `+1.4 %` on the dense 27B at 2 devices, `-2.2 %` at 3 — the subset head is mirrored per device while the untrimmed one is split), so the default is off.  **Since r464 a request that leaves the subset drafts with the full head**: when 1/8 or more of its last 64 tokens are outside the subset (`llama_mtp_draft_vocab_contains`, i.e. the ids its rows really scatter to, which on a `d2t` head are the file's MAPPED ids), the request switches and STAYS on the full head for the rest of the request, decided from its own prompt before the first draft.  That removes the non-Latin cost the option used to carry (Qwen4-35B-A3B Q8_0, 2x R9700 `-sm tensor`, MTP-2, `N = 98304`: zh -15 %, ru -28 %, mixed -19 % against the full head, all three back to parity with identical text and identical acceptance).  `LLAMA_MTP_VOCAB_FALLBACK=0` stands it down (`DIAGNOSTIC.md` section 3).  Pair it with `--spec-draft-n-max 7`: above that the purity promise does not hold with or without the trim (`GREEDY-PURITY.md` §48, `benchmarks/mtp-adaptive-methodology.md`). |
 | `LLAMA_SPEC_ALIGN_WIDTH_BAND` | **`16`** | tuning (opt-in; `0` = off) | The verify **width** that bounds the aligned draft depth on a config with **no** arena (`band == 0`: all-in-VRAM, `-sm layer`, no routed expert).  The bound is `width / n_drafting - 1` rows per sequence; without it a multi-slot draft on such a config was unbounded and left the decode kernels' small-batch families.  **16 and not 8**: at the two widths the fixed-depth arms measure 16 rows ahead on 3 of 4 shapes, so the *unbounded* width was the defect.  1 and 2 slots are inert.  Gate `scripts/gate-spec-width-band.sh`. |
 
 *The kill-switches, A/B arms and diagnostics for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §3.*
@@ -1164,14 +1164,43 @@ branch's `ggml_backend_sched_synchronize` drains every device between chunks.  `
 |---|---|---|---|
 | `LLAMA_QSA_PREFILL_POOL` | **off** | opt-in (compute-buffer / deep-context scaling) | fill the per-layer derived indexer pool incrementally during a **single-stream prefill** (`ggml_indexer_fill` over the newly completed blocks, with a monotonicity/contiguity guard that falls back to a full `[0, n_bid)` refill for 2D/ranked/multi-sequence/out-of-order batches) instead of rebuilding `mean -> rms_norm -> rope_multi` over every block of the cache on every chunk. |
 
-**Why it is off by default.** The pool is **not an exact fallback** for the per-op chain it replaces, and the
-delivery's prefill-logit limit is 0.005 mean KLD: measured on Qwen4-35B-A3B Q8_0 at `--ctx 8192 --chunks 10`
-(wikitext, 3 devices), **f16 0.004038 / 98.325 %**, **bf16 0.005485 / 97.499 %**, **q8_0 0.006066 / 97.363 %**
-against `LLAMA_QSA_PREFILL_POOL=0` -- so two of the three cache types fail the gate.  It is not the incremental
-range (a forced full refill each step reads the identical number), not a delivery fusion (`GGML_CUDA_DISABLE_FUSION=1`
-on both arms: 0.003834) and not the hipBLASLt lottery (pinned: 0.006457); it is `indexer_fill_kernel`'s pass 1-3
-arithmetic, which matches the fused `INDEXER_SCORE` raw pass rather than the chain (`TODO` #459, `INVARIANTS.md`
-r456).  What the opt-in buys is the **-563 MiB** compute buffer (2 cards) and `O(ubatch)` instead of `O(n_kv)`
-indexer work at 1M ctx; its prefill throughput on the delivery's shapes is nil (63k `-sm layer`: **5931.5** t/s
-without the pool, **5967.3** with it; 16k `-sm tensor`: 4541.1 vs 4510.3).  The pool's **decode** arm is unchanged
-and stays on by default under `GGML_CUDA_QSA_INDEXER_CACHE`.
+**Why it is off by default — and why that reason has changed (r462).**  It was made an opt-in at the r456 review
+because the pool was **not an exact fallback** for the per-op chain it replaces, and the delivery's prefill-logit
+limit is 0.005 mean KLD: measured on Qwen4-35B-A3B Q8_0 at `--ctx 8192 --chunks 10` (wikitext, 3 devices), **f16
+0.004038 / 98.325 %**, **bf16 0.005485 / 97.499 %**, **q8_0 0.006066 / 97.363 %** against
+`LLAMA_QSA_PREFILL_POOL=0`, so two of the three cache types failed the gate.  It was not the incremental range (a
+forced full refill each step read the identical number), not a delivery fusion (`GGML_CUDA_DISABLE_FUSION=1` on both
+arms: 0.003834) and not the hipBLASLt lottery (pinned: 0.006457); it was `indexer_fill_kernel`'s pass 1-3 arithmetic
+**compiled with FMA contraction**, while `ggml_rope_multi` in `rope.cu` is not (`INVARIANTS.md` r456, `TODO` #459).
+**r462 closed that**: the rotation sites in `indexer_fill_kernel` and `indexer_score_kernel` now scope `rope.cu`'s
+`#pragma clang fp contract(off)`, and the arm is **bit-identical to the chain** -- mean KLD **-0.000000 /
+same-top-p 100.000 %** at f16 and **0.000000 / 100.000 %** at q8_0 (`--ctx 4096 --chunks 2 --device 0,1,2
+-sm tensor -ncmoe 48`, `gate-prefill-logits.sh --ab "LLAMA_QSA_PREFILL_POOL=0" --candidate-env
+"LLAMA_QSA_PREFILL_POOL=1"`), with `test-backend-ops -o INDEXER_FILL`'s chain cases at `err = 0`.  It stays OFF
+because what it buys is the **-563 MiB** compute buffer (2 cards) and `O(ubatch)` instead of `O(n_kv)` indexer work at
+1M ctx, at a throughput of nil on the delivery's shapes (63k `-sm layer`: **5931.5** t/s without the pool, **5967.3**
+with it; 16k `-sm tensor`: 4541.1 vs 4510.3) -- a memory opt-in, not a speed one.  Flipping it to default-on is a
+maintainer decision with that KLD evidence behind it; the pool's **decode** arm is separately default-on under
+`GGML_CUDA_QSA_INDEXER_CACHE`.
+
+## 49. (pointer) the r465 Qwen4-35B-A3B GDN decode / verify folds — diagnostics, not end-user variables
+
+The five qwen4exp launch folds of r465 (the conv norm hold, the conv + merged `ssm_beta_alpha` gate / beta one
+launch, the GDN output norm from the GDN launch, the verify-width strided `z`, and the row-split `concat_non_cont`)
+are default-on and change no token, so their six variables are kill switches, a census and A/B arms, not opt-ins: the
+catalogue, the defaults and the measurements are
+[`DIAGNOSTIC.md` §49](DIAGNOSTIC.md#49-the-qwen4-35b-a3b-gdn-decode--verify-folds-the-conv--merged-gate--beta-in-one-launch-the-output-norm-from-the-gdn-launch-the-verify-width-z-stride-and-the-row-split-concat-ggml_cuda_gdn_conv_norm_hold-ggml_cuda_fuse_gdn_conv_gate_beta-ggml_cuda_fuse_gdn_ng-ggml_cuda_gdn_ng_log-ggml_cuda_gdn_norm_gate_zstride-ggml_cuda_concat_split--blocks-0007--0011--0012-r465).
+
+## 50. (pointer) the load-time model scan — a kill switch, not an end-user variable
+
+The GGUF/template scan of block `0018` is **on by default** and changes no token, so its only variable
+(`LLAMA_ARG_MODEL_SCAN=0`, the same as `--no-model-scan`) is a kill switch: the catalogue, the rules, the census and
+the measurements are in [`DIAGNOSTIC.md` §50](DIAGNOSTIC.md).
+A user who trusts a file the scan refuses sets it; nobody needs to set it to get the scan.
+
+## 51. (pointer) the Meta split-state pre-warm walk — diagnostics, not end-user variables
+
+`GGML_META_SS_SCRATCH` and `GGML_META_SS_VERIFY` only A/B the walk's arena and recompute every cache hit to catch a
+stale entry; neither is needed to run the delivery and neither changes a result.  Their catalogue entries, what a
+stale entry means and the r470 bound they verify are
+[`DIAGNOSTIC.md` §51](DIAGNOSTIC.md#51-the-meta-split-state-pre-warm-walk-ggml_meta_ss_scratch-ggml_meta_ss_verify--block-0012-r470).
