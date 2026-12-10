@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 23:32:10 +0000
-Subject: [PATCH 04/35] sched / meta: devices overlap under -sm tensor and
+Subject: [PATCH 04/31] sched / meta: devices overlap under -sm tensor and
  layer pipelining -- ROCm pipeline parallelism, no alloc drain when nothing
  grows, pinned async graph inputs, ubatch overlap, split-input sizing, cheaper
  split-state misses
@@ -138,18 +138,18 @@ the same refused fill, no fault, text = GGML_SCHED_PIPELINE=0.
 ---
  ggml/include/ggml-backend.h                   |   6 +
  ggml/src/ggml-alloc.c                         |  13 +
- ggml/src/ggml-backend-meta.cpp                | 200 +++++++++++-
+ ggml/src/ggml-backend-meta.cpp                | 181 ++++++++++-
  ggml/src/ggml-backend.cpp                     | 288 +++++++++++++++++-
  .../ggml-cuda/ggml-cuda-moe-cache-hooks.cu    |  21 +-
  src/llama-context.cpp                         |  20 ++
  src/llama-kv-cache.cpp                        |  13 +
- 7 files changed, 547 insertions(+), 14 deletions(-)
+ 7 files changed, 529 insertions(+), 13 deletions(-)
 
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index 3c32e55d1d..016500c271 100644
+index 566c21e9a0..779b329a92 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
-@@ -602,6 +602,12 @@ extern "C" {
+@@ -620,6 +620,12 @@ extern "C" {
      GGML_API enum ggml_status     ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
      GGML_API enum ggml_status     ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
      GGML_API void                 ggml_backend_sched_synchronize(ggml_backend_sched_t sched);
@@ -191,7 +191,7 @@ index 1db37f0bc5..a61eae3298 100644
              if (galloc->buffers[j] == galloc->buffers[i]) {
                  galloc->buffers[j] = NULL;
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index e540f90a7b..e3a8b0afd7 100644
+index 27844f2410..9f1e6ad166 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -605,8 +605,69 @@ static size_t ggml_backend_meta_buffer_type_get_compute_chunk_bytes(ggml_backend
@@ -336,36 +336,8 @@ index e540f90a7b..e3a8b0afd7 100644
              GGML_ASSERT(src_ss[i].axis != GGML_BACKEND_SPLIT_AXIS_UNKNOWN);
          }
  
-@@ -2273,9 +2384,26 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -2416,8 +2527,46 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
  
-     // Current-version cache test, used only to prune the walk (a false negative just visits a node that
-     // the nested lookup then resolves from another version, so pruning is always safe).
-+    // GGML_META_SS_PRUNE_XBUF (on unless 0): the test used this tensor's buffer cache for every node,
-+    // so a source in ANOTHER buffer (the weights, the KV cache) never counted as cached and the walk visited it -- and
-+    // its sources -- on every walk (~1M visits a second in agent turns against ~30k misses).  The source's own buffer
-+    // decides instead -- for an alias not yet given its buffer, the buffer at the end of its view chain, as in the
-+    // lookup itself ([TAG_META_UNALLOC_ALIAS]).  When that is not a meta buffer the lookup returns a constant without
-+    // reading any source, so the node is a leaf here; otherwise it is tested against that buffer's own current
-+    // version, which is where its lookup will go.  Pruning only decides what the walk pre-computes (and so how deep
-+    // the C++ recursion can get); every state is still computed by the same code.
-+    static const bool ss_prune_xbuf = [] { const char * e = getenv("GGML_META_SS_PRUNE_XBUF"); return e == nullptr || atoi(e) != 0; }();
-     auto ss_cached = [&](const ggml_tensor * t) -> bool {
-         const std::pair k = std::make_pair(t, true);
--        const auto & c = buf_ctx->split_state_cache[buf_ctx->split_state_cache_cur];
-+        const ggml_backend_meta_buffer_context * bc = buf_ctx;
-+        if (ss_prune_xbuf) {
-+            const ggml_backend_buffer_t tb = t->buffer != nullptr ? t->buffer : ggml_backend_meta_view_chain_buffer(t);
-+            if (tb == nullptr || !ggml_backend_buffer_is_meta(tb)) {
-+                return true;
-+            }
-+            bc = (const ggml_backend_meta_buffer_context *) tb->context;
-+        }
-+        const auto & c = bc->split_state_cache[bc->split_state_cache_cur];
-         const auto itc = c.find(k);
-         return itc != c.end() && memcmp(itc->second.bytes, (const char *) t, sizeof(itc->second.bytes)) == 0;
-     };
-@@ -2374,8 +2502,46 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
-     const bool verify_hit = it != cache->end() && ss_verify && !ss_verify_active;
      if (it == cache->end() || verify_hit) {
          ss_verify_active = ss_verify_active || verify_hit;   // the recomputation's own source lookups are not verified
 -        const ggml_backend_meta_split_state c = verify_hit ? it->second.get() : ggml_backend_meta_split_state{};   // copy: the recursion may recycle this version
@@ -413,7 +385,7 @@ index e540f90a7b..e3a8b0afd7 100644
          if (verify_hit) {
              bool same = ss.axis == c.axis && ss.n_segments == c.n_segments;
              for (uint32_t sg = 0; same && sg < ss.n_segments; sg++) {
-@@ -3576,6 +3742,7 @@ struct ggml_backend_meta_context {
+@@ -3618,6 +3767,7 @@ struct ggml_backend_meta_context {
      int   stage_n_slots   = 3;              // the transport's buffer count, read from the devices (see the ctor)
      std::vector<std::vector<ggml_backend_event_t>> stage_done_ev; // [device][slot], upload complete
      std::vector<std::vector<ggml_backend_event_t>> stage_free_ev; // [device][slot], slot reusable
@@ -421,7 +393,7 @@ index e540f90a7b..e3a8b0afd7 100644
  
      void *                               comm_ctx       = nullptr;
      ggml_backend_comm_allreduce_tensor_t comm_allreduce = nullptr;
-@@ -3634,6 +3801,8 @@ struct ggml_backend_meta_context {
+@@ -3678,6 +3828,8 @@ struct ggml_backend_meta_context {
              for (size_t j = 0; j < n_devs; j++) {
                  stage_done_ev[j].resize(stage_n_slots, nullptr);
                  stage_free_ev[j].resize(stage_n_slots, nullptr);
@@ -430,7 +402,7 @@ index e540f90a7b..e3a8b0afd7 100644
              }
          }
  
-@@ -3882,6 +4051,13 @@ static void ggml_backend_meta_set_tensor_async(ggml_backend_t backend, ggml_tens
+@@ -3929,6 +4081,13 @@ static void ggml_backend_meta_set_tensor_async(ggml_backend_t backend, ggml_tens
              }
              backend_ctx->seg_upload_async_pending = false;
          }
@@ -444,7 +416,7 @@ index e540f90a7b..e3a8b0afd7 100644
          ggml_backend_tensor_set(tensor, data, offset, size);
          return;
      }
-@@ -4111,6 +4287,19 @@ static bool ggml_backend_meta_stage_input(ggml_backend_t backend, ggml_tensor *
+@@ -4163,6 +4322,19 @@ static bool ggml_backend_meta_stage_input(ggml_backend_t backend, ggml_tensor *
  
      const int slot = backend_ctx->stage_slot_next;
      backend_ctx->stage_slot_next = (backend_ctx->stage_slot_next + 1) % backend_ctx->stage_n_slots;
@@ -464,7 +436,7 @@ index e540f90a7b..e3a8b0afd7 100644
  
      // Reserve every device's ring slot before anything is uploaded: a ring that cannot hold its chunk
      // aborts the whole attempt, because staging only part of an upload would leave the rest on the
-@@ -4294,6 +4483,7 @@ struct ggml_backend_meta_stage_guard {
+@@ -4346,6 +4518,7 @@ struct ggml_backend_meta_stage_guard {
                      simple_tensor->data = chunk.orig;
                  }
                  ggml_backend_event_record(ctx->stage_free_ev[chunk.device][entry.slot], chunk.backend);
@@ -936,7 +908,7 @@ index f97b3516ac..7c71f0a720 100644
      }
      CUDA_CHECK(cudaEventRecord((cudaEvent_t) ev->context, s));
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index dabc8102c6..e3c15e6ae2 100644
+index aa10151a5b..5dc59882fa 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1129,6 +1129,15 @@ llama_context::llama_context(
@@ -955,7 +927,7 @@ index dabc8102c6..e3c15e6ae2 100644
                  if (host_buft) {
                      buft = host_buft;
                  }
-@@ -3405,6 +3414,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3422,6 +3431,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          if (cparams.pipeline_parallel) {
              ggml_backend_sched_synchronize(sched.get());
          }
@@ -964,7 +936,7 @@ index dabc8102c6..e3c15e6ae2 100644
  
          n_reused++;
      } else {
-@@ -3446,6 +3457,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3463,6 +3474,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
                  ggml_backend_dev_slab_compute_plain(d.dev, sched_alt_in_use);
              }
          }
@@ -979,7 +951,7 @@ index dabc8102c6..e3c15e6ae2 100644
          const bool alloc_ok = ggml_backend_sched_alloc_graph(sched.get(), gf);
          if (is_draft) {
              for (const auto & d : model.devices) {
-@@ -3467,6 +3486,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3484,6 +3503,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          //const auto t_start_us = ggml_time_us();
  
          // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated

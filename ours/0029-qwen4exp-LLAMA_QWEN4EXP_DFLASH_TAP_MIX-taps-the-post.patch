@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 8 Dec 2026 15:45:47 +0000
-Subject: [PATCH 33/35] qwen4exp: LLAMA_QWEN4EXP_DFLASH_TAP_MIX taps the
+Subject: [PATCH 29/31] qwen4exp: LLAMA_QWEN4EXP_DFLASH_TAP_MIX taps the
  post-mix attention input for DFlash drafters
 
 A DFlash drafter conditions on the target's hidden state at its target_layer_ids. qwen4exp exports the
@@ -21,7 +21,7 @@ MTP-3 232 t/s. The tensor of layer i + 1 instead measured worse (0.15).
  1 file changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index aa87229fc7..43cbe5de26 100644
+index 04a554fc12..cf9856a910 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -1302,7 +1302,10 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :

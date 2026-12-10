@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 12:09:53 -0800
-Subject: [PATCH 10/35] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
+Subject: [PATCH 10/31] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
  block for the one-wave types, the 1-token dense Q8_0 MLP in one launch on
  RDNA3_0, RDNA4 Q6_K weight prefetch at verify widths
 
@@ -57,10 +57,10 @@ Found with AMD Hyperloom KernelForge (bit-exact campaign on the Flash-Next per-G
  6 files changed, 366 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index bdffb1e21d..65875bcb6f 100644
+index 3d023c61e2..bbc4cd77f7 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4126,7 +4126,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -4263,7 +4263,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                          moe_cache_repair_copy(src0, cuda_ctx->device, cuda_ctx->stream());
                          moe_cache_repair_copy(fusion_data.gate, cuda_ctx->device, cuda_ctx->stream());
                      }
@@ -260,7 +260,7 @@ index 067c5e13b9..d634249bbe 100644
          return GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB;
      }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index b7ffe0c060..2bfdff3b70 100644
+index 21189ad12e..4c8485ce30 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1230,6 +1230,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
@@ -463,10 +463,10 @@ index b7ffe0c060..2bfdff3b70 100644
                  if (long_k) {
                      launch_ksplit_sm(ncols_tag, std::integral_constant<int, 0>{}, std::true_type{});
 diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
-index 34fe301d1e..febeb006e7 100644
+index 986ea504fa..53bb6b5466 100644
 --- a/ggml/src/ggml-cuda/mmvq.cuh
 +++ b/ggml/src/ggml-cuda/mmvq.cuh
-@@ -65,6 +65,9 @@ void ggml_cuda_mul_mat_id_weighted_rdna3_5(
+@@ -83,6 +83,9 @@ void ggml_cuda_mul_mat_id_weighted_rdna3_5(
  bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool verify_band = false, const bool scale_arm = false);
  bool ggml_cuda_dense_glu_verify_on();
  bool ggml_cuda_dense_glu_q8_1tok_on(int cc);

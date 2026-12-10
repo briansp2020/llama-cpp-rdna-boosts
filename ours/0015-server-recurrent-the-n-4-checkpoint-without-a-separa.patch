@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 03:54:26 +0000
-Subject: [PATCH 15/35] server, recurrent: the n - 4 checkpoint without a
+Subject: [PATCH 15/31] server, recurrent: the n - 4 checkpoint without a
  separate pass -- short remainders in one pass, keep-tail on a replay memory
 
 * server: no checkpoint tail break when a batch starts with at most LLAMA_CKPT_SHORT_TAIL (64) prompt tokens left
@@ -75,10 +75,10 @@ index 406e568114..00b64babf9 100644
      //
      // q:       [n_embd_idx, n_head_idx, n_batch, ne3 ]
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index 9bc8c4471f..1302301752 100644
+index 2c05e14fde..b36e1c6a28 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
-@@ -3256,7 +3256,8 @@ struct ggml_cplan ggml_graph_plan(
+@@ -3260,7 +3260,8 @@ struct ggml_cplan ggml_graph_plan(
                          const int64_t S_v  = node->src[2]->ne[0];
                          const int64_t K    = ggml_get_op_params_i32(node, 0);
                          const bool    keep = node->src[6] && ggml_get_op_params_i32(node, 2) != 0;
@@ -89,7 +89,7 @@ index 9bc8c4471f..1302301752 100644
                      } break;
                  case GGML_OP_HC_MIX:
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index 2fcf09aa27..4a31a69c0f 100644
+index 5c3bc52d0c..b801b4565b 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -11554,12 +11554,16 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
@@ -132,10 +132,10 @@ index 2fcf09aa27..4a31a69c0f 100644
                  const int64_t target_slot = n_tokens - 1 - t;
                  if (target_slot >= 0 && target_slot < K) {
 diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
-index 167240f461..6707a13452 100644
+index fbb4281b36..0cfc8fb2fe 100644
 --- a/ggml/src/ggml-cuda/gated_delta_net.cu
 +++ b/ggml/src/ggml-cuda/gated_delta_net.cu
-@@ -18,6 +18,7 @@ struct gdn_replay_args {
+@@ -20,6 +20,7 @@ struct gdn_replay_args {
      int64_t         sg1, sg2, sg3;
      int             n_pend;
      bool            keep;  // write the state after the replay, not the final one
@@ -143,7 +143,7 @@ index 167240f461..6707a13452 100644
  
      // optional: store the k, v, g, beta inputs of the new tokens (fused cpys)
      float *         st[4];
-@@ -25,6 +26,15 @@ struct gdn_replay_args {
+@@ -27,6 +28,15 @@ struct gdn_replay_args {
      int64_t         st3[4]; // seq stride in floats
  };
  
@@ -156,10 +156,10 @@ index 167240f461..6707a13452 100644
 +    return on;
 +}
 +
- template <int S_v, bool KDA, bool keep_rs_t, bool replay = false, int cols_per_warp = gdn_cols_per_warp>
+ // NG: the last CTA of each (sequence, head) also computes the GDN output gated norm of its rows (gdn_ng_args)
+ template <int S_v, bool KDA, bool keep_rs_t, bool replay = false, int cols_per_warp = gdn_cols_per_warp, bool NG = false>
  __global__ void __launch_bounds__((ggml_cuda_get_physical_warp_size() < S_v ? ggml_cuda_get_physical_warp_size() : S_v) * 4, 2)
- gated_delta_net_cuda(const float * q,
-@@ -271,10 +281,17 @@ gated_delta_net_cuda(const float * q,
+@@ -283,6 +293,13 @@ gated_delta_net_cuda(const float * q,
                  }
              }
          }
@@ -172,13 +172,17 @@ index 167240f461..6707a13452 100644
 +        }
      }
  
+     if constexpr (NG) {
+@@ -335,7 +352,7 @@ gated_delta_net_cuda(const float * q,
+     }
+ 
      if constexpr (!keep_rs_t) {
 -        if (replay && rep.keep) {
 +        if ((replay && rep.keep) || rep.commit_t > 0) {
              return;
          }
  #pragma unroll
-@@ -484,6 +501,8 @@ static void ggml_cuda_op_gated_delta_net_impl(
+@@ -604,6 +621,8 @@ static void ggml_cuda_op_gated_delta_net_impl(
      const ggml_tensor * src_pend  = dst->src[6];
  
      gdn_replay_args rep = {};
@@ -187,7 +191,7 @@ index 167240f461..6707a13452 100644
      if (src_pend) {
          const ggml_tensor * src_pv  = dst->src[7];
          const ggml_tensor * src_pgb = dst->src[8];
-@@ -505,6 +524,10 @@ static void ggml_cuda_op_gated_delta_net_impl(
+@@ -625,6 +644,10 @@ static void ggml_cuda_op_gated_delta_net_impl(
          rep.sg3    = src_pgb->nb[3] / sizeof(float);
          rep.n_pend = ggml_get_op_params_i32(dst, 1);
          rep.keep   = ggml_get_op_params_i32(dst, 2) != 0;
@@ -198,7 +202,7 @@ index 167240f461..6707a13452 100644
          if (cache != nullptr) {
              for (int i = 0; i < 4; ++i) {
                  rep.st[i]  = cache->in_dst[i];
-@@ -623,7 +646,9 @@ static void ggml_cuda_op_gated_delta_net_impl(
+@@ -743,7 +766,9 @@ static void ggml_cuda_op_gated_delta_net_impl(
          // pending, and the fused-store form (rep.st[0]) has its inputs written by the sequential
          // kernel's pending loop only, so both stay on the sequential kernel (and both are bounded by
          // n_pend <= 17, i.e. at or below the chunk threshold anyway).
@@ -209,7 +213,7 @@ index 167240f461..6707a13452 100644
          if (chunked_on && (src_pend == nullptr || replay_chunk)) {
              // Threshold for the chunked path: a batch above it is chunked on its first
              // n_tokens - D tokens and finished by the sequential tail.  D is the snapshot-set
-@@ -643,6 +668,7 @@ static void ggml_cuda_op_gated_delta_net_impl(
+@@ -763,6 +788,7 @@ static void ggml_cuda_op_gated_delta_net_impl(
                  if (replay_chunk && state_d_ext != nullptr) {
                      gdn_replay_args rep_only = rep;
                      rep_only.keep = true;
@@ -217,7 +221,7 @@ index 167240f461..6707a13452 100644
                      // the pending loop only (n_tokens = 0), writing the state after the replay into the
                      // state output; the GDN_LAUNCH_N macro is defined further down, so name the launcher
                      launch_gated_delta_net<false, false, true>(q_d, k_d, v_d, g_d, b_d, s_d, dst_d, state_d_ext,
-@@ -679,10 +705,7 @@ static void ggml_cuda_op_gated_delta_net_impl(
+@@ -799,10 +825,7 @@ static void ggml_cuda_op_gated_delta_net_impl(
                      // for, so slots 0..D-1 are written and a rollback of up to D tokens is always a
                      // restore of state this batch produced.  D is fixed (not K-dependent) so plain
                      // decode and MTP chunk a prefill identically -- `none == draft-mtp` needs that.
@@ -229,7 +233,7 @@ index 167240f461..6707a13452 100644
                      const int64_t D = GDN_CHUNKED_MIN_TOKENS;
                      // the state after the prefix lands here: the fused cache slot when the GDN->cpy is
                      // fused, else the snapshot tail of the output (computed from the FULL n_tokens, which
-@@ -709,10 +732,13 @@ static void ggml_cuda_op_gated_delta_net_impl(
+@@ -829,10 +852,13 @@ static void ggml_cuda_op_gated_delta_net_impl(
                                      sq1, sq2, sq3, sv1, sv2, sv3, sb1, sb2, sb3, neqk1, rq3,
                                      scale, slot_stride, K, beta_sigmoid, s_ids, s_row_stride, gdn_replay_args{}, stream);
                              } else {
@@ -244,7 +248,7 @@ index 167240f461..6707a13452 100644
                              }
                          }
                          static bool logged_free = false;
-@@ -767,7 +793,7 @@ static void ggml_cuda_op_gated_delta_net_impl(
+@@ -887,7 +913,7 @@ static void ggml_cuda_op_gated_delta_net_impl(
          if (ggml_cuda_gdn_mma_launch(ctx.device, args, stream)) {
              return;
          }
@@ -253,7 +257,7 @@ index 167240f461..6707a13452 100644
          // the chunked kernels (not KDA) do not replay: replay the pending tokens into the state output, then
          // run the new tokens from there in place (each thread reads and writes the same state elements)
          ggml_cuda_gdn_mma_args args = ggml_cuda_gdn_mma_args_from_tensor(dst);
-@@ -776,6 +802,7 @@ static void ggml_cuda_op_gated_delta_net_impl(
+@@ -896,6 +922,7 @@ static void ggml_cuda_op_gated_delta_net_impl(
          if (ggml_cuda_gdn_mma_supported(ctx.device, args)) {
              gdn_replay_args rep_only = rep;
              rep_only.keep = true;
@@ -280,10 +284,10 @@ index 1a408c98a8..ec933f9148 100644
          struct ggml_context * ctx,
          struct ggml_tensor  * q,
 diff --git a/include/llama.h b/include/llama.h
-index e4061966db..d89adec71d 100644
+index 6ff8a2a995..5089ba2ed7 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -693,6 +693,14 @@ extern "C" {
+@@ -695,6 +695,14 @@ extern "C" {
  
      LLAMA_API const struct llama_model * llama_get_model   (const struct llama_context * ctx);
      LLAMA_API           llama_memory_t   llama_get_memory  (const struct llama_context * ctx);
@@ -298,7 +302,7 @@ index e4061966db..d89adec71d 100644
      LLAMA_API  enum llama_pooling_type   llama_pooling_type(const struct llama_context * ctx); // TODO: rename to llama_get_pooling_type
  
      LLAMA_API const struct llama_vocab * llama_model_get_vocab(const struct llama_model * model);
-@@ -1084,6 +1092,10 @@ extern "C" {
+@@ -1086,6 +1094,10 @@ extern "C" {
  // Getting the state for a seq_id with this flag invalidates all prior states gotten for that seq_id with this flag.
  #define LLAMA_STATE_SEQ_FLAGS_ON_DEVICE 2
  
@@ -310,7 +314,7 @@ index e4061966db..d89adec71d 100644
  
      LLAMA_API size_t llama_state_seq_get_size_ext(
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 0a816d4f4a..ac3c5df235 100644
+index f3351b3525..3f6128c5ed 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -14,6 +14,7 @@
@@ -321,7 +325,7 @@ index 0a816d4f4a..ac3c5df235 100644
  #include "llama-kv-cache-iswa.h"
  #include "llama-mmap.h"
  #include "llama-model.h"
-@@ -7768,6 +7769,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
+@@ -7793,6 +7794,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
      return ctx->get_memory();
  }
  
@@ -634,7 +638,7 @@ index db2f44a65c..e658bafc77 100644
      }
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 115c17dd93..5bd3591f2c 100644
+index 3b09d2e06f..9595b3238d 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -321,6 +321,11 @@ struct server_slot {
@@ -689,7 +693,7 @@ index 115c17dd93..5bd3591f2c 100644
      // lands a deferred checkpoint copy (llama_state_finish); also at the end of every
      // update_slots(), so no exit path leaves a copy pending into a buffer that a later pass might free
      void ckpt_async_complete() {
-@@ -1874,6 +1898,7 @@ private:
+@@ -1875,6 +1899,7 @@ private:
          slots.clear();
  
          ctx_tgt_seq_rm_type = common_context_can_seq_rm(ctx_tgt);
@@ -697,7 +701,7 @@ index 115c17dd93..5bd3591f2c 100644
          if (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO) {
              SRV_WRN("%s", "speculative decoding not supported by this context\n");
          }
-@@ -3412,7 +3437,10 @@ private:
+@@ -3413,7 +3438,10 @@ private:
      }
  
      // n_tokens_cur: the number of tokens added to the batch for the current slot
@@ -709,7 +713,7 @@ index 115c17dd93..5bd3591f2c 100644
          const int id_task = slot.task->id;
  
          // nothing decoded since this task restored the checkpoint at this position: it already holds the current state
-@@ -3494,7 +3522,7 @@ private:
+@@ -3495,7 +3523,7 @@ private:
          cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
  
          if (ckpt_reuse) {
@@ -718,7 +722,7 @@ index 115c17dd93..5bd3591f2c 100644
              if (ctx_dft) {
                  cur.data_dft = ckpt_take(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
              }
-@@ -3507,10 +3535,31 @@ private:
+@@ -3508,10 +3536,31 @@ private:
          // restore on ctx_tgt.  Nothing reads the checkpoint before that: a restore, a save to file and a recycle all
          // happen in a later pass or after a state op that finishes it.  The copies sit on the streams the next graph
          // runs on, so the graph overwrites the recurrent rows only after they are read.
@@ -751,7 +755,7 @@ index 115c17dd93..5bd3591f2c 100644
  
          slot.prompt.checkpoints.push_back(std::move(ckpt));
  
-@@ -5396,6 +5445,9 @@ private:
+@@ -5397,6 +5446,9 @@ private:
                              ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                              n_swa > 0);
  
@@ -761,7 +765,7 @@ index 115c17dd93..5bd3591f2c 100644
                      // TODO: do the same for all models, then remove process_mtmd_chunk()
                      if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
                          if (!add_prompt_mixed(slot)) {
-@@ -5518,11 +5570,25 @@ private:
+@@ -5519,11 +5571,25 @@ private:
                          //  - 4 + n_ubatch
                          //  - 4
                          // ref: https://github.com/ggml-org/llama.cpp/pull/20288
@@ -788,7 +792,7 @@ index 115c17dd93..5bd3591f2c 100644
                                  const int n_last = std::min(n_batch, offset);
                                  if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
                                      should_break = true;
-@@ -5581,6 +5647,11 @@ private:
+@@ -5582,6 +5648,11 @@ private:
  
                          slot.stats.n_gen = 0;
                          slot.i_batch     = batch.size() - 1;
@@ -800,7 +804,7 @@ index 115c17dd93..5bd3591f2c 100644
  
                          slot.init_sampler();
                      } else {
-@@ -5719,6 +5790,21 @@ private:
+@@ -5720,6 +5791,21 @@ private:
  
          // yield to the queue, so we can still handle metrics tasks while decoding
          // note: the sync is done here too, so that the wait is also covered by the yield
@@ -822,7 +826,7 @@ index 115c17dd93..5bd3591f2c 100644
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {
              {
-@@ -5732,6 +5818,8 @@ private:
+@@ -5733,6 +5819,8 @@ private:
              }
          });
  
@@ -831,7 +835,7 @@ index 115c17dd93..5bd3591f2c 100644
          if (ret != 0) {
              {
                  std::string err;
-@@ -5802,6 +5890,24 @@ private:
+@@ -5803,6 +5891,24 @@ private:
              }
          }
  

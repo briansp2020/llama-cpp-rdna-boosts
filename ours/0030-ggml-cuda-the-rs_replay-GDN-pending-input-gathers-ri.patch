@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 8 Dec 2026 17:12:05 +0000
-Subject: [PATCH 34/35] ggml-cuda: the rs_replay GDN pending-input gathers ride
+Subject: [PATCH 30/31] ggml-cuda: the rs_replay GDN pending-input gathers ride
  the window-form conv + F32 gate / beta launch
 
 On a GDN layer with separate F32 ssm_alpha / ssm_beta projections (Flash-Next UD-IQ4_XS) the rs_replay

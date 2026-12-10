@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 16:25:46 +0000
-Subject: [PATCH 28/35] ggml-cuda: the QK rotate reorder takes a VIEW Q and the
+Subject: [PATCH 24/31] ggml-cuda: the QK rotate reorder takes a VIEW Q and the
  2-8 token verify graphs (gated attention)
 
 The graph_optimize QK rotate reorder moves the V / K projections in front of the Q projection and defers V's Hadamard
@@ -17,24 +17,26 @@ rotation at 2-8 tokens.  The same nodes on one stream, and the pair kernel's blo
 (rms_norm_mul_rope_f32_qk_pair 2141, fwht_cuda 4398 -> 2257 in a 512-token window), decode +0.25..0.4 %.
 GGML_CUDA_QK_ROTATE_VERIFY=0: off (the VIEW Q at any width and the deferral at 2-8 tokens).
 ---
- ggml/src/ggml-cuda/ggml-cuda.cu | 14 +++++++++++---
- 1 file changed, 11 insertions(+), 3 deletions(-)
+ ggml/src/ggml-cuda/ggml-cuda.cu | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 670d340bc0..02b2ab22d8 100644
+index cd7c5b6471..2f7723b372 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -12848,7 +12848,8 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -14396,21 +14396,29 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
          // chain then ends with its rotation, and V's rotation sits between the V and K projections, which stops the
          // row concat.  Take Q's rotation along with the Q chain and move V's rotation (the Hadamard MUL_MATs between the
          // chains, the views they read and everything downstream of them) behind the Q chain.  Same nodes, one stream:
 -        // bit-identical.  1-token graphs only (the row concat is a 1-token fusion; prefill keeps the stock order).
+-        static const bool qk_skip_plain = [] { const char * e = getenv("GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN"); return e == nullptr || atoi(e) != 0; }();
 +        // bit-identical.  1-token graphs (the row concat is a 1-token fusion), and 2-8 token graphs with GGML_CUDA_QK_ROTATE_VERIFY
 +        // (below); prefill keeps the stock order.
          // GGML_CUDA_QK_ROTATE_HADAMARD=0: off (the Q chain then ends at its ROPE, as before).
-         static const bool qk_skip_plain = [] { const char * e = getenv("GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN"); return e == nullptr || atoi(e) != 0; }();
++        static const bool qk_skip_plain = [] { const char * e = getenv("GGML_CUDA_ROPE_QK_PAIR_SKIP_PLAIN"); return e == nullptr || atoi(e) != 0; }();
          static const bool qk_rotate_had = [] { const char * e = getenv("GGML_CUDA_QK_ROTATE_HADAMARD"); return e == nullptr || atoi(e) != 0; }();
-@@ -12857,12 +12858,19 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+         // gemma4: the plain V norm sits between the V and K projections, so the row concat takes K and Q but not V.  In
+         // 1-token graphs defer it (and anything reading it) behind the Q chain like a Hadamard rotation: V, K and Q then
          // run as one launch.  The K chain matcher skips the plain norm (ggml_cuda_qk_pair_k_at).  Same nodes, one
          // stream: bit-identical.  GGML_CUDA_QK_DEFER_PLAIN=0: off.
          static const bool qk_defer_plain = [] { const char * e = getenv("GGML_CUDA_QK_DEFER_PLAIN"); return e == nullptr || atoi(e) != 0; }();
@@ -55,7 +57,7 @@ index 670d340bc0..02b2ab22d8 100644
                      n[i + 2]->op != GGML_OP_RMS_NORM || n[i + 2]->src[0] != n[i + 1] ||
                      n[i + 3]->op != GGML_OP_MUL      || n[i + 3]->src[0] != n[i + 2] ||
                      n[i + 4]->op != GGML_OP_ROPE     || n[i + 4]->src[0] != n[i + 3]) {
-@@ -12871,7 +12879,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -14419,7 +14427,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
              // the K chain RMS_NORM, MUL, ROPE with the same rope parameters and positions; between them only V / K
              // projections and views that read none of the Q nodes (the Q nodes come first, so they read none of them)
              // q_end: the last Q node, its ROPE or (quantized KV) the RESHAPE after its Hadamard MUL_MAT

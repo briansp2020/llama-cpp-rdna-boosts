@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 15:24:37 -0800
-Subject: [PATCH 16/35] topk-moe: the fused router + topk launch pads past the
+Subject: [PATCH 16/31] topk-moe: the fused router + topk launch pads past the
  gfx1201 grid stall, and RDNA4 takes it with 256 experts
 
 The router + topk launch is n_experts blocks of 256 threads: 256 experts x 256 threads is the gfx1201
@@ -21,7 +21,7 @@ GGML_CUDA_ROUTER_TOPK_LOG=1 prints one line when the fold launches (device, expe
  2 files changed, 33 insertions(+), 9 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index d22f08be05..9b51bcadc4 100644
+index aadb3c3103..d1e38bfc48 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -1921,7 +1921,7 @@ static inline int ggml_cuda_rdna3_wave_stall_pad(const dim3 & grid, const dim3 &

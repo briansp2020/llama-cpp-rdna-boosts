@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 07:55:16 -0800
-Subject: [PATCH 30/35] ggml-cuda: the GDN window-form conv launch also runs
+Subject: [PATCH 26/31] ggml-cuda: the GDN window-form conv launch also runs
  the Q8_0 merged gate / beta rows (MTP verify)
 
 At an MTP verify width (2..4 tokens) Qwen4-35B-A3B UD-Q4_K_XL runs its merged Q8_0 ssm_beta_alpha gate / beta chain as
@@ -288,10 +288,10 @@ index 1007a58538..8788bb2551 100644
 +// the Q8_0 merged gate / beta chain the same launch may take at 2..4 tokens (its SIGMOID is node returned + 7), or -1
 +int ggml_cuda_gdn_conv_front_q8gb_chain(const ggml_cgraph * cgraph, const ggml_cuda_gdn_conv_match & m);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 341ac9c908..5c6fc3d2f3 100644
+index 52eaa26b8c..0605c01bec 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13203,6 +13203,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -14751,6 +14751,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                  break;
              }
          }
@@ -303,7 +303,7 @@ index 341ac9c908..5c6fc3d2f3 100644
          for (int i = 0; i < cgraph->n_nodes; ++i) {
              // The shared-expert gate chain folded into the combine+mix (ggml_cuda_hc_shexp_fold_try_fuse): its inputs
              // (y, x, r) are read by the combine, so they stay alive until it and cannot alias the combine's output.
-@@ -13294,6 +13299,22 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -14842,6 +14847,22 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                          params->add_alloc_dep(params->user_data, cgraph->nodes[i], until);
                          params->add_alloc_dep(params->user_data, root_of(cgraph->nodes[fa]->src[1]), until);
                      }

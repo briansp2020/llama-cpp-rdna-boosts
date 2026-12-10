@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 18:15:58 -0800
-Subject: [PATCH 21/35] ggml-cuda: rs_replay GDN conv reads the window itself,
+Subject: [PATCH 18/31] ggml-cuda: rs_replay GDN conv reads the window itself,
  launched from its transposing CONT
 
 build_conv_state_replay builds the conv state as CONT(TRANSPOSE(GET_ROWS(history, rep_cols))), a transposing copy
@@ -190,10 +190,10 @@ index b613c24314..5dcd5c2400 100644
  bool ggml_cuda_gdn_conv_match_at_concat(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv_match & m);
  bool ggml_cuda_gdn_conv_pattern_at_concat(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv_match & m);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 5e82135238..cdb4339d21 100644
+index f7e00ff638..1e073a5fdd 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13206,14 +13206,24 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -14754,14 +14754,24 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                      // as y (issue #407).
                      params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x_root), gm.conv_out);
                      params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state), gm.conv_out);
