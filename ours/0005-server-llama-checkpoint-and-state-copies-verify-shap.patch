@@ -57,14 +57,14 @@ prompts, agent turns with checkpoint-restore branches); agent turns -11..-12 ms 
  src/llama-context.h                |   6 +
  src/llama-state-pipe.cpp           |  10 ++
  tools/server/server-context.cpp    |  51 +++++++-
- tools/server/server-slot-sched.cpp |  33 ++++-
- 10 files changed, 342 insertions(+), 41 deletions(-)
+ tools/server/server-slot-sched.cpp |  47 ++++++--
+ 10 files changed, 351 insertions(+), 46 deletions(-)
 
 diff --git a/common/common.cpp b/common/common.cpp
-index 6c03ee3258..ea0f2bf58a 100644
+index 3696cfac30..e3bbefcc60 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -3101,7 +3101,8 @@ void common_prompt_checkpoint::update_pos(
+@@ -3122,7 +3122,8 @@ void common_prompt_checkpoint::update_pos(
  void common_prompt_checkpoint::update_tgt(
          llama_context * ctx,
          llama_seq_id seq_id,
@@ -74,7 +74,7 @@ index 6c03ee3258..ea0f2bf58a 100644
      if (ctx == nullptr) {
          return;
      }
-@@ -3112,7 +3113,8 @@ void common_prompt_checkpoint::update_tgt(
+@@ -3133,7 +3134,8 @@ void common_prompt_checkpoint::update_tgt(
          data_tgt.resize(ckpt_size);
      }
  
@@ -85,10 +85,10 @@ index 6c03ee3258..ea0f2bf58a 100644
          GGML_ABORT("checkpoint size mismatch: expected %zu, got %zu\n", ckpt_size, n);
      }
 diff --git a/common/common.h b/common/common.h
-index 63d3ee0134..1175547a9f 100644
+index e2255d5e2c..48cdcd090f 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -1547,10 +1547,12 @@ struct common_prompt_checkpoint {
+@@ -1549,10 +1549,12 @@ struct common_prompt_checkpoint {
              llama_pos pos_min,
              llama_pos pos_max);
  
@@ -103,7 +103,7 @@ index 63d3ee0134..1175547a9f 100644
      void update_dft(
              llama_context * ctx,
 diff --git a/include/llama.h b/include/llama.h
-index 8ef8d2f309..6ff8a2a995 100644
+index be32622691..430bc61aa5 100644
 --- a/include/llama.h
 +++ b/include/llama.h
 @@ -1107,6 +1107,23 @@ extern "C" {
@@ -240,7 +240,7 @@ index f39f7275e8..29978c99dc 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 5dc59882fa..f3351b3525 100644
+index c0d38364d1..216a36b6e1 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1355,6 +1355,7 @@ llama_context::llama_context(
@@ -251,7 +251,7 @@ index 5dc59882fa..f3351b3525 100644
      // give the Meta view-slot pair back: the pair belongs to the BUFFER, so a later context may reuse it
      meta_slot_pairs().release(meta_slot_pair);
      meta_slot_pair = -1;
-@@ -5184,13 +5185,67 @@ private:
+@@ -5216,13 +5217,67 @@ private:
  // 16 MiB, so a context holds the checkpoint size (never more than LLAMA_STATE_ASYNC_MAX_MIB) in pinned host memory
  // for its lifetime.  It is ONE buffer per context, so state saves and restores on the same context must not run
  // concurrently; the llama state API is not documented as thread-safe, and this makes that concrete.
@@ -322,7 +322,7 @@ index 5dc59882fa..f3351b3525 100644
  }
  
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
-@@ -5712,38 +5767,57 @@ public:
+@@ -5744,38 +5799,57 @@ public:
              stage_off += winfos[i].size;
          }
          const int n_copy_threads = llama_state_copy_threads(total);
@@ -407,7 +407,7 @@ index 5dc59882fa..f3351b3525 100644
          return true;
      }
  
-@@ -5754,6 +5828,25 @@ public:
+@@ -5786,6 +5860,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -433,7 +433,7 @@ index 5dc59882fa..f3351b3525 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -6059,6 +6152,25 @@ public:
+@@ -6091,6 +6184,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -459,7 +459,7 @@ index 5dc59882fa..f3351b3525 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -7957,6 +8069,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+@@ -8000,6 +8112,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
      return ctx->state_seq_set_data(seq_id, src, size, flags);
  }
  
@@ -483,7 +483,7 @@ index 5dc59882fa..f3351b3525 100644
      ctx->synchronize();
  
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 76414dfd6c..e125a224f7 100644
+index 4740491305..023a504617 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -13,6 +13,7 @@
@@ -494,7 +494,7 @@ index 76414dfd6c..e125a224f7 100644
  #include <map>
  #include <vector>
  
-@@ -241,6 +242,11 @@ struct llama_context {
+@@ -242,6 +243,11 @@ struct llama_context {
      // events for the pipelined batched state copies (llama_state_pipe_groups): one per group, created on first use
      static constexpr size_t n_state_pipe_events = 8;
      ggml_backend_event_t state_pipe_event(ggml_backend_t backend, size_t group);
@@ -529,7 +529,7 @@ index d85b819a30..2ca720d73b 100644
          buf_state_stage.reset();
          // the pinned type of the output device (the first simple device of a meta device), as for the outputs
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 8f0d06eab0..4168277b63 100644
+index 7d7c9beced..be77acaa9b 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -1459,6 +1459,22 @@ private:
@@ -555,7 +555,7 @@ index 8f0d06eab0..4168277b63 100644
      // a spare of exactly n bytes: no new allocation and no zero fill when the checkpoint is written into it
      common_state_data ckpt_take(size_t n) {
          for (auto it = ckpt_spare.begin(); it != ckpt_spare.end(); ++it) {
-@@ -3483,7 +3499,15 @@ private:
+@@ -3496,7 +3512,15 @@ private:
                  cur.data_dft = ckpt_take(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
              }
          }
@@ -572,7 +572,7 @@ index 8f0d06eab0..4168277b63 100644
          cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
          // stash the draft's speculative state with the checkpoint
          common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
-@@ -4270,6 +4294,7 @@ private:
+@@ -4283,6 +4307,7 @@ private:
      }
  
      void update_slots() {
@@ -580,7 +580,7 @@ index 8f0d06eab0..4168277b63 100644
  #ifdef DEBUG_TIMINGS
          static int64_t t_prev = 0;
          int64_t t_start = ggml_time_us();
-@@ -5514,6 +5539,23 @@ private:
+@@ -5527,6 +5552,23 @@ private:
                          // extract the logits only for the last token
                          batch.set_output(batch.size() - 1, true);
  
@@ -604,7 +604,7 @@ index 8f0d06eab0..4168277b63 100644
                          // and at the answer of each packed question
                          for (const int32_t pos : slot.task->decision.label_pos) {
                              batch.set_output(batch.size() - slot.task->n_tokens() + pos, true);
-@@ -5661,7 +5703,12 @@ private:
+@@ -5674,7 +5716,12 @@ private:
          // note: the sync is done here too, so that the wait is also covered by the yield
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {
@@ -619,10 +619,10 @@ index 8f0d06eab0..4168277b63 100644
                  llama_synchronize(ctx_tgt);
              }
 diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
-index 70cad268ff..b449b88b64 100644
+index 502d246952..704722d1be 100644
 --- a/tools/server/server-slot-sched.cpp
 +++ b/tools/server/server-slot-sched.cpp
-@@ -108,6 +108,19 @@ static bool prompt_cache_hugepage() {
+@@ -132,6 +132,19 @@ static bool prompt_cache_hugepage() {
  }
  #endif
  
@@ -640,51 +640,66 @@ index 70cad268ff..b449b88b64 100644
 +}
 +
  common_state_data server_prompt_cache::take(size_t n) {
-     // the smallest spare that holds n bytes; resizing it down keeps the memory, resizing it up zero-fills only the tail
-     size_t best = spare.size();
-@@ -117,7 +130,13 @@ common_state_data server_prompt_cache::take(size_t n) {
+     // a spare is handed out only when it is a REASONABLE fit for the state it will hold, never because it is merely big
+     // enough: resizing a vector down keeps its capacity, so a spare picked for a short prompt pinned the multi-GiB buffer
+@@ -155,32 +168,48 @@ common_state_data server_prompt_cache::take(size_t n) {
+             best = i;
          }
      }
-     common_state_data buf;
+-
 -    if (best < spare.size()) {
 +    const bool   large = n >= (64u << 20);
 +    const bool   reuse = best < spare.size();
-+    const size_t cap   = large && prompt_cache_slack() ? n + n/16 : n;
++    // ours: a fresh large buffer gets n/16 of slack so the next turns' slightly larger saves reuse it (LLAMA_SERVER_CACHE_SLACK)
++    size_t       cap   = large && prompt_cache_slack() ? n + n/16 : n;
 +    if (reuse) {
 +        if (large) {
 +            SRV_TRC(" - state buffer of %.3f MiB: reusing a spare of %.3f MiB\n", n / (1024.0 * 1024.0), spare[best].capacity() / (1024.0 * 1024.0));
 +        }
          buf = std::move(spare[best]);
          spare.erase(spare.begin() + best);
-     }
-@@ -125,18 +144,24 @@ common_state_data server_prompt_cache::take(size_t n) {
-     // the guard is the OS, never `defined(MADV_HUGEPAGE)`: with a guard on the macro a missing <sys/mman.h> silently
-     // compiles the whole branch out of every Linux build.  It did exactly that from r328 to r339 -- the include stayed in
-     // server-task.cpp when `take()` moved here, and LLAMA_SERVER_CACHE_HUGEPAGE did nothing (issue #348)
--    else if (prompt_cache_hugepage() && n >= (64u << 20)) {
-+    else if (prompt_cache_hugepage() && large) {
-         // reserve() only maps the buffer, so the advice is in place before the zero fill below touches a page; the huge
-         // pages cover the 2 MiB-aligned part of it (a failed madvise leaves 4 KiB pages, as before)
--        buf.reserve(n);
-+        buf.reserve(cap);
-         const uintptr_t huge = 2u << 20;
-         const uintptr_t beg  = ((uintptr_t) buf.data() + huge - 1) & ~(huge - 1);
--        const uintptr_t end  = ((uintptr_t) buf.data() + n) & ~(huge - 1);
-+        const uintptr_t end  = ((uintptr_t) buf.data() + cap) & ~(huge - 1);
-         if (end > beg) {
-             madvise((void *) beg, end - beg, MADV_HUGEPAGE);
+     } else {
+-        // a fresh buffer of n bytes has to FIT.  No spare can serve this state, so they are memory the cache would hold
+-        // for nothing: drop the smallest until the new buffer is within the limit (issue #482)
++        // a fresh buffer has to FIT.  No spare can serve this state, so they are memory the cache would hold
++        // for nothing: drop the smallest until the new buffer (its full capacity) is within the limit (issue #482)
+         if (limit_size > 0) {
+-            trim_spare(limit_size > n ? limit_size - n : 0);
++            trim_spare(limit_size > cap ? limit_size - cap : 0);
++            // the slack is capacity the limit counts (update() sums capacity()): never more than the room left, so a
++            // state that fits the limit is not evicted for its own slack
++            const size_t used = reserved();
++            cap = std::min(cap, std::max(n, limit_size > used ? limit_size - used : n));
          }
-     }
+ #if defined(__linux__)
+         // the guard is the OS, never `defined(MADV_HUGEPAGE)`: with a guard on the macro a missing <sys/mman.h> silently
+         // compiles the whole branch out of every Linux build.  It did exactly that from r328 to r339 -- the include stayed in
+         // server-task.cpp when `take()` moved here, and LLAMA_SERVER_CACHE_HUGEPAGE did nothing (issue #348)
+-        if (prompt_cache_hugepage() && n >= (64u << 20)) {
++        if (prompt_cache_hugepage() && large) {
+             // reserve() only maps the buffer, so the advice is in place before the zero fill below touches a page; the huge
+             // pages cover the 2 MiB-aligned part of it (a failed madvise leaves 4 KiB pages, as before)
+-            buf.reserve(n);
++            buf.reserve(cap);
+             const uintptr_t huge = 2u << 20;
+             const uintptr_t beg  = ((uintptr_t) buf.data() + huge - 1) & ~(huge - 1);
+-            const uintptr_t end  = ((uintptr_t) buf.data() + n) & ~(huge - 1);
++            const uintptr_t end  = ((uintptr_t) buf.data() + cap) & ~(huge - 1);
+             if (end > beg) {
+                 madvise((void *) beg, end - beg, MADV_HUGEPAGE);
+             }
+-        }
++        } else
  #endif
-+    else if (cap > n) {
-+        buf.reserve(cap);
-+    }
-+    if (large && !reuse) {
-+        SRV_TRC(" - state buffer of %.3f MiB: new buffer, capacity %.3f MiB\n", n / (1024.0 * 1024.0), buf.capacity() / (1024.0 * 1024.0));
-+    }
++        if (cap > n) {
++            buf.reserve(cap);
++        }
++        if (large) {
++            SRV_TRC(" - state buffer of %.3f MiB: new buffer, capacity %.3f MiB\n", n / (1024.0 * 1024.0), buf.capacity() / (1024.0 * 1024.0));
++        }
+     }
      buf.resize(n);
      return buf;
- }
 -- 
 2.53.0
 

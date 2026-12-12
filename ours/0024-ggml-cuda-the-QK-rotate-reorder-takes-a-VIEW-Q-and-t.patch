@@ -21,10 +21,10 @@ GGML_CUDA_QK_ROTATE_VERIFY=0: off (the VIEW Q at any width and the deferral at 2
  1 file changed, 12 insertions(+), 4 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index cd7c5b6471..2f7723b372 100644
+index 88bd9db1d7..6045313c0f 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -14396,21 +14396,29 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -14636,21 +14636,29 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
          // chain then ends with its rotation, and V's rotation sits between the V and K projections, which stops the
          // row concat.  Take Q's rotation along with the Q chain and move V's rotation (the Hadamard MUL_MATs between the
          // chains, the views they read and everything downstream of them) behind the Q chain.  Same nodes, one stream:
@@ -57,7 +57,7 @@ index cd7c5b6471..2f7723b372 100644
                      n[i + 2]->op != GGML_OP_RMS_NORM || n[i + 2]->src[0] != n[i + 1] ||
                      n[i + 3]->op != GGML_OP_MUL      || n[i + 3]->src[0] != n[i + 2] ||
                      n[i + 4]->op != GGML_OP_ROPE     || n[i + 4]->src[0] != n[i + 3]) {
-@@ -14419,7 +14427,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -14659,7 +14667,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
              // the K chain RMS_NORM, MUL, ROPE with the same rope parameters and positions; between them only V / K
              // projections and views that read none of the Q nodes (the Q nodes come first, so they read none of them)
              // q_end: the last Q node, its ROPE or (quantized KV) the RESHAPE after its Hadamard MUL_MAT

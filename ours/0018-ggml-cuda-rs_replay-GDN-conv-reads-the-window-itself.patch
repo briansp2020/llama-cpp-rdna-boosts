@@ -32,10 +32,10 @@ index 80baf2de0e..a22843f854 100644
      const auto st = [&](int jp) { return jp == 0 ? sr[0] : (jp == 1 ? sr[1] : sr[2]); };
      // the snapshot CPYs: dst[c*3 + j] = concat[c][col + j], read straight from state / x
 diff --git a/ggml/src/ggml-cuda/gdn-conv.cu b/ggml/src/ggml-cuda/gdn-conv.cu
-index e1edbea188..d396fcf796 100644
+index b662b88294..5c8069e38c 100644
 --- a/ggml/src/ggml-cuda/gdn-conv.cu
 +++ b/ggml/src/ggml-cuda/gdn-conv.cu
-@@ -60,7 +60,8 @@ struct gdn_conv_norm_args {
+@@ -63,7 +63,8 @@ struct gdn_conv_norm_args {
      float   scale_out = 0.0f;
  };
  
@@ -45,7 +45,7 @@ index e1edbea188..d396fcf796 100644
  // `state` is NOT __restrict__: a snapshot destination may be the state row itself (gdn_conv_dst_is_state), and this thread
  // reads its three taps out of `state` before the snapshot writes below may land on them.  The reads are ordered ahead of
  // the writes inside one thread, but __restrict__ licenses the compiler to sink the loads past the stores.
-@@ -69,9 +70,11 @@ static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float
+@@ -72,9 +73,11 @@ static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float
          const gdn_conv_norm_args norm, const int32_t * __restrict__ state_ids, const int64_t state_row, const int64_t xs) {
  #define GDN_CONV_BX blockIdx.x
  #define GDN_CONV_BY blockIdx.y
@@ -56,8 +56,8 @@ index e1edbea188..d396fcf796 100644
 +#undef GDN_CONV_STATE
  }
  
- // byte span of a (possibly strided) tensor
-@@ -190,6 +193,25 @@ static bool gdn_conv_check(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv
+ // The wave form of the fused conv + q / k l2 norm pair (GGML_CUDA_FUSE_GDN_CONV_NORM_WAVE=0: off), for prefill: one wave a
+@@ -330,6 +333,25 @@ static bool gdn_conv_check(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv
      const bool replay_conv = conv_replay && nx->op == GGML_OP_SSM_CONV && nx->src[0] == cc &&
                               ggml_node_get_use_count(cgraph, i) == 1 && !(cc->flags & GGML_TENSOR_FLAG_OUTPUT);
      if (!tail_view && !replay_conv) return false;
@@ -83,7 +83,7 @@ index e1edbea188..d396fcf796 100644
      int64_t tail_from = T + 3; int conv = -1;
      for (int n = i + 1; n < cgraph->n_nodes && n < i + 64; ++n) {
          const ggml_tensor * t = cgraph->nodes[n];
-@@ -255,7 +277,8 @@ static bool gdn_conv_check(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv
+@@ -395,7 +417,8 @@ static bool gdn_conv_check(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv
      // state until this SILU node), and this is the compute-time check that they really did.  It is free when they did,
      // and when they did not the fold declines and the plain CONCAT / CPY / SSM_CONV / SILU chain runs -- the same
      // numbers, one launch more (issue #407).
@@ -93,7 +93,7 @@ index e1edbea188..d396fcf796 100644
          static const bool dbg = getenv("GGML_CUDA_CONV_DEBUG") != nullptr;
          if (dbg) GGML_LOG_INFO("GDN_CONV_DECLINE %s overlaps its input (conv_out %p x %p state %p)\n", m.conv_out->name,
                  m.conv_out->data, x->data, st->data);
-@@ -319,9 +342,22 @@ void ggml_cuda_gdn_conv_direct(ggml_backend_cuda_context & ctx, const ggml_cuda_
+@@ -475,9 +498,22 @@ void ggml_cuda_gdn_conv_direct(ggml_backend_cuda_context & ctx, const ggml_cuda_
          for (int a = 0; a < m.n_snap; ++a) { snap.dst[a] = (float *) m.snap_dst[a]->data; snap.col[a] = m.snap_col[a]; }
      }
      // the state's GET_ROWS was deferred by the graph loop (ggml_cuda_gdn_conv_gather_deferrable): read the cache row
@@ -117,7 +117,7 @@ index e1edbea188..d396fcf796 100644
      {
          const ggml_tensor * root = m.state;
          while (root->view_src != nullptr) {
-@@ -366,7 +402,9 @@ static __global__ void __launch_bounds__(256) gdn_conv_gate_beta_kernel(const fl
+@@ -522,7 +558,9 @@ static __global__ void __launch_bounds__(256) gdn_conv_gate_beta_kernel(const fl
          constexpr bool fuse_norm  = true;
  #define GDN_CONV_BX blockIdx.x
  #define GDN_CONV_BY blockIdx.y
@@ -127,7 +127,7 @@ index e1edbea188..d396fcf796 100644
  #undef GDN_CONV_BX
  #undef GDN_CONV_BY
          return;
-@@ -593,8 +631,8 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
+@@ -749,8 +787,8 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
      // (state_ids), so the dead GET_ROWS output may legitimately hold the SCALE outputs, and the cache tensor is then the
      // buffer that must not be aliased.  This is the CPY-snapshot verify shape (2..16 tokens, one sequence); the rollback
      // SET_ROWS store takes its own path (gdn-conv-store.cu) and never reaches this matcher.
@@ -138,7 +138,7 @@ index e1edbea188..d396fcf796 100644
          const ggml_tensor * root = m.state;
          while (root->view_src != nullptr) root = root->view_src;
          if (std::find(ctx->gdn_deferred_gathers.begin(), ctx->gdn_deferred_gathers.end(), root) != ctx->gdn_deferred_gathers.end()) {
-@@ -677,10 +715,33 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -833,10 +871,33 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
          return 0;
      }
      const ggml_tensor * node = cgraph->nodes[i];
@@ -190,10 +190,10 @@ index b613c24314..5dcd5c2400 100644
  bool ggml_cuda_gdn_conv_match_at_concat(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv_match & m);
  bool ggml_cuda_gdn_conv_pattern_at_concat(const ggml_cgraph * cgraph, int i, ggml_cuda_gdn_conv_match & m);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index f7e00ff638..1e073a5fdd 100644
+index f96eafd14c..3237f4ddce 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -14754,14 +14754,24 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -14994,14 +14994,24 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                      // as y (issue #407).
                      params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x_root), gm.conv_out);
                      params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state), gm.conv_out);

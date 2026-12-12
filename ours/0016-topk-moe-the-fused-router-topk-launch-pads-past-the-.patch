@@ -21,7 +21,7 @@ GGML_CUDA_ROUTER_TOPK_LOG=1 prints one line when the fold launches (device, expe
  2 files changed, 33 insertions(+), 9 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index aadb3c3103..d1e38bfc48 100644
+index a0df3d689c..1d365ea06a 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -1921,7 +1921,7 @@ static inline int ggml_cuda_rdna3_wave_stall_pad(const dim3 & grid, const dim3 &
@@ -50,7 +50,7 @@ index aadb3c3103..d1e38bfc48 100644
                        site ? site : "?", grid.x, grid.y, grid.z,
                        block.x, block.y, block.z, (long long) nblk, (long long) nblk_pad);
 diff --git a/ggml/src/ggml-cuda/topk-moe.cu b/ggml/src/ggml-cuda/topk-moe.cu
-index b78b8a8ad4..76d7b82ec3 100644
+index fcc6674175..b0198f0feb 100644
 --- a/ggml/src/ggml-cuda/topk-moe.cu
 +++ b/ggml/src/ggml-cuda/topk-moe.cu
 @@ -285,6 +285,9 @@ __global__ void topk_moe_cuda(const float *         logits,
@@ -72,7 +72,7 @@ index b78b8a8ad4..76d7b82ec3 100644
          }
          __syncthreads();
          if (!s_last) {
-@@ -781,10 +784,12 @@ bool ggml_cuda_should_use_topk_moe(const ggml_tensor * gating_op,
+@@ -809,10 +812,12 @@ bool ggml_cuda_should_use_topk_moe(const ggml_tensor * gating_op,
  // mul_mat_vec_f with a 256-thread block, so every logit keeps its bits, and the topk has no bias and no delayed softmax.
  // The predicate re-checks the dispatcher's route in its own order (ggml_cuda_mul_mat): a Hadamard-hinted MUL_MAT takes
  // the FWHT path there and a compute-buffer src0 with padding is cleared through cuBLAS, so neither may fold here.
@@ -86,7 +86,7 @@ index b78b8a8ad4..76d7b82ec3 100644
      const ggml_tensor * x = router->src[0];
      const ggml_tensor * y = router->src[1];
      const bool bad_padding_clear = ggml_backend_buffer_get_usage(x->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE &&
-@@ -803,8 +808,13 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
+@@ -831,8 +836,13 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
              !ggml_cuda_should_use_mmvf(x, y->type, dev.cc, dev.warp_size, 1, /*mul_mat_id =*/ false)) {
          return false;
      }
@@ -102,7 +102,7 @@ index b78b8a8ad4..76d7b82ec3 100644
          return false;
      }
      // mul_mat_vec_f's block size choice (mmvf.cu): the fewest K iterations, the smallest block on a tie
-@@ -839,8 +849,22 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
+@@ -869,8 +879,22 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
  
      // the last slot of the MoE reduction counters: the down + reduction fold uses at most GGML_CUDA_MOE_RED_CNT - 1
      int * cnt = ctx.moe_red_counters() + GGML_CUDA_MOE_RED_CNT - 1;

@@ -46,7 +46,7 @@ history gathers folded and declined (with the first decline's reason code).
  6 files changed, 335 insertions(+), 8 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index f8a1a74c20..6932a82908 100644
+index b4fd4b8653..fd8b251119 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -2040,6 +2040,22 @@ struct ggml_backend_cuda_context {
@@ -73,7 +73,7 @@ index f8a1a74c20..6932a82908 100644
      // (ggml_cuda_get_rows_batch_try_fuse) can ask the same questions for a later node it would take:
      // the per-graph index (ggml_cuda_gdn_gather_index *), its mode, -1 when the deferral is off
 diff --git a/ggml/src/ggml-cuda/gdn-conv.cu b/ggml/src/ggml-cuda/gdn-conv.cu
-index 80af612aa5..61c3173987 100644
+index e584545450..6ceff70719 100644
 --- a/ggml/src/ggml-cuda/gdn-conv.cu
 +++ b/ggml/src/ggml-cuda/gdn-conv.cu
 @@ -3,6 +3,7 @@
@@ -83,8 +83,8 @@ index 80af612aa5..61c3173987 100644
 +#include "ggml-cuda-try-fuse.cuh"  // ggml_cuda_gdn_gather_index (the replay-row decision)
  #include <cstdlib>
  #include <algorithm>
- 
-@@ -52,6 +53,10 @@ struct gdn_conv_snap_args {
+ #include <mutex>
+@@ -55,6 +56,10 @@ struct gdn_conv_snap_args {
      float * tail_dst;
      int     tail_col0;
      int     tail_n;
@@ -95,7 +95,7 @@ index 80af612aa5..61c3173987 100644
  };
  
  // The GDN q / k l2 norms (RMS_NORM + SCALE over 128-wide heads, rms_norm_scale_pair_f32<256>) folded into the conv: channels
-@@ -65,7 +70,9 @@ struct gdn_conv_norm_args {
+@@ -68,7 +73,9 @@ struct gdn_conv_norm_args {
  };
  
  // state_t: the state is read as the [C, 3] window it is the transpose of (element (c, j) at j*C + c), not as [3, C]
@@ -106,7 +106,7 @@ index 80af612aa5..61c3173987 100644
  // `state` is NOT __restrict__: a snapshot destination may be the state row itself (gdn_conv_dst_is_state), and this thread
  // reads its three taps out of `state` before the snapshot writes below may land on them.  The reads are ordered ahead of
  // the writes inside one thread, but __restrict__ licenses the compiler to sink the loads past the stores.
-@@ -74,7 +81,8 @@ static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float
+@@ -77,7 +84,8 @@ static __global__ void __launch_bounds__(256) gdn_conv_direct_kernel(const float
          const gdn_conv_norm_args norm, const int32_t * __restrict__ state_ids, const int64_t state_row, const int64_t xs) {
  #define GDN_CONV_BX blockIdx.x
  #define GDN_CONV_BY blockIdx.y
@@ -116,7 +116,7 @@ index 80af612aa5..61c3173987 100644
  #include "gdn-conv-body.inc"
  #undef GDN_CONV_BX
  #undef GDN_CONV_BY
-@@ -356,6 +364,25 @@ void ggml_cuda_gdn_conv_direct(ggml_backend_cuda_context & ctx, const ggml_cuda_
+@@ -512,6 +520,25 @@ void ggml_cuda_gdn_conv_direct(ggml_backend_cuda_context & ctx, const ggml_cuda_
              GGML_ASSERT(m.T <= TT); // one token tile: blockIdx.y == 0 covers every channel once
              snap.tail_dst = (float *) m.tail_dst->data; snap.tail_col0 = m.tail_col0; snap.tail_n = m.tail_n;
          }
@@ -142,7 +142,7 @@ index 80af612aa5..61c3173987 100644
          if (norm) {
              gdn_conv_direct_kernel<true, TT, true, true><<<grid, 256, 0, ctx.stream()>>>(state, (const float *) m.x->data,
                  (const float *) m.w->data, (float *) m.conv_out->data, (int) m.C, (int) m.T, snap, *norm, nullptr, 0, m.xs);
-@@ -639,7 +666,8 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
+@@ -795,7 +822,8 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
      // (state_ids), so the dead GET_ROWS output may legitimately hold the SCALE outputs, and the cache tensor is then the
      // buffer that must not be aliased.  This is the CPY-snapshot verify shape (2..16 tokens, one sequence); the rollback
      // SET_ROWS store takes its own path (gdn-conv-store.cu) and never reaches this matcher.
@@ -152,7 +152,7 @@ index 80af612aa5..61c3173987 100644
      if (ctx != nullptr && !m.from_win) {
          const ggml_tensor * root = m.state;
          while (root->view_src != nullptr) root = root->view_src;
-@@ -652,6 +680,7 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
+@@ -808,6 +836,7 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
          for (const ggml_tensor * src : { m.x, m.state, m.w, (const ggml_tensor *) m.conv_out }) {
              if (overlap(d, src == m.state ? state_read : src)) return -1;
          }
@@ -160,7 +160,7 @@ index 80af612aa5..61c3173987 100644
      }
      na.dst0 = (float *) cgraph->nodes[j + 1]->data;
      na.dst1 = (float *) cgraph->nodes[j2 + 1]->data;
-@@ -718,8 +747,9 @@ int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last) {
+@@ -874,8 +903,9 @@ int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last) {
  // The window-form decision at CONT node i (a pure function of the graph and its data pointers, so the tail store's CPY
  // earlier in the graph and the CONT itself decide the same way): gm matched, gm.from_win set, and `last` = the number of
  // nodes to skip after i (through the q / k norm pair when it folds into na, else through the SILU).
@@ -171,7 +171,7 @@ index 80af612aa5..61c3173987 100644
      with_norm = false;
      if (i < 0 || i >= cgraph->n_nodes || cgraph->nodes[i]->op != GGML_OP_CONT) return false;
      int j = i + 1;
-@@ -728,6 +758,10 @@ static bool gdn_conv_win_decide(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -884,6 +914,10 @@ static bool gdn_conv_win_decide(ggml_backend_cuda_context & ctx, const ggml_cgra
              gm.cont_idx != i || gm.conv_idx != j + 1) {
          return false;
      }
@@ -182,7 +182,7 @@ index 80af612aa5..61c3173987 100644
      gm.from_win = true;
      const int nl = gdn_conv_norm_match(cgraph, gm, na, &ctx);
      if (nl > 0) {
-@@ -742,6 +776,13 @@ static bool gdn_conv_win_decide(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -898,6 +932,13 @@ static bool gdn_conv_win_decide(ggml_backend_cuda_context & ctx, const ggml_cgra
      return true;
  }
  
@@ -196,7 +196,7 @@ index 80af612aa5..61c3173987 100644
  static bool gdn_conv_tail_on() {
      static const bool on = [] { const char * e = getenv("GGML_CUDA_GDN_CONV_REPLAY_TAIL"); return e == nullptr || atoi(e) != 0; }();
      return on;
-@@ -812,15 +853,22 @@ static bool gdn_conv_tail_match(const ggml_cgraph * cgraph, ggml_cuda_gdn_conv_m
+@@ -968,15 +1009,22 @@ static bool gdn_conv_tail_match(const ggml_cgraph * cgraph, ggml_cuda_gdn_conv_m
  int ggml_cuda_gdn_conv_tail_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
      static const bool disable_conv_fusion = [] { const char * e = getenv("GGML_CUDA_DISABLE_CONV_FUSION"); return e != nullptr && std::atoi(e); }();
      const ggml_tensor * cc = cgraph->nodes[i];
@@ -220,7 +220,7 @@ index 80af612aa5..61c3173987 100644
      for (int k = i + 1; k < cgraph->n_nodes && k <= i + 64; ++k) {
          if (cgraph->nodes[k]->op != GGML_OP_CONT || cgraph->nodes[k]->src[0] == nullptr ||
                  cgraph->nodes[k]->src[0]->view_src != cc->src[0]->view_src) continue;
-@@ -828,18 +876,153 @@ int ggml_cuda_gdn_conv_tail_try_fuse(ggml_backend_cuda_context & ctx, const ggml
+@@ -984,18 +1032,153 @@ int ggml_cuda_gdn_conv_tail_try_fuse(ggml_backend_cuda_context & ctx, const ggml
          gdn_conv_norm_args na;
          int last = 0, cc_idx = -1, cpy_idx = -1;
          bool with_norm = false;
@@ -375,7 +375,7 @@ index 80af612aa5..61c3173987 100644
  // Depthwise causal conv1d fusion entry point (GDN).  Returns the number of graph nodes to skip
  // when fused, 0 otherwise.  A/B / bisect kill switch: GGML_CUDA_DISABLE_CONV_FUSION=1.
  int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
-@@ -859,7 +1042,11 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -1015,7 +1198,11 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
          gdn_conv_norm_args na;
          int last = 0;
          bool with_norm = false;
@@ -388,7 +388,7 @@ index 80af612aa5..61c3173987 100644
              GGML_ASSERT(ctx.gdn_tail_pending == nullptr && "a skipped GDN conv tail store needs its window-form conv launch");
              return 0;
          }
-@@ -869,9 +1056,14 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -1025,9 +1212,14 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
          if (gdn_conv_tail_on() && gdn_conv_tail_match(cgraph, gm, cc_idx, cpy_idx) && ctx.gdn_tail_pending == cgraph->nodes[cpy_idx]) {
              ctx.gdn_tail_pending = nullptr;
          } else {
@@ -440,7 +440,7 @@ index 2639ad78e7..f18582da03 100644
  int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last);
  // the gate / beta chain's last node when the conv + gate / beta one launch may take it (graph_optimize holds the conv's inputs until it)
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 9cf4fb9f44..c0727cccb8 100644
+index cc6660dd1a..c7200e09c1 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -475,6 +475,7 @@ bool ggml_cuda_gdn_state_gather_deferrable(const ggml_cgraph * cgraph, int node_
@@ -491,7 +491,7 @@ index 9cf4fb9f44..c0727cccb8 100644
                  }
              }
          }
-@@ -3871,7 +3898,7 @@ static bool get_rows_batch_deferrable(ggml_backend_cuda_context * ctx, const ggm
+@@ -3872,7 +3899,7 @@ static bool get_rows_batch_deferrable(ggml_backend_cuda_context * ctx, const ggm
          ggml_cuda_gdn_gather_index_build(cgraph, idx);
      }
      return ggml_cuda_gdn_state_gather_deferrable(cgraph, j, idx) || ggml_cuda_gdn_conv_gather_deferrable(cgraph, j, idx) ||
@@ -500,7 +500,7 @@ index 9cf4fb9f44..c0727cccb8 100644
  }
  
  static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, const ggml_cgraph * cgraph, int i) {
-@@ -3891,6 +3918,10 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
+@@ -3892,6 +3919,10 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
          if (!(t->flags & GGML_TENSOR_FLAG_COMPUTE)) {
              break;
          }
@@ -511,7 +511,7 @@ index 9cf4fb9f44..c0727cccb8 100644
          if (get_rows_batch_member_ok(t) && t->src[1] == g0->src[1] && !get_rows_batch_deferrable(ctx, cgraph, j)) {
              mem[n++] = j;
              continue;
-@@ -3949,6 +3980,21 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
+@@ -4405,6 +4436,21 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
  
  int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
  
@@ -562,10 +562,10 @@ index 5e47bcd60d..ad4f3896f9 100644
      bool built = false;
  };
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index d15092a762..e146942c53 100644
+index 5374e7dffc..e3cb306c40 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13358,6 +13358,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13595,6 +13595,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              ggml_cuda_gdn_gather_index gdn_gather_index;
              cuda_ctx->gdn_deferred_gathers.clear();
              GGML_ASSERT(cuda_ctx->gdn_tail_pending == nullptr && "a skipped GDN conv tail store was never written");
@@ -577,7 +577,7 @@ index d15092a762..e146942c53 100644
              cuda_ctx->gdn_gather_index_cur = &gdn_gather_index;
              cuda_ctx->gdn_gather_mode_cur  = fuse_gdn_state_gather ? gdn_gather_index_mode : -1;
              struct gdn_gather_index_reset_t {
-@@ -13419,6 +13424,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13656,6 +13661,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                      continue;
                  }
  
@@ -589,7 +589,7 @@ index d15092a762..e146942c53 100644
                  if (fuse_gdn_state_gather && node->op == GGML_OP_GET_ROWS &&
                      ggml_cuda_gdn_gather_candidate(cgraph, i) != nullptr) {
                      bool deferrable;
-@@ -13445,6 +13455,18 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13682,6 +13692,18 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                          cuda_ctx->gdn_deferred_gathers.push_back(node);
                          continue;
                      }
@@ -608,7 +608,7 @@ index d15092a762..e146942c53 100644
                  }
  
                  if (op_timing) {
-@@ -13511,6 +13533,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13748,6 +13770,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 }
              }
              GGML_ASSERT(cuda_ctx->gdn_tail_pending == nullptr && "a skipped GDN conv tail store was never written");
@@ -620,7 +620,7 @@ index d15092a762..e146942c53 100644
          }
  
  #ifdef USE_CUDA_GRAPH
-@@ -14760,12 +14787,25 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -15000,12 +15027,25 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                      if (gm.state_win) {
                          params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state_win), gm.conv_out);
                      }

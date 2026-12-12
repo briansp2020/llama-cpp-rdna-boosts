@@ -1,19 +1,19 @@
-# ours: our production stack on top of the current rdna-boosts release (r471)
+# ours: our production stack on top of the current rdna-boosts release (r491)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v19-8e821c729-r471` (upstream llama.cpp `8e821c729` + this repo's release).
+**Base:** `v19-8e821c729-r491` (upstream llama.cpp `8e821c729` + this repo's release).
 
 ```
 git checkout 8e821c729
-bash <path-to-this-repo>/scripts/apply-all.sh .     # the r471 release, branch rdna-boosts
+bash <path-to-this-repo>/scripts/apply-all.sh .     # the r491 release, branch rdna-boosts
 git am <path-to-this-repo>/ours/*.patch              # 31 patches (0001-0031)
 ```
 
-Result: tree `d7d2be6f1e2b`.
+Result: tree `600cd3d4d5fe`.
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/docker-compose.yaml` (our production
 compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
@@ -164,7 +164,7 @@ results for several engines on R9700 cards with its own runner.
 | 0028 | **dense row concat at the MTP verify width (RDNA3_0, Q8_0)**<br>The shared-expert gate / up GEMVs and the attention K / V GEMVs ran as two back-to-back ksplit launches at a verify width. The dense row concat now takes 2..4 tokens on RDNA3_0 for Q8_0 when every segment would take the concatenated launch's configuration: one launch, each block one segment's rows, every row its unchanged dot product. Bit-identical; Qwen4 MTP-2 decode +1.1..2.3 % on gfx1100 | `GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY=0` |
 | 0029 | **qwen4exp: `LLAMA_QWEN4EXP_DFLASH_TAP_MIX` taps the post-mix attention input for DFlash drafters**<br>A DFlash drafter trained on the hc model's per-layer attention input (the output of the hc mix) reads the stream mean instead in the release. `LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1` makes the layer-input tap the post-mix tensor for the layers the drafter reads. Default off; output of the target model unchanged | `LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1`: on |
 | 0030 | **the rs_replay GDN pending-input gathers ride the window-form conv + F32 gate / beta launch**<br>As 0027 for the F32 gate / beta chain (Flash-Next): the pending-input gathers are copied in trailing blocks of the conv launch when nothing in between touches them; otherwise they launch as before. Bit-identical; Flash-Next MTP-3 decode +0.3 % (short prompt) / +0.9 % (101K-token prompt) | `GGML_CUDA_GDN_FRONT_GB_ROWS=0` |
-| 0031 | **hc mixer pipelining on RDNA3_0 (Qwen4-35B-A3B shapes)**<br>At the Qwen4-35B-A3B hc mixer shapes on gfx1100: the combine launch issues its input loads first and prefetches the down weights into L2, the down dots run a compile-time K loop and prefetch the up weights, and the up + collapse launch computes its activation itself. Every value keeps its arithmetic and order; other GPUs and shapes compile to the previous code. Bit-identical; 7900 XTX Qwen4 MTP-3 +3.2 % / +1.8 %. Found with AMD Hyperloom KernelForge | `GGML_CUDA_HC_MIX_RDNA3=0` |
+| 0031 | **RDNA4 verify-width row concat for Q6_K (GDN qkv + z, attention q / k / v)**<br>At the MTP verify width (2..4 tokens) on RDNA4, same-activation Q6_K projections run as one ksplit launch: the GDN attn_qkv + attn_gate (z) pair and the attention q / k / v triple. Segments may differ in row count and keep their own column strides; a row's dot product does not depend on the launch's rows per block on RDNA4, so every segment only has to be a multiple of 4 rows. The graph moves z directly in front of attn_qkv at 2..4 tokens. Bit-identical; 59 fewer launches per verify step, Flash-Next MTP-3 decode +0.9..1.6 % on R9700 | `GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_RDNA4=0`, `GGML_CUDA_GDN_QKVZ_REORDER=0` |
 
 ## Settings that matter for this series
 
@@ -217,7 +217,20 @@ former 0017-0019 (PR #444). `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm
 tg128 124.6 (102.7 with the r420 release alone; `llama-bench -ub 2048`), 119.3 at 16K. Server with the MTP head (draft
 n-max 3): decode 228 t/s on the 512-token prompt set, prompt 5,380 t/s on 4K prompts, 6,200 t/s at 31.5K.
 
-## Validation (r471 + 31, 2026-12-10)
+## Validation (r491 + 31, 2026-12-12)
+
+- Rebased from r471 onto r491 (same upstream `8e821c729`). The release took the hc mixer pipelining (former 0031,
+  rdna-boosts PR #462, r475); 0031 is now the RDNA4 Q6_K verify-width row concat. Our try-fuse hunks moved into the
+  release's gate / up pair function; 0005 keeps the release's KV admission fit rule (#482) with our slack, clamped
+  to the reservation limit; 0007's tier keeps the release's #471 full-table guard.
+- Output: r483's RDNA4 dense Q4_K / Q6_K hipBLASLt route (prompts of 1536+ tokens) is the only production-model
+  change: prefill-logit KLD 0.0114 against r471 + 31, 0 with `GGML_CUDA_RDNA4_CUBLAS_KQUANT=0`. r491's exact top-k
+  gating sum (8 or fewer experts used) moves Qwen3-30B-A3B and Inkling-2-Mini texts to the unfused chain's answer.
+- Production configuration: greedy text identical to r471 + 31; 256K needle 6,358; decode +1.6 %, prefill +4.9 %
+  (4K prompt). Validation suites (7-model comparison against the stock release, one-GPU production configuration,
+  `-sm layer` and `-sm tensor`, Inkling-2-Mini): 0 problems, 0 faults. No stress run on this build.
+
+### r471 + 31 (2026-12-10)
 
 - Rebased from r461 onto r471 (same upstream `8e821c729`). The release took four of our patches: the per-call LFRU
   decay clock (former 0023, rdna-boosts PR #443, r471) and three Qwen4 GDN folds (former 0017-0019, PR #444, r465).

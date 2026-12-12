@@ -48,21 +48,21 @@ Found with AMD Hyperloom KernelForge (bit-exact campaign on the Flash-Next per-G
   release's rule, which gives it the same 2 rows (7900 XTX A/B: identical).  Both are row-block
   decompositions, so the logits are the same either way.
 ---
- ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu |  10 ++
+ ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu |   8 ++
  ggml/src/ggml-cuda/mmvq-ksplit-body.inc  |  96 ++++++++++++-
  ggml/src/ggml-cuda/mmvq-rdna-params.cuh  |  37 +++++
  ggml/src/ggml-cuda/mmvq.cu               | 170 ++++++++++++++++++++++-
  ggml/src/ggml-cuda/mmvq.cuh              |   3 +
  ggml/src/ggml-cuda/vecdotq.cuh           |  55 ++++++++
- 6 files changed, 366 insertions(+), 5 deletions(-)
+ 6 files changed, 364 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 3d023c61e2..bbc4cd77f7 100644
+index 5c95e3e420..54993949b5 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4263,7 +4263,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
-                         moe_cache_repair_copy(src0, cuda_ctx->device, cuda_ctx->stream());
-                         moe_cache_repair_copy(fusion_data.gate, cuda_ctx->device, cuda_ctx->stream());
+@@ -3909,7 +3909,15 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+                     if (scaled_pair) {
+                         ggml_cuda_pair_scale_trace(up_scale, gate_scale);
                      }
 +                    // gfx1100: the down projection after this 1-token gate/up + GLU may run in the same launch
 +                    const bool glu_down = one_tok_q8 && glu_q8_mm != nullptr && ids == nullptr;
@@ -71,13 +71,11 @@ index 3d023c61e2..bbc4cd77f7 100644
 +                    }
                      ggml_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
 +                    if (glu_down && ggml_cuda_glu_down_taken()) {
-+                        fused_mul_mat_vec = true;
-+                        fused_node_count  = cgraph->nodes[i + 3] == glu_q8_mm ? 4 : 5;
-+                        break;
++                        return cgraph->nodes[i + 3] == glu_q8_mm ? 3 : 4;   // the down MUL_MAT is the last node written
 +                    }
                  }
-                 fused_mul_mat_vec = true;
-                 fused_node_count  = 3;
+                 return 2;   // the GLU at i + 2 is the last node the launch writes
+             }
 diff --git a/ggml/src/ggml-cuda/mmvq-ksplit-body.inc b/ggml/src/ggml-cuda/mmvq-ksplit-body.inc
 index adeed3efbc..dec26813e2 100644
 --- a/ggml/src/ggml-cuda/mmvq-ksplit-body.inc

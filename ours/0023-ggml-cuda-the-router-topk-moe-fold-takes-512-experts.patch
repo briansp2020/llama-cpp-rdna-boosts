@@ -45,10 +45,10 @@ unchanged, decode +0.6..1.5 %.  GGML_CUDA_ROUTER_TOPK_RDNA3_VERIFY=0: RDNA3_0 ke
  4 files changed, 202 insertions(+), 78 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index c0727cccb8..33e18f74b7 100644
+index c7200e09c1..78ca58778b 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4224,11 +4224,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -4681,11 +4681,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return n_swiglu_mmq_dense;
      }
  
@@ -226,7 +226,7 @@ index 8a3f5f112c..804b23466c 100644
      const ggml_cuda_mm_fusion_args_host * fusion = nullptr, const ggml_cuda_mm_fusion_args_device * gb = nullptr);
  
 diff --git a/ggml/src/ggml-cuda/topk-moe.cu b/ggml/src/ggml-cuda/topk-moe.cu
-index 76d7b82ec3..d592ac6c5a 100644
+index b0198f0feb..18034c9929 100644
 --- a/ggml/src/ggml-cuda/topk-moe.cu
 +++ b/ggml/src/ggml-cuda/topk-moe.cu
 @@ -6,6 +6,9 @@
@@ -311,7 +311,7 @@ index 76d7b82ec3..d592ac6c5a 100644
              s_last = atomicAdd(r_cnt, 1) == n_experts - 1;
          }
          __syncthreads();
-@@ -691,6 +690,27 @@ static topk_moe_config topk_moe_make_config(const ggml_cuda_topk_moe_args & args
+@@ -718,6 +717,27 @@ static topk_moe_config topk_moe_make_config(const ggml_cuda_topk_moe_args & args
      return config;
  }
  
@@ -339,16 +339,16 @@ index 76d7b82ec3..d592ac6c5a 100644
  void ggml_cuda_op_topk_moe(ggml_backend_cuda_context &     ctx,
                             const ggml_tensor *             logits,
                             ggml_tensor *                   weights,
-@@ -720,6 +740,8 @@ void ggml_cuda_op_topk_moe(ggml_backend_cuda_context &     ctx,
-     float clamp_val = -INFINITY;
+@@ -748,6 +768,8 @@ void ggml_cuda_op_topk_moe(ggml_backend_cuda_context &     ctx,
      const topk_moe_config config = topk_moe_make_config(args, denom, clamp_val);
  
+     topk_moe_trace(false, logits, denom, args);
 +    topk_moe_census(ctx.device, false, n_experts, n_rows, GGML_TYPE_COUNT, false);
 +
      if (bias) {
          launch_topk_moe_cuda<true>(ctx, logits_d, weights_d, ids_d, bias_d, n_rows, n_experts, n_expert_used, clamp_val,
                               scale_val, config);
-@@ -780,8 +802,10 @@ bool ggml_cuda_should_use_topk_moe(const ggml_tensor * gating_op,
+@@ -808,8 +830,10 @@ bool ggml_cuda_should_use_topk_moe(const ggml_tensor * gating_op,
      return true;
  }
  
@@ -361,7 +361,7 @@ index 76d7b82ec3..d592ac6c5a 100644
  // The predicate re-checks the dispatcher's route in its own order (ggml_cuda_mul_mat): a Hadamard-hinted MUL_MAT takes
  // the FWHT path there and a compute-buffer src0 with padding is cleared through cuBLAS, so neither may fold here.
  // GGML_CUDA_ROUTER_TOPK=0: off; =2: on also where the RDNA4 gate declines (A/B).
-@@ -796,18 +820,29 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
+@@ -824,18 +848,29 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
          ggml_nbytes(x) != ggml_backend_buffer_get_alloc_size(x->buffer, x) && x->view_src;
      if (!on || router->op != GGML_OP_MUL_MAT || router != logits || bias != nullptr || args.delayed_softmax ||
              ggml_get_op_params_i32(router, 1) == GGML_HINT_SRC0_IS_HADAMARD || bad_padding_clear ||
@@ -394,7 +394,7 @@ index 76d7b82ec3..d592ac6c5a 100644
      // RDNA4, 256 experts: the unpadded one launch (256 blocks of 256 threads, the gfx1201 grid-stall shape) was slower
      // than the two (Qwen3.6-35B-A3B tg128 about -1 % on R9700).  Padded past the stall (ggml_cuda_op_router_topk_moe) it
      // wins (Qwen4-35B-A3B Q4_K_M, 2 x R9700 -sm tensor, tg128 +0.5..1.0 %), so it stays off only where the launch would
-@@ -817,20 +852,12 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
+@@ -845,20 +880,12 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
                                        nullptr, 1, /*quiet =*/ true)) {
          return false;
      }
@@ -419,7 +419,7 @@ index 76d7b82ec3..d592ac6c5a 100644
  void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
                                    const ggml_tensor *             router,
                                    ggml_tensor *                   weights,
-@@ -841,7 +868,9 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
+@@ -869,7 +896,9 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
      GGML_ASSERT(weights->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32);
      const ggml_tensor * x = router->src[0];
      const int n_experts = x->ne[1];
@@ -429,7 +429,7 @@ index 76d7b82ec3..d592ac6c5a 100644
      const int n_expert_used = weights->ne[1];
      const float scale_val = scale ? ggml_get_op_params_f32(scale, 0) : 1.0f;
      float clamp_val = -INFINITY;
-@@ -856,27 +885,39 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
+@@ -886,27 +915,39 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
          grid.x++;   // the kernel returns at once for blockIdx.x >= n_experts
      }
      const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(grid, block, 0, ctx.stream());

@@ -42,7 +42,7 @@ ssm_gate_beta_fused_q8_0<8, T> on the same inputs after each fused launch and co
  create mode 100644 ggml/src/ggml-cuda/ssm-gate-beta-q8.cuh
 
 diff --git a/ggml/src/ggml-cuda/gdn-conv.cu b/ggml/src/ggml-cuda/gdn-conv.cu
-index aee70f9537..1578e216a6 100644
+index 130cd5c378..c521f04fcc 100644
 --- a/ggml/src/ggml-cuda/gdn-conv.cu
 +++ b/ggml/src/ggml-cuda/gdn-conv.cu
 @@ -4,6 +4,7 @@
@@ -53,7 +53,7 @@ index aee70f9537..1578e216a6 100644
  #include "ggml-cuda-try-fuse.cuh"  // ggml_cuda_gdn_gather_index (the replay-row decision)
  #include <cstdlib>
  #include <algorithm>
-@@ -812,6 +813,30 @@ int ggml_cuda_gdn_conv_front_gb_chain(const ggml_cgraph * cgraph, const ggml_cud
+@@ -968,6 +969,30 @@ int ggml_cuda_gdn_conv_front_gb_chain(const ggml_cgraph * cgraph, const ggml_cud
      return m.T > 1 ? gdn_front_gb_next(cgraph, m.conv_idx + 1) : -1;
  }
  
@@ -84,7 +84,7 @@ index aee70f9537..1578e216a6 100644
  // The window-form conv (gdn_conv_direct_kernel<true, TT, fuse_norm, true, from_row>'s body, the same source) and the F32
  // gate / beta rows of the chain after it in ONE launch.  Blocks [0, nconv) are the conv, blocks [nconv, nconv + 2*nrows) the
  // rows exactly as mul_mat_vec_f<float, float, NC, 256, false, false, true> computes them (the same K loop and unrolls, the
-@@ -1203,6 +1228,36 @@ bool ggml_cuda_gdn_conv_row_decide(ggml_backend_cuda_context & ctx, const ggml_c
+@@ -1359,6 +1384,36 @@ bool ggml_cuda_gdn_conv_row_decide(ggml_backend_cuda_context & ctx, const ggml_c
      return true;
  }
  
@@ -121,7 +121,7 @@ index aee70f9537..1578e216a6 100644
  // The window-form conv launch at CONT node i (match gm, norm fold na or nullptr, fused through node i + last) together with
  // the F32 gate / beta chain after it and its beta SIGMOID: returns the SIGMOID's index, or 0 with *why set (nothing
  // launched; the caller launches the conv alone and the chain runs as before).  Called after the tail store and the
-@@ -1356,6 +1411,136 @@ static int gdn_conv_front_gb_try(ggml_backend_cuda_context & ctx, const ggml_cgr
+@@ -1512,6 +1567,136 @@ static int gdn_conv_front_gb_try(ggml_backend_cuda_context & ctx, const ggml_cgr
      return a + 8;
  }
  
@@ -258,7 +258,7 @@ index aee70f9537..1578e216a6 100644
  // Depthwise causal conv1d fusion entry point (GDN).  Returns the number of graph nodes to skip
  // when fused, 0 otherwise.  A/B / bisect kill switch: GGML_CUDA_DISABLE_CONV_FUSION=1.
  int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
-@@ -1403,6 +1588,18 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -1559,6 +1744,18 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
              ctx.gdn_fgb_fold++;
              return sg - i;
          }
@@ -288,10 +288,10 @@ index 1007a58538..8788bb2551 100644
 +// the Q8_0 merged gate / beta chain the same launch may take at 2..4 tokens (its SIGMOID is node returned + 7), or -1
 +int ggml_cuda_gdn_conv_front_q8gb_chain(const ggml_cgraph * cgraph, const ggml_cuda_gdn_conv_match & m);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 52eaa26b8c..0605c01bec 100644
+index bf73df145d..87eef5d353 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -14751,6 +14751,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -14991,6 +14991,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                  break;
              }
          }
@@ -303,7 +303,7 @@ index 52eaa26b8c..0605c01bec 100644
          for (int i = 0; i < cgraph->n_nodes; ++i) {
              // The shared-expert gate chain folded into the combine+mix (ggml_cuda_hc_shexp_fold_try_fuse): its inputs
              // (y, x, r) are read by the combine, so they stay alive until it and cannot alias the combine's output.
-@@ -14842,6 +14847,22 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -15082,6 +15087,22 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                          params->add_alloc_dep(params->user_data, cgraph->nodes[i], until);
                          params->add_alloc_dep(params->user_data, root_of(cgraph->nodes[fa]->src[1]), until);
                      }

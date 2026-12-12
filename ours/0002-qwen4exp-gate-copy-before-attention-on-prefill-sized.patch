@@ -12,10 +12,10 @@ Subject: [PATCH 02/31] qwen4exp: gate copy before attention on prefill-sized
  1 file changed, 9 insertions(+)
 
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index ef98d25e95..04a554fc12 100644
+index 5e00f775b4..fb8b312502 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -3087,6 +3087,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+@@ -3108,6 +3108,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
          ggml_element_size(Qcur_full) * n_embd_head);
      gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
      cb(gate, "gate_reshaped", il);

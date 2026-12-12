@@ -32,7 +32,7 @@ decode is flat (sky 170.1 / 170.1, hash table 158.6 / 158.6 t/s).
  3 files changed, 53 insertions(+), 3 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 66ec89ded6..2b5f68f8be 100644
+index 7690051daa..8481a729bd 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -2059,6 +2059,11 @@ struct ggml_backend_cuda_context {
@@ -48,10 +48,10 @@ index 66ec89ded6..2b5f68f8be 100644
      // (ggml_cuda_get_rows_batch_try_fuse) can ask the same questions for a later node it would take:
      // the per-graph index (ggml_cuda_gdn_gather_index *), its mode, -1 when the deferral is off
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 33e18f74b7..32e47a9c2e 100644
+index 78ca58778b..572d9eafb0 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -2230,13 +2230,41 @@ static void ggml_cuda_gdn_ng_arm(ggml_backend_cuda_context * cuda_ctx, const ggm
+@@ -2231,13 +2231,41 @@ static void ggml_cuda_gdn_ng_arm(ggml_backend_cuda_context * cuda_ctx, const ggm
      }
      const int64_t S_v = gdn->src[2]->ne[0];
      const int64_t H   = gdn->src[2]->ne[1];
@@ -96,7 +96,7 @@ index 33e18f74b7..32e47a9c2e 100644
              break;
          }
      }
-@@ -2276,6 +2304,19 @@ static void ggml_cuda_gdn_ng_arm(ggml_backend_cuda_context * cuda_ctx, const ggm
+@@ -2277,6 +2305,19 @@ static void ggml_cuda_gdn_ng_arm(ggml_backend_cuda_context * cuda_ctx, const ggm
                  z->type != GGML_TYPE_F32 || z->nb[0] != sizeof(float) || z->ne[0] != 128 || z->ne[1] != H) {
              return;
          }
@@ -117,10 +117,10 @@ index 33e18f74b7..32e47a9c2e 100644
          req.gdn = gdn;
          req.rn  = rn;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 2f7723b372..52eaa26b8c 100644
+index 6045313c0f..bf73df145d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13367,6 +13367,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13604,6 +13604,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              // gate / beta chain (gdn_conv_front_gb_try) and how many did not (with the first reason)
              static const bool gdn_fgb_log = [] { const char * e = getenv("GGML_CUDA_GDN_FRONT_GB_LOG"); return e != nullptr && atoi(e) != 0; }();
              cuda_ctx->gdn_fgb_fold = cuda_ctx->gdn_fgb_decl = cuda_ctx->gdn_fgb_why = 0;

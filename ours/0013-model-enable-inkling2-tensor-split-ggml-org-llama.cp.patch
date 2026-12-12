@@ -130,7 +130,7 @@ index 807f7987f2..8fd36da158 100644
          // corresponds to RWKV's wkv_states size
          return n_embd * wkv_head_size;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 8e640785b3..041e209130 100644
+index f043917048..de4186cd0d 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -500,6 +500,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
