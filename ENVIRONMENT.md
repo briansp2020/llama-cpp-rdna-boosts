@@ -199,7 +199,10 @@ The tuned adaptive-MTP controller is `--spec-type draft-mtp-adaptive` (a CLI fla
 variable to use it: the qwen4exp MTP head's hidden-state norm takes the **grouped** per-stream form (one RMS per
 hyper-connection stream, then the `[hc_dim]` gamma), which is a draft-side choice -- it cannot change a generated token and
 only moves draft acceptance -- so its switch is the kill-switch `LLAMA_MTP_HNORM_GROUPED=0`, documented in
-[`DIAGNOSTIC.md`](DIAGNOSTIC.md) §3 with the measurement behind the default (GitHub issue #454).
+[`DIAGNOSTIC.md`](DIAGNOSTIC.md) §3 with the measurement behind the default (GitHub issue #454).  The same holds for the
+host h-rows path's ingest barrier (r476): it exists so the pre-r473 host arm is reproducible, it has no effect on the
+device path that ships by default, and its only switch is the kill-switch `LLAMA_MTP_INGEST_SYNC=0` -- also in
+[`DIAGNOSTIC.md`](DIAGNOSTIC.md) §3.
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -207,7 +210,7 @@ only moves draft acceptance -- so its switch is the kill-switch `LLAMA_MTP_HNORM
 | `LLAMA_MTP_DRAFT_OP_OFFLOAD` | unset | tuning | Op-offload behaviour for the draft model. |
 | `LLAMA_MTP_SPARSE` / `LLAMA_MTP_SPARSE_DECODE` | unset | tuning | Sparse MTP variants. |
 | `LLAMA_MTP_INGEST_TAIL` | unset/`0` = every row | **opt-in tuning** | Feeds the MTP draft only the last N positions of each prompt (the server reports each prompt end; generation rows are always fed).  Output is unchanged but draft acceptance drops — a speed/look-back trade.  The target side is skipped too: a prompt ubatch below the installed tail no longer copies its nextn hidden state to the host, which removes a whole-path synchronise.  Tools other than the server never report a prompt end. |
-| `LLAMA_MTP_DEV_ROWS` | unset/`0` = host rows | **opt-in** | Keeps the target's MTP hidden rows (`h_nextn`) in a device buffer and lets the drafter read them in place instead of copying them back after every target decode.  **Off by default**: neutral on this box, and a measured decode **loss** on a Windows/HIP box, where the cost is the ordering handshake (one blocking event wait plus two blocking row copies per round).  It cannot change a token.  Gate `scripts/gate-mtp-dev-rows.sh`.  **Inert on the two-arm server** (§23/§24): the device path binds a draft to ONE target context and the pair has one per arm — the server keeps the host readback. |
+| `LLAMA_MTP_DEV_ROWS` | unset/`1` = device rows | **kill-switch** | Keeps the target's MTP hidden rows (`h_nextn`) in a device buffer and lets the drafter read them in place instead of copying them back after every target decode.  **On by default since r473, for correctness:** under host-expert offload (`-ncmoe` + a partial expert arena) a `draft-mtp` run on the host-row ingest is not reproducible run to run — the target's greedy text takes a different near-tie per process — while the device rows read ONE text (`INVARIANTS.md` r471 item 4, `benchmarks/2026-12-10-mtp-host-rows-repro.md`).  `0` restores the host rows (the pre-r473 behaviour and the bisect arm; `scripts/gate-moe-residency-repro.sh` fails on it).  The cost is the ordering handshake (one blocking event wait plus two blocking row copies per round): neutral on this box, and a measured decode **loss** on a Windows/HIP box when it was the opt-in (issue #318) — correctness outranks it.  Gate `scripts/gate-mtp-dev-rows.sh` (which arm ran).  **Inert on the two-arm server** (§23/§24): the device path binds a draft to ONE target context and the pair has one per arm — the server keeps the host readback. |
 | `--spec-draft-mtp-vocab N` | `0` (off) | **opt-in option** (env alias `LLAMA_ARG_SPEC_DRAFT_MTP_VOCAB`) | MTP drafts only: score the draft with the LM head's rows for token ids `< N` plus the control/user-defined ids, then scatter those logits into a full-vocabulary row of `-inf`.  The **target still verifies the full vocabulary**, so a trim can lose a proposal and never accept a different token.  **Three-way precedence** (`INVARIANTS.md` r447): the flag wins when given (`N` rows of the head the graph scores with — on a file that also carries a `d2t` table that head is already trimmed, and the scatter uses the table's MAPPED token ids); with no flag a file that carries `d2t` keeps upstream's trim; otherwise the full head.  An `N` that cannot be honoured **warns and falls back** in that order (`requested subset -> d2t if present -> full vocabulary`) and the `-lv 4` census line says which arm ran.  **It pays when `N * n_devices < the head's row count`** (measured `+1.4 %` on the dense 27B at 2 devices, `-2.2 %` at 3 — the subset head is mirrored per device while the untrimmed one is split), so the default is off.  **Since r464 a request that leaves the subset drafts with the full head**: when 1/8 or more of its last 64 tokens are outside the subset (`llama_mtp_draft_vocab_contains`, i.e. the ids its rows really scatter to, which on a `d2t` head are the file's MAPPED ids), the request switches and STAYS on the full head for the rest of the request, decided from its own prompt before the first draft.  That removes the non-Latin cost the option used to carry (Qwen4-35B-A3B Q8_0, 2x R9700 `-sm tensor`, MTP-2, `N = 98304`: zh -15 %, ru -28 %, mixed -19 % against the full head, all three back to parity with identical text and identical acceptance).  `LLAMA_MTP_VOCAB_FALLBACK=0` stands it down (`DIAGNOSTIC.md` section 3).  Pair it with `--spec-draft-n-max 7`: above that the purity promise does not hold with or without the trim (`GREEDY-PURITY.md` §48, `benchmarks/mtp-adaptive-methodology.md`). |
 | `LLAMA_SPEC_ALIGN_WIDTH_BAND` | **`16`** | tuning (opt-in; `0` = off) | The verify **width** that bounds the aligned draft depth on a config with **no** arena (`band == 0`: all-in-VRAM, `-sm layer`, no routed expert).  The bound is `width / n_drafting - 1` rows per sequence; without it a multi-slot draft on such a config was unbounded and left the decode kernels' small-batch families.  **16 and not 8**: at the two widths the fixed-depth arms measure 16 rows ahead on 3 of 4 shapes, so the *unbounded* width was the defect.  1 and 2 slots are inert.  Gate `scripts/gate-spec-width-band.sh`. |
 
@@ -250,6 +253,29 @@ tag and its switch are given together, the tag wins.  The table lives in `common
 | tag | switch | what |
 |---|---|---|
 | `tp-ffn-even` | `LLAMA_TP_FFN_EVEN=1` | the even FFN / shared-expert `-sm tensor` split (§4) |
+| `ar-p2p` | `GGML_CUDA_AR_P2P=1` | 2-device not-fused P2P push all-reduce (§6); bit-identical, falls back to the host ring by itself.  Census: one `P2P push all-reduce (GGML_CUDA_AR_P2P=1)` WARN at init |
+| `rdna35-single-token-fuse` | `GGML_CUDA_ENABLE_RDNA3_5_SINGLE_TOKEN_FUSIONS=1` | the qwen4exp weighted-down single-token MoE tail, RDNA3.5 only and shape-gated (§7.4).  **Not** decode/verify bit-identical (`GREEDY-PURITY.md` §25), so its oracle is that the greedy text MOVES against the default |
+| `fa-kq-blocks-reuse` | `GGML_CUDA_FA_KQ_BLOCKS_REUSE=1` | build the packed FA KV-group bitmap once per graph and share it across the attention layers (§7.4); bit-identical.  Census: `GGML_CUDA_FA_KQ_BLOCKS_CENSUS=1` prints `reuse=on ... reused=N` at teardown |
+
+**A tag row is only for a switch that can be GRADED.**  The mechanism (the row sets the variable, nothing else) is
+shared and gated by `scripts/gate-ffn-even-split.sh`; what a row still owes is a non-vacuity instrument, because a
+bit-identical feature and its off arm read the same text by construction.  So a switch gets a row when it has a
+census of its own (`ar-p2p`, `fa-kq-blocks-reuse`) or a documented numeric move it cannot hide
+(`rdna35-single-token-fuse`), and **not** when it is silent and exact.  The default-off switches that are
+deliberately NOT tags, and why:
+
+| switch | why it is not a tag |
+|---|---|
+| `GGML_CUDA_AR_P2P_LARGE` | silent and bit-identical, and its arm is the copy-engine TWO-PHASE form (`GGML_CUDA_AR_CE_SINGLE=0`), which no arm on this repo's boxes reached — a tag nothing can certify is worse than no tag.  It stays a documented opt-in (§6) |
+| `GGML_CUDA_AR_CE_PEER` | the same: measured to buy nothing, silent, and CE-only |
+| `MOE_EXPERT_CACHE_UNIFIED`, `MOE_EXPERT_SEED`, `MOE_HOST_POOL_SIZING` | a **value** switch (an arena policy / a seed policy / a sizing policy), not an on/off feature: a tag would pin one value and hide the others.  Tuning rows |
+| `GGML_CUDA_MIN_FREE_MIB`, `GGML_CUDA_POOL_CACHE_MB`, `GGML_CUDA_AR_CE_SCRATCH_MIB`, `LLAMA_KV_N_PAD_MIN`, `GGML_CUDA_FA_STAGE_CHUNK`, `GGML_CUDA_FA_STAGE_PREALLOC`, `LLAMA_KV_SPILL_RAM_PCT`, `LLAMA_MTP_INGEST_TAIL` | a tuning **budget/geometry** whose default is already the useful value; the documented row is the right place |
+| `GGML_CUDA_GRAPH_OPT`, `GGML_CUDA_DEVICE_INPUT`, `LLAMA_QSA_PREFILL_POOL` | an experimental/A-B arm rather than a shipped feature: each is graded by its own gate (`gate-graph-opt-streams.sh`) or prefill-logit point, and "off because it is not a product" is not a discovery problem |
+| every `GGML_CUDA_DISABLE_*`, `LLAMA_*=0` stand-down, `FEATURE=0` kill switch | a kill switch is never a tag (§7.3): there is nothing to enable |
+
+A tag is only for a feature that is **off by default**; a kill-switch (a `GGML_CUDA_DISABLE_*`, a `LLAMA_*=0`
+stand-down, a `FEATURE=0` for a default-on fold) is never a tag, and neither is a tuning value whose default is
+already the useful one.
 
 ---
 
@@ -277,7 +303,7 @@ leave the GPU IRQ cores free (`AGENTS.md`).
 | `GGML_CUDA_AR_CE_SCRATCH_MIB` | `0` = unlimited | **opt-in tuning** | Budget for the copy-engine scratch (three per-rank staging buffers of `n_rank * ceil(ne/n_rank) * 2 B`).  Above it, CE returns `false` **before** any collective phase and the dispatcher falls back to the internal pipeline; the fallback is sticky after the first failed grow. |
 | `GGML_CUDA_P2P` | off | tuning | Enables peer access.  VMM allocations need explicit `cuMemSetAccess` for P2P. |
 | `GGML_CUDA_AR_SMALL_BYTES` | `65536` | tuning | The small-message threshold in bytes for the knob above. |
-| `GGML_CUDA_AR_P2P` | off | **opt-in** | 2-device, not-fused P2P push all-reduce: each device writes its wire data and arrival token into the peer's fine-grained VRAM and reads locally, replacing the host ring and three all-thread `__threadfence_system()` calls.  Falls back to the host ring if peer access or the allocation fails, or there are not exactly 2 devices.  Bit-identical. |
+| `GGML_CUDA_AR_P2P` | off | **opt-in** (`-of ar-p2p`) | 2-device, not-fused P2P push all-reduce: each device writes its wire data and arrival token into the peer's fine-grained VRAM and reads locally, replacing the host ring and three all-thread `__threadfence_system()` calls.  Falls back to the host ring if peer access or the allocation fails, or there are not exactly 2 devices.  Bit-identical. |
 | `GGML_CUDA_AR_P2P_LARGE` | off | **opt-in** | 2-device copy-engine path: each device pulls the peer's contribution straight into `dev_tmp` (one PCIe crossing) instead of bouncing both halves through pinned host memory (two).  Same add kernel on the same bytes, so bit-identical.  Unset/`0` keeps the host-bounce path. |
 
 *The kill-switches, A/B arms and diagnostics for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §6.*
@@ -304,9 +330,9 @@ leave the GPU IRQ cores free (`AGENTS.md`).
 |---|---|---|---|
 | `GGML_CUDA_MMQ_J_MAX` | tuning | tuning | MMQ `J` tile width cap. |
 | `GGML_Q6_COMPACT_J` | tuning | tuning | Q6 compact-`J` variant. |
-| `GGML_CUDA_ENABLE_RDNA3_5_SINGLE_TOKEN_FUSIONS` | off | **opt-in**, RDNA3.5 only | The qwen4exp weighted-down single-token chain. |
+| `GGML_CUDA_ENABLE_RDNA3_5_SINGLE_TOKEN_FUSIONS` | off | **opt-in** (`-of rdna35-single-token-fuse`), RDNA3.5 only | The qwen4exp weighted-down single-token chain. |
 | `GGML_CUDA_SPLICE_GATHER`, `GGML_CUDA_SCALE_UNARY`, `GGML_CUDA_HC_MIX_BAND`, `GGML_CUDA_HC_MIX_PREQ`, `GGML_CUDA_DISABLE_HC_COMB`, `GGML_CUDA_DISABLE_HC_MIX`, `LLAMA_FUSED_HC_MIX`, `LLAMA_FUSED_HC_COMBINE`, `LLAMA_FUSED_DSV4_HC_PRE`/`POST`, `LLAMA_HC_MIX_BF16`, `GGML_CUDA_LIGHTNING_INDEXER4_GFX1100`/`GFX1201`, `LLAMA_INDEXER_NOBLOCK`, `LLAMA_INDEXER_NOGROUP` | off / default-on | tuning | Model-specific fused chains; A/B only.  `DSV4_HC_POST` has a **split-mode-dependent default**: the fused op whenever a Meta (tensor-split) device is in play, the plain chain otherwise (the chain is faster on one device but not correct across a tensor split).  The qwen4exp `LLAMA_FUSED_HC_MIX` / `_HC_COMBINE` are two **independent** arms and each must reproduce its own chain **with the two DSV4 switches pinned OFF** — that is the oracle `scripts/gate-hc-fusions.sh` checks.  The fused mixer is a numeric arm (its inject half is the fused band dot, the chain's is the lora GEMM), so the gate anchors it per class and split state.  The three CUDA-side `GGML_CUDA_DISABLE_HC_*` knobs disable matchers over the unfused chain, so on a default qwen4exp build they are inert. |
-| `GGML_CUDA_FA_KQ_BLOCKS_REUSE` | **off** = opt-in `=1` | **opt-in** | The packed FA KV-group bitmap is built ONCE per graph evaluation and shared by its attention layers (the first layer builds it into a context-owned 64 KiB buffer, later layers reuse it when the mask tensor, its `data` pointer, the stream and the producer's whole argument list match).  **Bit-identical by construction.**  Off by default because it buys nothing here — its case is launch cost (Windows/WDDM), which this repo does not validate.  Reach: needs a multi-sequence ubatch or the RDNA4 band at depth.  **The key is the producer's ARGUMENTS, not a hash of its body: re-audit it whenever the band's tile/KV split moves.** |
+| `GGML_CUDA_FA_KQ_BLOCKS_REUSE` | **off** = opt-in `=1` | **opt-in** (`-of fa-kq-blocks-reuse`) | The packed FA KV-group bitmap is built ONCE per graph evaluation and shared by its attention layers (the first layer builds it into a context-owned 64 KiB buffer, later layers reuse it when the mask tensor, its `data` pointer, the stream and the producer's whole argument list match).  **Bit-identical by construction.**  Off by default because it buys nothing here — its case is launch cost (Windows/WDDM), which this repo does not validate.  Reach: needs a multi-sequence ubatch or the RDNA4 band at depth.  **The key is the producer's ARGUMENTS, not a hash of its body: re-audit it whenever the band's tile/KV split moves.** |
 | `GGML_CUDA_GRAPH_OPT` | off | **opt-in**, diagnostic/experimental | The concurrent fork/join scheduler: a decode graph whose `attn_norm` forks 3 ways runs the branches on their own streams and joins before attention.  The stream-number layout is a contract — `0` compute, `1..4` copy streams, `5..7` the branch streams, `static_assert`ed and printed by a `-lv 4` census.  Gate `scripts/gate-graph-opt-streams.sh` (**needs `--fit off`**, or no concurrent event is created and it fails rather than passing vacuously).  Measured effect is inside noise. |
 | `GGML_FORCE_NO_INTEGRATED` | off | tuning | Ignore integrated GPUs when picking devices. |
 
@@ -704,11 +730,21 @@ the message points a PLE model at.  Nothing here is a knob; the diagnostic arm t
 ## 21. Sequence parallelism (block 12) — the qwen4exp hyper-connection chain, token-split
 
 Under `-sm tensor` the hyper-connection chain is mirrored: every device ran it for every token.  With
-`LLAMA_SEQPAR` on (the shipped default) a prefill ubatch of at least `LLAMA_SEQPAR_MIN` tokens on a 2+-device
+`LLAMA_SEQPAR` on (the shipped default **on Linux and every non-Windows platform**) a prefill ubatch of at least
+`LLAMA_SEQPAR_MIN` tokens on a 2+-device
 `-sm tensor` layout keeps the residual streams token-split from layer 0 to the last layer, gathers each
 block's `hc_mixed` input for the feature-split parts, and reduce-scatters the attention and MoE partial sums by
 token.  PLE layers and the last layer run on the gathered streams.  It is OFF-path inert and **not part of
 decode or a verify batch** (those graphs are below `MIN` and say so once).  Gate `scripts/gate-seqpar.sh`.
+
+**The default is per platform: `LLAMA_SEQPAR` ships ON, but OFF on Windows (`_WIN32`).**  The split's token-axis
+gather is a `hipMemcpyPeerAsync`, and WDDM grants no GPU-to-GPU peer access, so every gather is staged through
+host memory there (80 of them per 2048-token `Qwen4-35B-A3B` ubatch, 2 per layer over 40 layers) and the copies
+cost more than the halved token-local compute buys; `LLAMA_SEQPAR=1` forces the split on anyway.  Everywhere else
+the split is the shipped default and **it is a win, not a neutral choice**: measured on 2x gfx1201 `-sm tensor`
+at `-b/-ub 2048` (Qwen4-35B-A3B Q8_0), keeping it on reads pp2048 5168 vs 4554 t/s (**+13.5 %**) and pp8192 5276
+vs 4659 t/s (**+13.2 %**); at the default `-ub 512` the same A/B is inside the noise band (+0.9 % / +1.8 %).
+`INVARIANTS.md` r482.
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -1103,10 +1139,11 @@ needs to set either.  This section exists only because the two catalogues share 
 
 ## 40. (pointer) `GGML_CUDA_MMVQ_SCALE_FOLD` — a kill switch, not an end-user variable
 
-Catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §40: it turns **off** the r415 restore of the plain NVFP4 weight-scale
-fold into the MMVQ epilogue (block `0001`), which removes one `ggml_cuda_op_mul_mat_scale` launch per scaled
-one-token matmul and is bit-identical to the separate pass.  It exists only to disable a beneficial default, so a
-consumer never sets it.  This section exists only because the two catalogues share section numbers.
+Catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §40: it turns **off** the NVFP4 weight-scale fold — the r415 plain
+MMVQ epilogue (block `0001`), which removes one `ggml_cuda_op_mul_mat_scale` launch per scaled one-token matmul, and
+the r491 gate+up pair threading (block `0011`), which folds a scaled pair's two MMVQ launches, the GLU and the scale
+pass into one.  Both are bit-identical to the chain they replace.  It exists only to disable a beneficial default, so
+a consumer never sets it.  This section exists only because the two catalogues share section numbers.
 
 ## 41. (pointer) `GGML_CUDA_L2_CLIP_KV` — a kill switch, not an end-user variable
 
@@ -1191,12 +1228,20 @@ are default-on and change no token, so their six variables are kill switches, a 
 catalogue, the defaults and the measurements are
 [`DIAGNOSTIC.md` §49](DIAGNOSTIC.md#49-the-qwen4-35b-a3b-gdn-decode--verify-folds-the-conv--merged-gate--beta-in-one-launch-the-output-norm-from-the-gdn-launch-the-verify-width-z-stride-and-the-row-split-concat-ggml_cuda_gdn_conv_norm_hold-ggml_cuda_fuse_gdn_conv_gate_beta-ggml_cuda_fuse_gdn_ng-ggml_cuda_gdn_ng_log-ggml_cuda_gdn_norm_gate_zstride-ggml_cuda_concat_split--blocks-0007--0011--0012-r465).
 
-## 50. (pointer) the load-time model scan — a kill switch, not an end-user variable
+## 50. The load-time model scan — the two opt-ins and the trust pin (block `0018`, r469; opt-in since r472)
 
-The GGUF/template scan of block `0018` is **on by default** and changes no token, so its only variable
-(`LLAMA_ARG_MODEL_SCAN=0`, the same as `--no-model-scan`) is a kill switch: the catalogue, the rules, the census and
-the measurements are in [`DIAGNOSTIC.md` §50](DIAGNOSTIC.md).
-A user who trusts a file the scan refuses sets it; nobody needs to set it to get the scan.
+**Not needed to run the delivery**: both scans change no token and are **off by default** (they were default-on from
+r469 to r470, and a heuristic that could refuse a production template made that wrong -- issue #468).  Turn on the half
+you want; a consumer who sets nothing is where r463 was.
+
+| variable | default | what it does |
+|---|---|---|
+| `LLAMA_ARG_MODEL_SCAN` / `--model-scan`, `--no-model-scan` | off | scan the **model files** (the model, every split, an mmproj, caller-given metadata) for data a GGUF loader never reads -- an appended payload, non-zero padding, encoded metadata -- and refuse one that has it.  Does **not** scan a chat template (that is the next row). |
+| `LLAMA_ARG_CHAT_TEMPLATE_SCAN` / `--chat-template-scan`, `--no-chat-template-scan` | off | scan the **chat template** (the model's, or `--chat-template` / `--chat-template-file`) for commands and hidden instructions.  A model-supplied template is refused on any finding; a template YOU supply only on an unambiguous one (a command, a download, a decoder, a script URL, an encoded blob, a sandbox escape) and is merely warned about the heuristic half (text that depends on the words of a message), because agentic templates add retry hints on purpose. |
+| `LLAMA_ARG_CHAT_TEMPLATE_TRUST` / `--chat-template-trust SHA256[,...]` | unset | skip the template scan for a template whose exact bytes you have reviewed -- **both halves**, the source scan and the rendering probe (r481, issue #478).  The census at `-lv 4` prints the sha256, and for `--chat-template-file` it is the sha of the file's bytes, so `sha256sum` reproduces it.  Repeatable or comma-separated, case-insensitive hex, a `sha256:` prefix is accepted. |
+
+The rules, the census lines, what a refusal says, what is **not** scanned and the measurements are
+[`DIAGNOSTIC.md` §50](DIAGNOSTIC.md); the gate is `scripts/gate-model-scan.sh` (gate 64).
 
 ## 51. (pointer) the Meta split-state pre-warm walk — diagnostics, not end-user variables
 
@@ -1204,3 +1249,41 @@ A user who trusts a file the scan refuses sets it; nobody needs to set it to get
 stale entry; neither is needed to run the delivery and neither changes a result.  Their catalogue entries, what a
 stale entry means and the r470 bound they verify are
 [`DIAGNOSTIC.md` §51](DIAGNOSTIC.md#51-the-meta-split-state-pre-warm-walk-ggml_meta_ss_scratch-ggml_meta_ss_verify--block-0012-r470).
+
+## 52. (pointer) the Q8_0 hc mixer's launch pipelining (`GGML_CUDA_HC_MIX_PIPE`) — a diagnostic, not an end-user variable
+
+`GGML_CUDA_HC_MIX_PIPE=0` stands down the RDNA3_0/RDNA4 launch pipelining of the Qwen4-35B-A3B (qwen4exp) fused hc
+mixer, and its census field set is documented with the other kill switches and censuses in `DIAGNOSTIC.md` §52.
+Nothing in this section is needed to run the delivery: the feature is on by default, bit-identical, and the switch
+exists only to disable it for an A/B, a bisect or a report.
+
+## 53. (pointer) the routed-expert k-quant GEMMs — diagnostics, not end-user variables
+
+The RDNA4 routed-expert GEMMs for Q4_K / Q5_K experts are bit-identical to the MMQ dispatch they replace and are on
+by default.  Their kill switch, the bit-for-bit checker, the census and the opt-in f16 variant are documented in
+`DIAGNOSTIC.md` §53.  Nothing in this section is needed to run the delivery.
+
+## 54. (pointer) the RDNA4 dense K-quant large-batch route — a diagnostic, not an end-user variable
+
+From `ne11 >= 1536` a dense `Q4_K` / `Q6_K` prefill GEMM on RDNA4 dequantizes its weight once into BF16 and runs it on
+hipBLASLt instead of MMQ (block `0003`, r483).  It is on by default and there is nothing to set: its only switch,
+`GGML_CUDA_RDNA4_CUBLAS_KQUANT=0`, exists to disable it for an A/B or a bisect, and `ROCBLAS_USE_HIPBLASLT=0` (the
+§44 determinism pin) already does the same.  See `DIAGNOSTIC.md` §54.
+
+## 55. (pointer) the GDN prefill conv + norm wave form — a diagnostic, not an end-user variable
+
+In a prefill ubatch the GDN conv writes its output and the folded q / k l2 norm pair with one wave per 128-channel
+group and no block barrier instead of one thread per channel with two barriers per token (block `0005`, r489,
+contributor PR #480).  Every output is bit-identical, it is on by default on RDNA, and there is nothing to set: its only
+switch, `GGML_CUDA_FUSE_GDN_CONV_NORM_WAVE=0`, exists to disable it for an A/B or a bisect, and
+`GGML_CUDA_FUSE_GDN_CONV_NORM_WAVE_CENSUS=1` prints the shapes it takes at `-lv 4`.  See `DIAGNOSTIC.md` §55.
+
+## 56. (pointer) an INTEGRATED device as a secondary rank of a row split — a refusal with an override, not an end-user variable
+
+A `-sm tensor` split whose second-or-later device is an INTEGRATED (APU) device of an AMD architecture this
+delivery does not validate is refused at model load (block `0012`, r490, TODO #455) -- gfx1151, the delivery's
+validated APU, and any device without an AMD arch token are unaffected: that shape faults inside a split-prefill `mul_mat_q` on the APU rank on the box that
+exposed it.  The refusal names its alternatives (`-sm layer`, the reorder) and its override,
+`LLAMA_TENSOR_SPLIT_ALLOW_INTEGRATED` (set = run the shape anyway, with a load-time warning), which exists for an A/B
+arm and the gate, not for a supported configuration.  No end-user tuning lives here: an integrated device is not in
+this delivery's validated set.  See `DIAGNOSTIC.md` §56.

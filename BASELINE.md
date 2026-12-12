@@ -35,8 +35,9 @@ census + dispatch census + candidate-list census, one verdict per line); it is a
 it is expected to read differently per line.  Only the AMD devices the maintainer runs are validated: gfx1201
 (RDNA4) primarily, plus gfx1151 (RDNA3_5) and gfx1100 (RDNA3_0).
 
-**The base is fixed by a re-base.**  The last re-base is **`v18-81a22ceb7-r400`** (2026-12-01): the delivery moved
-from upstream `d35dc4d9e` to **`81a22ceb7`** (190 commits, the 2026-11-30 snapshot tip), re-cut as 19 default
+**The base is fixed by a re-base.**  The last re-base is the **2026-12-06 snapshot `8e821c729`** (released as
+`v18-8e821c729-r450`): the delivery moved from upstream `c59af87cb` to **`8e821c729`** (169 commits, the
+2026-12-06 snapshot tip; the 2026-12-01 `v18-81a22ceb7-r400` re-base onto `81a22ceb7` is the previous one), re-cut as 19 default
 patches with the tree oracle equal to the carry tree (`ed8163a38`) exactly, block closure 0 and `validate-set.sh`
 green.  It is also the first release after the r383 **layer restructure**, so a block's note describes a layer, not
 a file set.  The previous base was **`v17-919794500-r328`** (2026-11-21);
@@ -167,8 +168,8 @@ The patches are static against the fork point.  When upstream master moves:
    re-base the failing hunks against current master by hand, in the block that owns them.
 3. **Do not hand-edit the committed patches as the permanent fix.**  When more than one block needs manual
    hunks, re-base the block commits on a clean checkout at the new base, regenerate the whole set
-   (`scripts/make-patches.sh`), refresh `release.json` (`scripts/make-release.sh --base … --tip …
-   --tree …`), and update the current-state headers (`README.md`, `MANIFESTS.md`, `patches/README.md`,
+   (`scripts/make-patches.sh`), refresh `release.json` (`scripts/make-release.sh --base …`; `.tip` and `.tree`
+   are DERIVED from an `apply-all.sh` at the base since r478), and update the current-state headers (`README.md`, `MANIFESTS.md`, `patches/README.md`,
    `ENVIRONMENT.md` where a default moved).
 4. Re-verify: `scripts/validate-set.sh` (strict apply on a fresh tarball, tree equality), a full build,
    the coherence gate, and the release gates in `MANIFESTS.md`.  Record the re-base in `WORKLOG.md` with

@@ -1,8 +1,49 @@
+> **PROMOTED (r489, 2026-12-11): contributor PR #480 (`@overdoingism`) became an amendment to block `0005`** -- the GDN
+> prefill conv + q / k l2 norm pair as ONE wave per 128-channel group with no block barrier (`gdn_conv_norm_wave_kernel`),
+> bit-identical by construction and proved so (**mean KLD 0.000000 / 100.000 % top-p** against an r488 base, one greedy hash
+> across `default == kill switch == r488` on 27B Q4_K_XL, 35B-A3B UD-Q4_K_M, Qwen4 Q4_K_XL's row-view `x`, 3 GPU
+> `-sm tensor`, and gfx1100), default ON with `GGML_CUDA_FUSE_GDN_CONV_NORM_WAVE=0` as the kill switch: the conv is
+> **128.7 -> 70.7 ms** of an 8 K prefill at 512-token ubatches (-45 %) and `llama-bench pp8192` reads **+0.47 %** on one card
+> and **+0.74 %** on three.  The delivery's part: the default flip, the T-keyed census (the submitted key dropped `T`), the
+> deferred conv-state-gather assertion, and **dropping the submission's q / k channel-skip** -- rebuilt with it disabled it
+> measured at ~6 % of the kernel's own gain (74.9 vs ~79.8 ms), i.e. under 0.1 % of a prefill, which does not buy an
+> unwritten-memory rule (`INVARIANTS.md` r489).  **gfx1151 is inert**: the prefill conv + norm fold itself declines there
+> (the SCALE outputs overlap `x`), so no wave form is taken -- new gate 66 (`gate-gdn-conv-norm-wave.sh`) SKIPs with its
+> reason and exit 2 rather than passing an arm that never launched the kernel.  The PR's record moved WHOLE to
+> [`../archive/work/gdn-conv-norm-wave-r484/`](../archive/work/gdn-conv-norm-wave-r484/README.md); it is not kept here as a
+> stub.  Facts: `INVARIANTS.md` r489; knobs and the census: `DIAGNOSTIC.md` §55; notes: `patches/README.md` block `0005`.
+
+> **PROMOTED (r476, 2026-12-11): `mtp-host-ingest/` became an amendment to block `0013`** -- the MTP host h-rows
+> ingest is reproducible.  The carrier was never the copy path: the target and the in-model drafter are two contexts
+> over ONE process-wide expert cache (one table entry per (layer, role)), the DEVICE h-rows path orders them with
+> `ev_h_nextn_written`/`ev_h_nextn_read` and the HOST path had no hand-over, so the target's next ubatch was issued
+> while the drafter's catch-up ingest was still in flight and a slot the ingest refilled was read by the target's own
+> MoE.  `mtp_ingest_sync_enabled()` drains the drafter once per ingest (host path only, `LLAMA_MTP_INGEST_SYNC=0` is
+> the kill switch): host arm 8/8 `92021e56ee6e`, `gate-moe-residency-repro.sh` PASSES on that path with a census
+> digit-identical to the device arm, the main 2-device `-sm tensor` split 3/3, and the cost is 2238.5 -> 2233.1 t/s
+> prompt / 91.1 -> 90.8 generation.  The gate also gained the `rows-host` arm it never had.  The campaign's record
+> moved WHOLE to [`../archive/work/mtp-host-ingest/`](../archive/work/mtp-host-ingest/README.md); it is not kept here
+> as a stub.  Facts: `INVARIANTS.md` 261210.023; notes: `patches/README.md` block `0013`; knob: `DIAGNOSTIC.md` §3.
+
 > **OPEN (r464, 2026-12-09): `mtp-vocab-oracle/` -- pick `--spec-draft-mtp-vocab N` from the MODEL at load time** instead
 > of the user's guess: the head's row count/type, the tokenizer's merge ranks, the scripts the covered ids decode to,
 > and a `d2t` head's mapped ids, with a per-request fallback already covering the mistake at run time.  A
 > `utilities/` analyser first (a tool needs no approval), the load-time default only after it reproduces the measured
 > optimum here.  Doc: [`mtp-vocab-oracle/README.md`](mtp-vocab-oracle/README.md); `TODO` #461.
+
+> **PROMOTED (r479, 2026-12-11): contributor PR #473 (`@zhq445078388`) became an amendment to block `0002`** -- the
+> *second half* of the same class: the SINGLE-chunk all-reduce, which r466 left queueing nothing.  The `_WIN32`
+> queueing site now also queues every rank at a prefill-sized (`ne > 65536`) or transitioned shape and at the first
+> 256 AR calls of each small shape, so steady-state decode and `<=` 6-token MTP verify stay flush-free (`~95 us` per
+> per-AR query on WDDM, `~36 %` of steady-state decode).  It is a **heuristic**: the invariant the barrier needs is
+> "every rank submitted before the host can block", which this establishes at shape boundaries only, so a mid-graph
+> block in flush-free steady state is still uncovered (`INVARIANTS.md` r479 item 2).  The delivery added
+> `GGML_CUDA_AR_WIN32_FLUSH=0` (restores the r466 rule exactly) and the `-lv 4` flush census.  Verification here is
+> neutrality **by construction** -- the TU's preprocessed token stream is identical in both passes, so no Linux gate
+> can see the change at all -- plus a `-D_WIN32` syntax check of the branch; the behavioural arms are the
+> contributor's.  The PR's record moved WHOLE to
+> [`../archive/work/win32-wddm-ar-single-chunk-flush-r474/`](../archive/work/win32-wddm-ar-single-chunk-flush-r474/README.md)
+> (with a `RESOLUTION.md`); it is not kept here as a stub.
 
 > **PROMOTED (r466, 2026-12-09): contributor PR #465 (`@zhq445078388`) became amendments to blocks `0000`, `0002`
 > and `0007`** -- the Windows WDDM multi-GPU `-sm tensor` all-reduce deadlock: an optional `ggml_backend_comm_flush`

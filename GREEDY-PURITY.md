@@ -225,6 +225,7 @@ is worth keeping moves it to that archive under its own number rather than growi
 | **§115** | a device-built bitmap the next kernel TRUSTS is a correctness dependency: its memory type is an arm (fine-grained), the text hash cannot see its absence (so the census must be non-vacuous), and a platform variable belongs behind a kill switch with a loud fallback | doctrine + fix (r407, block `0012`, issue #398; `scripts/gate-gather-mask.sh`) |
 | **§117** | a "bit-identical" fold is a claim about the EMITTED per-launch arithmetic, so its instrument is a per-call byte compare against the launches it replaces -- not text, not perplexity, not the prefill logits -- and the portability of that claim is per ARCH (the contraction is decided per kernel and per device pass), which is what an arch-gated default set means: gfx1151 compared equal and is on, RDNA2/CDNA and the non-AMD backends are off with `=1` as the escape hatch.  Two corollaries: a reorder that exists to FEED a matcher belongs to that matcher's switch (a kill switch that leaves the reorder running is a different graph under a name that says it is stock), and the fold's value must pass an empty `asm` before an F16 cache cast or the compiler folds the product into the conversion and rounds once where the standalone path rounds twice | doctrine + fix (r428, block `0011`, contributor PR #402; `scripts/gate-gemma4-decode-fusions.sh`, `benchmarks/2026-12-04-gemma4-decode2-fusions.md`) |
 | **§116** | a graph-shape matcher is code that DIES SILENTLY: upstream re-expressing the same chain (a per-expert scale moved onto the matmul operand) makes the matcher dead code, a bit-identical fusion that stops matching reads the same text as one that runs -- so the census is the claim -- and a fusion that reuses its input's memory needs its OWN alias rule, because the general no-overlap checker does not protect it, it disables it | doctrine + fix (r411, block `0011`, contributor PR #396; `scripts/gate-gemma4-decode-fusions.sh`) |
+| **§122** | a fused TWO-DESTINATION arm owes the `-1` slot its zero in every destination it writes (an unwritten one reads back NaN), and "no test can select this arm" must be checked against the test matrix — `-o MUL_MAT_FUSION` selects the routed MMQ pair on its `skip=1, 17-token` row | doctrine + fix (r491, blocks `0011`/`0012`; `TODO` #405 retired) |
 
 ---
 
@@ -3863,3 +3864,68 @@ absolute limits (0.005 / 98 %) missed, candidate no worse than the control.  At 
 standard error; a 294k-token needle retrieves its code on both arms.  Throughput: 294k prefill 4238.3 vs 3725.8 t/s
 (+13.8 %), 16k `-sm tensor` 4099.5 -> 4541.1 (+10.7 %).  Record: `benchmarks/2026-12-08-pr457-review.md`,
 `WORKLOG.md` 261208.006, `TODO` #458.
+
+## 121 (r483, block `0003`; contributor PR #476) — a ROUTE into another library is a family switch that depends on the LIBRARY's line, so its win is a measurement of that line and its A/B must reach the route's own width
+
+**Claim.**  Routing a quantized GEMM away from the delivery's own kernel (here: dense `Q4_K`/`Q6_K` at `ne11 >= 1536`
+from MMQ to a one-shot BF16 dequantize + hipBLASLt) is a **family switch**: the reduction order changes and so does the
+input precision, so the prefill logits move and a text hash is the wrong oracle.  Two further properties make it
+unlike the switches in §120.  (a) Its size belongs to the *external library's* line, not to the delivery: the same
+patch measures **+29..30 %** on this box for `Q6_K` and **+2.2..2.4 %** for `Q4_K`, against the submitter's +40.5 % and
++17.1 % on Windows / ROCm 10.0, because hipBLASLt's BF16 GEMM on this line tops out where the delivery's own `Q4_K`
+MMQ already is.  A route claim is therefore never carried over from the reporter's platform, and "the same patch" is
+not "the same win".  (b) It has a **width**, so a KLD point run at the tool's default ubatch reads `0.000000` on both
+arms: the route was never executed.
+
+**Rule.**  A route into another library ships with (1) the win measured **on the delivery's own line, per weight
+type** (a type-gated route can be a large win on one type and a wash on the next — say which is which, never the
+best number alone); (2) a **kill switch that reaches every site** the route touches: where the routing decision and a
+secondary decision (the cuBLAS compute type) must agree, they read ONE predicate, or the switch restores the old
+kernel while the other site keeps the new precision and the A/B is not the old arithmetic; (3) the **crossovers** that
+justify the width floor, measured by lowering the floor (below it the route must LOSE, or the floor is arbitrary);
+(4) `gate-prefill-logits.sh --family-switch --ab <kill switch>` at a point whose ubatch **reaches** the route; and
+(5) a decode-band pass (`test-logits-width-probe RS=0`) even though the route is width-gated, because "it cannot be
+reached" is exactly the claim a routing change puts at risk.
+
+**Numbers.**  gfx1201 / ROCm 10.2, one R9700, interleaved rounds, `-fa 1`, `GGML_CUDA_RDNA4_CUBLAS_KQUANT=0` as the
+fallback arm.  Win: 27B Q6_K **+21 % pp1536, +29 % pp2048, +30 % pp3072/4096**, and **+29.6 % / +20.3 %** at 2 and 3
+devices `-sm tensor` pp2048; 27B UD-Q4_K_M **+2.4 % pp2048, +2.2 % pp4096, +0.4 % pp1536**; 35B-A3B Q4_K_M
+−0.5..−0.3 % (neutral); Gemma4-12B Q4_K_XL neutral; decode flat everywhere (tg64 within ±0.1 % on every split).  The
+BF16 compute type alone (the route's second half) is **+4.0 %** over F16 (1460/1444 vs 1401/1392 t/s at pp2048).
+Crossover, floor lowered to 128 for the probe and not shipped: `Q4_K` `-24 / -15 / -9 / -5 %` at 128 / 256 / 512 /
+1024 and ±0 at 1536; `Q6_K` `-7 %` at 512, `+4.5 %` at 1024, `+21 %` at 1536 → a shared 1536 floor.  KLD at
+`--ctx 2048 --chunks 3 --ub 2048` (wikitext, base PPL 6.2215): candidate **0.000486 / 99.022 %** against the MMQ
+base, same-kernel ubatch control **0.000392 / 99.316 %** — inside the absolute limits (0.005 / 98 %), i.e. this
+switch's divergence is the *point's* noise, not a defect; digit-identical over three fresh processes, so no hipBLASLt
+solution lottery on this line for these shapes.  Greedy text identical route-on vs route-off at `-ub 512` **and**
+`-ub 2048` (193 chars, `b98cbc2b089e`), `test-logits-width-probe RS=0` worst maxdiff **0** at P = 1024 / 4096 with the
+route engaged, `test-backend-ops -o MUL_MAT` **159/159** (q4_K) and **86/86** (q6_K).  Record: `WORKLOG.md` 261211.008,
+`archive/work/rdna4-cublas-kquant-r476/README.md`, switch `DIAGNOSTIC.md` §54.
+
+## 122 (r491, blocks `0011`/`0012`) — a fused two-destination arm owes the `-1` slot its zero, and "no test can select this arm" is a claim about the TEST, not the arm
+
+**Claim.**  `ggml_mul_mat_id`'s contract is "an id of -1 skips the slot: `c[:,e,t]` is set to zero".  The helper that
+builds a routed matmul's compaction (`ggml_cuda_launch_mm_ids_helper`) is also where that zero is written — in
+"zeroing" blocks the launch already starts — and it writes ONE destination.  The delivery's routed pair fusion
+(`ggml_cuda_mul_mat_q_pair_try_fuse`: gate+up as one MMQ launch) has two, so it passed no dst at all, justified by two
+facts: no graph in this tree emits `-1`, and a test can never select the pair fusion.  The second was false.
+
+**Rule.**  (1) A fused arm that writes a routed matmul's destination owes the skipped-slot zero for **every**
+destination it writes.  One unwritten destination is uninitialised compute memory, which reads back as a **NaN** — not
+as a slightly wrong number — and it is the §116 class (a bit-identical-looking arm whose result depends on which
+fusion a layout allowed) with a crash-shaped face.  (2) An unreachability argument needs the instrument that would
+see it: `-o MUL_MAT_FUSION` builds its own graph and runs the whole graph through the dispatcher, so "no test can
+select it" is a claim to check against the test matrix, never to reason about from the model set.  (3) The companion
+half — a bit-identical fusion's census is its claim — is §116; here the census (`GGML_CUDA_FUSE_TRACE`, the
+`FUSE_TRACE PAIR_SCALE …` line from the launch, silent under `GGML_CUDA_MMVQ_SCALE_FOLD=0`) grades the scale threading
+that ships beside this fix.
+
+**Numbers.**  The r490 tree reads `test-backend-ops -o MUL_MAT_FUSION` **1954/1955**, one case failing with
+`[MUL] NaN at index 0`; `GGML_PAIR_ROUTED_OFF=1` (the arm off) reads **1955/1955**, and `GGML_CUDA_DISABLE_FUSION=1`
+reads 161/161 on the `q4_K` slice — i.e. the arm, not the plain path.  The row is
+`type=q4_K, use_id=1, n_used=8, b=1, skip=1` (17 tokens, above the MMVQ band, so the pair fusion is the arm it
+selects).  With the helper taking a second destination (`dst2`, zeroed in the same launch, nothing written when no
+`-1` is present): **1955/1955**, `MUL_MAT` 2998/2998, `MUL_MAT_ID` 1515/1515.
+
+Record: `WORKLOG.md` 261211.021, `INVARIANTS.md` r491 items 3-4, `DIAGNOSTIC.md` §40, `MANIFESTS.md` gate-table row
+`0011`.

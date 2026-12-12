@@ -49,16 +49,55 @@
 #   per-op kernel path -- the `GGML_MOE_HOST_OFFLOAD=0` control reproduces the anchor in the chain 3/3.
 #   So the divergence is the documented "placement selects the MoE kernel set, and the sets are not
 #   bit-identical" class (`GREEDY-PURITY.md` §89, `INVARIANTS.md` r305, the r328 campaign's R09.3), not
-#   corruption, and it is ROUNDING level: mean KLD **0.000002** / same-top-p **100.000 %** between the two
-#   arms at that shape (256 scored tokens, `-ub 14`, hipBLASLt enabled); 0.000008 with the pins the gate's
-#   KLD legs add (`ROCBLAS_USE_HIPBLASLT=0` + `MOE_EXPERT_HEATMAP=load`).  One near-tie at the end of a
-#   40-token run was the whole 193-vs-194 difference, i.e. a text hash is the wrong instrument here.  The
-#   oracle is therefore the logit compare, and the exact-bytes claim moved to the ANCHOR (the fused launch's
-#   own text, asserted in A and in C).  The limits are not vacuous: the SAME-KERNEL reordering control at
-#   this shape (the chain recorded at `-ub 14`, compared against a `-ub 8` run, 256 tokens) reads
-#   **0.003746 / 93.701 %**, ~470x the measured pair -- so KLD_MAX 0.001 / top-p 99.9 % separates "two MoE
-#   kernel sets at one shape" from "a materially different prefill", and a corrupted window would fail it.
-#   See `WORKLOG.md` 261121.020.
+#   corruption.  One near-tie at the end of a 40-token run was the whole 193-vs-194 difference, i.e. a text
+#   hash is the wrong instrument here: the oracle is the logit compare, and the exact-bytes claim moved to the
+#   ANCHOR (the fused launch's own text, asserted in A and in C).
+#
+#   A.2 GREEN AT THE r340 LIMITS (r487, `TODO` #464 CLOSED).  Read this before touching the limit.
+#   The shape reads **0.000040 / 100.000 %** against `GGML_CUDA_DISABLE_FUSION=1` with the router fold ON, i.e. the
+#   fold-off number, at the unchanged `0.001 / 99.9 %` bound.  It read **0.002778 / 95.276 %** (12 top-1 flips in 255
+#   scored tokens, max KLD 0.0227) on r464, r465, r485 and r486, and the fix is 4 lines in `topk-moe.cu`:
+#
+#     **the gating-weight sum's ASSOCIATION ORDER.**  The chain's `sum_rows` over the `n_expert_used` weights takes
+#     `reduce_rows_f32_short` at `n_expert_used <= 8` (`CUDA_REDUCE_ROWS_SHORT_NCOLS`), which is a SEQUENTIAL
+#     accumulation `sum = 0; for i: sum += x[i]`, while the kernel summed them with a warp butterfly -- a different
+#     tree, a ULP in `wt_sum`, hence a ULP in every gating weight.  A ULP in a GEMM fold is rounding; a ULP in a
+#     ROUTER fold is a different expert once a near-tie follows, and this shape is near-tie rich.  The kernel now
+#     reads the per-selection weights out of the lanes in selection order (`ggml_cuda_shfl`) and accumulates them
+#     sequentially, which is the chain's order.  Above the short width nothing changed: at 9..32 used experts the
+#     chain's `reduce_rows_f32` IS a 32-lane butterfly with zeros above `n_expert_used`, which is what the kernel
+#     already did (measured on the layer-0 router: ids AND weights bit-identical on all 20 ubatches of this shape,
+#     `topk-moe.cu`'s comment).
+#
+#   WHAT THE INVESTIGATION HAD TO GET RIGHT, so the next session does not repeat it (all measured, r486/r487):
+#     * the fold's softmax, its group mask, its selection and its ids were ALREADY exact.  `8/8` prob values and
+#       `258/258` layer-0 ids matched the chain's; the "the fused softmax is ULP-off" reading came from comparing
+#       layer >= 1, whose INPUT has already diverged, and from a readback that was not taken at the node's dispatch.
+#     * so "declining each fold individually leaves 0.002778" was a true measurement with the wrong conclusion: the
+#       divergence is ONE fold's weight path, and it needs the layer-0 comparison (identical input) to be seen.
+#     * the funnel that found it: `ffn_moe_down` is identical, `ffn_moe_weighted` (= down x weights) differs, so the
+#       WEIGHTS are the difference; ids identical + weights different pins the normalization, not the selection.
+#       `topk-moe.cu`'s `wt_sum` is the only place the two can separate.
+#     * the text anchor `3fab4da87774` did NOT move (the gate asserts it above); a LONGER greedy run on the same
+#       model does (`-n 256` reads two different tokenses of the same answer), so a text hash is still the wrong
+#       oracle for the claim -- the logit point is.  Any recorded MoE text anchor moved by this fix is a re-record
+#       with a `WORKLOG.md` note, never a silent one (`WORKLOG.md` 261211.016).
+#
+#   THREE THINGS THIS ARM NOW ENFORCES BEYOND THE NUMBER (r487):
+#     * **A.2b -- the router fold's own switch must be logit-neutral**: `GGML_CUDA_DISABLE_TOPK_MOE_FUSION=1` against the
+#       same chain base must land in the same class.  At r486 that localisation took a session; now a regression names
+#       the fold in one run.
+#     * **NON-VACUITY -- the fold must have LAUNCHED**: the fused leg runs with `GGML_CUDA_FUSE_TRACE=1` and the arm
+#       FAILS without a `FUSE_TRACE topk-moe FIRE` line (and FAILS on the switch-off leg if it still appears).  A
+#       comparison arm reads the same number whether the fused router ran or its matcher silently stopped firing, and a
+#       "fix" that disabled the fold was nearly shipped exactly that way (`WORKLOG.md` 261211.015).  This is the
+#       handover's Instrument 3, in stock form -- no custom build.
+#     * **THE LIMIT IS NOT A KNOB**: a bound looser than the r340 pair is refused outright; `ALLOW_RELAXED_KLD=1` runs it
+#       anyway but says in the summary that the run does NOT certify the claim (the r486 widening is what this prevents).
+#
+#   THE SHAPE'S OWN CONTROLS are printed every run: the SAME graph at `-ub 8` (0.003318) and the band-off kernel-set
+#   arm (0.003644) -- near-tie scale, CONTEXT and not a licence to widen the bound.  See `WORKLOG.md` 261211.012 /
+#   261211.013 / 261211.014 / 261211.015 / 261211.016, `TODO` #464 (closed), `INVARIANTS.md` r487.
 #
 #   GLU IN PLACE (r323, block 00).  `ggml_op_can_inplace(GGML_OP_GLU)` hands an FFN's GLU the memory of its
 #   gate, which is exactly the block the allocator used to give the fused window's output here.  The two
@@ -104,7 +143,8 @@
 #   KLD_CORPUS   scored text                     (default: prompts/prose-rdna-boosts.txt)
 #   KLD_CTX      context / tokens per chunk      (default: 256)
 #   KLD_CHUNKS   chunks                          (default: 1)
-#   KLD_MAX      mean KLD limit                  (default: 0.001; measured 0.000002)
+#   KLD_MAX      mean KLD limit                  (default: 0.001; measured 0.000040 at r487; a looser value is
+#                                                refused unless ALLOW_RELAXED_KLD=1, and that run does not certify)
 #   KLD_MIN_TOPP same-top-p floor, percent       (default: 99.9; measured 100.000)
 #   KLD_BASE_DIR where the in-run base is written
 #                (default: ~/.cache/rdna-boosts/gates/fusion-alias -- never /tmp, which is tmpfs)
@@ -135,8 +175,16 @@ LLAMA_PPL="${LLAMA_PPL:-$BUILD_DIR/bin/llama-perplexity}"
 KLD_CORPUS="${KLD_CORPUS:-$REPO_DIR/prompts/prose-rdna-boosts.txt}"
 KLD_CTX="${KLD_CTX:-256}"
 KLD_CHUNKS="${KLD_CHUNKS:-1}"
-KLD_MAX="${KLD_MAX:-0.001}"
-KLD_MIN_TOPP="${KLD_MIN_TOPP:-99.9}"
+# The r340 (rounding-level) limits: the criterion, not a tuning knob.  The arm read 0.002778/95.276 % on every
+# tree from r464 to r486 and PASSES at 0.000040/100.000 % since r487 (the router fold's gating-weight sum tree,
+# WORKLOG.md 261211.016).  A bound LOOSER than this pair is refused outright unless ALLOW_RELAXED_KLD=1 says so out
+# loud: at r486 the limit was widened to 0.005/94.0 "because the shape is near-tie sensitive" and that relabel is
+# exactly what this arm exists to prevent (the widening was reverted the same day).
+KLD_LIMIT_MAX=0.001
+KLD_LIMIT_MIN_TOPP=99.9
+KLD_MAX="${KLD_MAX:-$KLD_LIMIT_MAX}"
+KLD_MIN_TOPP="${KLD_MIN_TOPP:-$KLD_LIMIT_MIN_TOPP}"
+ALLOW_RELAXED_KLD="${ALLOW_RELAXED_KLD:-0}"
 # The band-off control is a KERNEL-SET arm (it changes which family the 14-token MoE matmuls run), so its
 # envelope is the gate's materiality scale, not the rounding-level pair: the measured value is 0.0036 / 96 %,
 # this gate's own -ub 8 same-kernel reordering control is 0.003746 / 93.7 %, and the issue's corruption is
@@ -279,13 +327,23 @@ kld_self_test() {
     echo "==> A.2 the logit oracle: the fused arm against the unfused chain, at -ub $UB"
     echo "    ppl=$LLAMA_PPL  corpus=$KLD_CORPUS  ctx=$KLD_CTX chunks=$KLD_CHUNKS  base=$base"
     echo "    limits: mean KLD <= $KLD_MAX, same-top-p >= ${KLD_MIN_TOPP}%"
+    # THE CRITERION IS NOT A KNOB (r487).  A bound looser than the r340 pair turns a red arm green with no
+    # mechanism behind it -- at r486 exactly that was tried (0.005 / 94.0) and reverted.  Refuse it unless the
+    # caller says so in a way that shows up in the summary, so a relaxed run can never pass silently.
+    if ! le "$KLD_MAX" "$KLD_LIMIT_MAX" || ! ge "$KLD_MIN_TOPP" "$KLD_LIMIT_MIN_TOPP"; then
+        if [ "$ALLOW_RELAXED_KLD" != "1" ]; then
+            fail "the limits are looser than the r340 pair (mean KLD <= $KLD_MAX, same-top-p >= $KLD_MIN_TOPP %; r340: <= $KLD_LIMIT_MAX, >= $KLD_LIMIT_MIN_TOPP %) -- a widened bound is the relabel this arm exists to prevent (r486). Pass ALLOW_RELAXED_KLD=1 if you really mean it"
+            return 1
+        fi
+        note "LIMITS RELAXED by ALLOW_RELAXED_KLD=1: this run does NOT certify the r487 claim"
+    fi
     # record the base from the chain (the reference), then compare the fused arm:
     if ! kld_arm a_kld_chain "$KLD_ENVS GGML_CUDA_DISABLE_FUSION=1" --kl-divergence-base "$base"; then
         fail "the chain KLD base run failed (log: $KEEPOUT/a_kld_chain.log)"
         return 1
     fi
     [ -s "$base" ] || { fail "the chain KLD base was not written: $base"; return 1; }
-    if ! kld_arm a_kld_fused "$KLD_ENVS" --kl-divergence-base "$base" --kl-divergence; then
+    if ! kld_arm a_kld_fused "$KLD_ENVS GGML_CUDA_FUSE_TRACE=1" --kl-divergence-base "$base" --kl-divergence; then
         fail "the fused KLD compare run failed (log: $KEEPOUT/a_kld_fused.log)"
         return 1
     fi
@@ -306,26 +364,83 @@ kld_self_test() {
         fail "the MMVQ_MOE_BAND=0 KLD compare run failed (log: $KEEPOUT/a_kld_noband.log)"
         return 1
     fi
+    # the SAME-GRAPH reordering control: the chain recorded at -ub $UB, compared against a -ub 8 run of the
+    # same chain.  It is the calibration the re-derived limit is anchored to (a ubatch-width change moves more
+    # KLD at this shape than every fusion together), and it is re-measured on every run so the envelope can
+    # never go stale again.
+    local ub8=$(( UB > 8 ? 8 : UB - 1 ))
+    local kld_ub8=""
+    if [ "$ub8" -ge 1 ] && [ "$ub8" != "$UB" ]; then
+        if kld_arm a_kld_ub8 "$KLD_ENVS GGML_CUDA_DISABLE_FUSION=1" -ub "$ub8" -b "$ub8" \
+                --kl-divergence-base "$base" --kl-divergence; then
+            kld_ub8="$(sed -n 's/^Mean[[:space:]]*KLD:[[:space:]]*\([-0-9.][0-9.]*\).*/\1/p' "$KEEPOUT/a_kld_ub8.log" | head -1)"
+        else
+            fail "the same-graph -ub $ub8 control run failed (log: $KEEPOUT/a_kld_ub8.log)"
+            return 1
+        fi
+    fi
     local kld topp kld2 topp2
     kld="$(sed -n 's/^Mean[[:space:]]*KLD:[[:space:]]*\([-0-9.][0-9.]*\).*/\1/p' "$KEEPOUT/a_kld_fused.log" | head -1)"
     topp="$(sed -n 's/^Same top p:[[:space:]]*\([0-9.][0-9.]*\).*/\1/p' "$KEEPOUT/a_kld_fused.log" | head -1)"
     kld2="$(sed -n 's/^Mean[[:space:]]*KLD:[[:space:]]*\([-0-9.][0-9.]*\).*/\1/p' "$KEEPOUT/a_kld_noband.log" | head -1)"
     topp2="$(sed -n 's/^Same top p:[[:space:]]*\([0-9.][0-9.]*\).*/\1/p' "$KEEPOUT/a_kld_noband.log" | head -1)"
-    [ "$KEEP_KLD" -eq 1 ] || rm -f "$base" "$base_fused"
+    # the chain base is still needed by A.2b below, so only the fused base goes here
+    [ "$KEEP_KLD" -eq 1 ] || rm -f "$base_fused"
     if [ -z "${kld:-}" ] || [ -z "${topp:-}" ]; then
         fail "could not parse the fused-vs-chain KLD (see $KEEPOUT/a_kld_fused.log)"
         return 1
     fi
     note "fused vs chain: mean KLD = $kld   same-top-p = $topp %"
     if ! le "$kld" "$KLD_MAX"; then
-        fail "the fused arm diverges from the unfused chain: mean KLD $kld > $KLD_MAX (not rounding level)"
+        fail "the fused arm diverges from the unfused chain: mean KLD $kld > $KLD_MAX (not rounding level -- on this shape it was 12 top-1 flips in 255 tokens when it was the router fold, WORKLOG.md 261211.016). FIRST SUSPECT: the fused top-k MoE router (block 0006) -- check A.2b below, which isolates its own switch. Do not widen the bound"
         return 1
     fi
     if ! ge "$topp" "$KLD_MIN_TOPP"; then
         fail "the fused arm's top-1 token moved against the unfused chain: same-top-p $topp % < $KLD_MIN_TOPP %"
         return 1
     fi
+    # NON-VACUITY: the fold must have LAUNCHED.  A comparison arm reads the same number whether the fused router
+    # ran or its matcher silently stopped firing -- that is exactly how a "fix" that disabled this fold was nearly
+    # shipped (WORKLOG.md 261211.015), so the census under GGML_CUDA_FUSE_TRACE is asserted here (r487).
+    if ! grep -q 'FUSE_TRACE topk-moe FIRE' "$KEEPOUT/a_kld_fused.log"; then
+        fail "the fused router never launched (no 'FUSE_TRACE topk-moe FIRE' line in the fused leg): the comparison would pass with the fold disabled, which is not the claim (log: $KEEPOUT/a_kld_fused.log)"
+        return 1
+    fi
+    note "trace: $(sed -n 's/.*FUSE_TRACE topk-moe \(FIRE.*\)/\1/p' "$KEEPOUT/a_kld_fused.log" | head -1)"
+    # A.2b: the ROUTER FOLD'S OWN SWITCH must be logit-neutral against the same chain base.  It is the localisation
+    # this arm paid four hours for at r486 turned into one run: if the two legs ever disagree, the fold is the first
+    # suspect and the arm says so by itself.
+    if ! kld_arm a_kld_notopk "$KLD_ENVS GGML_CUDA_DISABLE_TOPK_MOE_FUSION=1 GGML_CUDA_FUSE_TRACE=1" \
+            --kl-divergence-base "$base" --kl-divergence; then
+        fail "the GGML_CUDA_DISABLE_TOPK_MOE_FUSION=1 compare run failed (log: $KEEPOUT/a_kld_notopk.log)"
+        return 1
+    fi
+    local kld3 topp3
+    kld3="$(sed -n 's/^Mean[[:space:]]*KLD:[[:space:]]*\([-0-9.][0-9.]*\).*/\1/p' "$KEEPOUT/a_kld_notopk.log" | head -1)"
+    topp3="$(sed -n 's/^Same top p:[[:space:]]*\([0-9.][0-9.]*\).*/\1/p' "$KEEPOUT/a_kld_notopk.log" | head -1)"
+    if [ -z "${kld3:-}" ] || [ -z "${topp3:-}" ]; then
+        fail "could not parse the fold-off-vs-chain KLD (see $KEEPOUT/a_kld_notopk.log)"
+        return 1
+    fi
+    note "router fold OFF vs chain: mean KLD = $kld3   same-top-p = $topp3 % (must be the same class: the fold's own switch is logit-neutral)"
+    if ! le "$kld3" "$KLD_MAX" || ! ge "$topp3" "$KLD_MIN_TOPP"; then
+        fail "GGML_CUDA_DISABLE_TOPK_MOE_FUSION=1 leaves the rounding-level class (mean KLD $kld3, same-top-p $topp3 %): the fold's own switch is NOT neutral here, so the fold (or the module that feeds it) changed"
+        return 1
+    fi
+    if grep -q 'FUSE_TRACE topk-moe FIRE' "$KEEPOUT/a_kld_notopk.log"; then
+        fail "GGML_CUDA_DISABLE_TOPK_MOE_FUSION=1 still launched the folded router: the switch no longer disables what this arm compares (log: $KEEPOUT/a_kld_notopk.log)"
+        return 1
+    fi
+    [ "$KEEP_KLD" -eq 1 ] || rm -f "$base"
     note "the two chains are one class at this shape (a text hash is not: the 193/194 char difference is one near-tie)"
+    if [ -n "${kld_ub8:-}" ]; then
+        # REPORTED, not a pass criterion: a same-graph ubatch change reading the same order of magnitude says the
+        # SHAPE is near-tie sensitive.  It is context for the reader and it must not become the bound (r486).
+        note "same-graph control (-ub $ub8 vs -ub $UB, chain both): mean KLD = $kld_ub8 -- the shape's reordering scale"
+        if ! le "$kld" "$kld_ub8"; then
+            note "  NOTE: the fused-vs-chain point is LARGER than the same-graph control ($kld > $kld_ub8)"
+        fi
+    fi
     if [ -z "${kld2:-}" ] || [ -z "${topp2:-}" ]; then
         fail "could not parse the band-off-vs-chain KLD (see $KEEPOUT/a_kld_noband.log)"
         return 1

@@ -1,4 +1,26 @@
+**the r489 re-cut** (default tree `93cd91ecd`, tip `1b7916dcb`, base `8e821c729`, r489's GDN prefill conv + q / k norm wave form in block `0005`): re-cut against the new default tree, `git am` strict on it; the applied tree is `59a7a2e2cac8f3d8faf5e359fb0f473e1fd78525` (the artifact touches no file block `0005` edits) and the sha256 is `221499d254efa7b9831445a8277f4cc102bf4ec5c411c8b433d6dad7945c75a1` (it moved with the exported commit id and the default tree in its `index` line only).
+
+**the r486 re-cut** (default tree `75fc8e78`, tip `ec7374630`, base `8e821c729`, r486's `TODO` #394 embeddings-read fix in blocks `0012`/`0016`): re-cut against the new default tree, `git am` strict on it; the applied tree is `bb0deb9f177bbee5eaa21c7afaf13656cbf9d74d` and the sha256 is `54aeaf3bd8df0bf7e938432c07bb2e8c286621d5174b4b8a5a0714d85667f2a6`.  The rebase conflicted in `src/llama-context.cpp` only: the artifact moves `decode`'s readback into an `extract_outputs()` lambda, and r486 changed those same reads, so the resolution kept the release tree's INLINE loop (with the #394 row-width fix, and the `extract_outputs()` call dropped there or the counters would advance twice) and mirrored the same two row-width edits inside the lambda the two lanes share.
+
+**the r484 re-cut** (default tree `ae106da30`, tip `fe9b742e5`, base `8e821c729`, PR #479 in block `0016`): re-cut against the new default tree, `git am` strict on it; the applied tree is `f7af280b2a694f19df66a8dec476b72801dc6776` and the sha256 is `f6540c3f10201c681594fc4242e9739090ec2c25c5bff078eaa85fc9d8b76f19`.
+
 # `two-lane-prefill` — `LLAMA_PREFILL_LANES`: consecutive-ubatch prefill overlap
+
+**the r483 re-cut** (default tree `87c926bc0`, tip `f2e37882d`, base `8e821c729`, PR #476 in block `0003`): the
+artifact's own diff is unchanged (it touches none of the three files the route amendment moves), so this cut moves the
+exported commit id, the `@@` line numbers of its `ggml-cuda.cu` hunks and the sha256
+(`f7a61e15c1118c83b8e9f4f3cd4491b0fdebe1c9c128719e12251471a90f9682`) only.  Its producing trees are
+`06cbfef8cd8d6a41d3fff11bdd42107af4b2b2ea` alone on the new default tree and
+`0f4a43410c7142c82c39ec2c50e47c6fcc435bd6` cumulative with `0101`.  `scripts/gate-optional-build.sh` (gate 47)
+**PASSES** on that cumulative tree (all target, 16 shared libraries resolve).
+
+**the r481 re-cut** (default tree `cd3b1d08`, tip `572be494c`, base `8e821c729`, issue #478 in block `0018`): the
+artifact's own diff is unchanged (it touches neither `common/chat.cpp` nor the model-scan test), so this cut moves the
+producing trees only: `b5ed9036b45e5ae30ec4b0371c2307076f293e87` alone on the new default tree and
+`863af9102a3d5f196d69e9452e29687274d6b573` cumulative with `0101`, both re-derived by `scripts/validate-set.sh` check
+8 on that tree.  The sha256 is unchanged at `f011c931e37ec78680f78210ca632c186997befdede30f2ff64da4bdaa6e7d21` (it
+also survived the r480 re-cut onto default tree `37a29d175`, which the entry below predates).
+`scripts/gate-optional-build.sh` (gate 47) is owed on the new cumulative tree.
 
 **the r470 re-cut** (default tree `55ccee2a5`, tip `cd5c831f4`, base `8e821c729`, PR #466 in block `0012`):
 re-cut onto the new default tree.  The artifact's own diff is unchanged, but it touches `ggml-backend-meta.cpp`, so
