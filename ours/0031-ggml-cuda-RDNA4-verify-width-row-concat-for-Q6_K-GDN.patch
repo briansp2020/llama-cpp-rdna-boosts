@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 11 Dec 2026 15:30:59 +0000
-Subject: [PATCH 31/31] ggml-cuda: RDNA4 verify-width row concat for Q6_K (GDN
+Subject: [PATCH 31/32] ggml-cuda: RDNA4 verify-width row concat for Q6_K (GDN
  qkv + z, attention q/k/v)
 
 At the MTP verify width (2..4 tokens) on RDNA4, run same-activation Q6_K
@@ -25,10 +25,10 @@ reorder off.
  4 files changed, 86 insertions(+), 8 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 86dbb20b4e..a06f665a82 100644
+index 229edc80b3..ff9516c1f6 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -3561,6 +3561,9 @@ struct ggml_cuda_mm_fusion_args_device {
+@@ -3594,6 +3594,9 @@ struct ggml_cuda_mm_fusion_args_device {
      const void * cat_x[2] = { nullptr, nullptr };
      float * cat_dst[2] = { nullptr, nullptr };
      uint32_t cat_row[2] = { 0, 0 };
@@ -39,10 +39,10 @@ index 86dbb20b4e..a06f665a82 100644
      // (blocks); its row blocks run that type's kernel body (-1: every segment has the launch's type)
      int       cat2_k          = -1;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index e2344a79e4..77c791ae22 100644
+index da74ca9f67..7dffdaa8b8 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -14970,6 +14970,48 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -15153,6 +15153,48 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                  }
                  i = pos - 1;
              }

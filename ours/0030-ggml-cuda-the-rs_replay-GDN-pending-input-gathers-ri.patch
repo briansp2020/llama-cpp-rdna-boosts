@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 8 Dec 2026 17:12:05 +0000
-Subject: [PATCH 30/31] ggml-cuda: the rs_replay GDN pending-input gathers ride
+Subject: [PATCH 30/32] ggml-cuda: the rs_replay GDN pending-input gathers ride
  the window-form conv + F32 gate / beta launch
 
 On a GDN layer with separate F32 ssm_alpha / ssm_beta projections (Flash-Next UD-IQ4_XS) the rs_replay
@@ -29,10 +29,10 @@ takes its batch; decode +0.3 % (4.4K prompt) / +0.9 % (101K prompt).
  4 files changed, 101 insertions(+), 26 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index a7298a43a6..86dbb20b4e 100644
+index 68cec07aa4..229edc80b3 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2072,7 +2072,7 @@ struct ggml_backend_cuda_context {
+@@ -2090,7 +2090,7 @@ struct ggml_backend_cuda_context {
          size_t  offs = 0;                       // the history within the row, bytes
          int64_t cs   = 0;                       // the history's column stride, floats
      } gdn_row_rec;
@@ -237,10 +237,10 @@ index f65e97c53c..93212608e9 100644
 +// and *until the chain's SIGMOID index; -1: none
 +int ggml_cuda_gdn_conv_front_cont_after(const ggml_cgraph * cgraph, int from, int * until, bool q8);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index fe72b3b8ae..123f9977e9 100644
+index fd95bf60f1..d8ae9eac8f 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -3894,8 +3894,8 @@ static int ggml_cuda_mmb_red_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml
+@@ -3929,8 +3929,8 @@ static int ggml_cuda_mmb_red_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml
  // Only view / no-op / empty nodes may sit between members (an empty FILL is a rollback state that is not cleared this step; a
  // non-empty one stops the scan, its write must land first), no member may be a gather the graph loop would defer, and no
  // member's dst may overlap any member's src or the ids.  GGML_CUDA_FUSE_GET_ROWS_BATCH=0: off.
@@ -251,7 +251,7 @@ index fe72b3b8ae..123f9977e9 100644
  static __global__ void k_get_rows_batch_f32(const ggml_cuda_rows_copy_args a, const int32_t * __restrict__ ids, const int64_t nrows) {
      const int m = blockIdx.y;
      if (m >= a.n) {
-@@ -4014,11 +4014,15 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
+@@ -4049,11 +4049,15 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
      // nothing from here through that chain's SIGMOID reads a destination or writes a source or the ids (the GDN that reads
      // the destinations comes after).  Recorded; the CONT launches them itself if its launch does not take them.
      static const bool q8gb_rows = [] { const char * e = getenv("GGML_CUDA_GDN_FRONT_Q8GB_ROWS"); return e == nullptr || atoi(e) != 0; }();

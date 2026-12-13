@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 05:52:08 +0000
-Subject: [PATCH 11/31] ggml-cuda: MMQ prefill on RDNA3 / RDNA4 -- routed
+Subject: [PATCH 11/32] ggml-cuda: MMQ prefill on RDNA3 / RDNA4 -- routed
  compact path (Q5_0 tables, no unwritten work), biased i32 WMMA accumulator,
  pipelined loaders and half-K x tiles (routed MoE, dense Q6_K, Q8_0, routed
  NVFP4 on RDNA3_0)
@@ -1245,7 +1245,7 @@ index c8b706f634..d085a24a6f 100644
      typedef tile<16, 8, int>   tile_A;
      typedef tile<8,  8, int>   tile_B;
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index c75a0d24b2..58268bca02 100644
+index 60bcee4465..61e59702e7 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
 @@ -226,6 +226,9 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co

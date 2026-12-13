@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 08:51:54 -0800
-Subject: [PATCH 27/31] ggml-cuda: the GDN conv + Q8_0 gate / beta launch also
+Subject: [PATCH 27/32] ggml-cuda: the GDN conv + Q8_0 gate / beta launch also
  copies the pending-input gathers (MTP verify)
 
 At an MTP verify width the rs_replay GDN layer gathers its pending inputs (pk / pv / pgb on s_copy) with one
@@ -36,12 +36,12 @@ per member row instead of per chunk made the launch 14 us and decode -1.5..-2.2 
  5 files changed, 248 insertions(+), 34 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 8481a729bd..a7298a43a6 100644
+index 36a7530ac1..68cec07aa4 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1997,6 +1997,22 @@ struct ggml_cuda_gdn_ng_request {
-     int                 gate_skip = 0;
- };
+@@ -2015,6 +2015,22 @@ struct ggml_cuda_gdn_ng_request {
+ int  ggml_cuda_cublas_ws_mib();
+ long ggml_cuda_rocblas_devmem_mib();
  
 +// Row copies of up to four GET_ROWS that share one index tensor (the rs_replay GDN pending-input gathers pk / pv / pgb on
 +// s_copy): dst[m] row r = src[m] row ids[r], ncols[m] floats (ggml_cuda_get_rows_batch_try_fuse; also run as extra blocks of
@@ -62,7 +62,7 @@ index 8481a729bd..a7298a43a6 100644
  struct ggml_backend_cuda_context {
      int device;
      std::string name;
-@@ -2056,6 +2072,16 @@ struct ggml_backend_cuda_context {
+@@ -2074,6 +2090,16 @@ struct ggml_backend_cuda_context {
          size_t  offs = 0;                       // the history within the row, bytes
          int64_t cs   = 0;                       // the history's column stride, floats
      } gdn_row_rec;
@@ -79,7 +79,7 @@ index 8481a729bd..a7298a43a6 100644
      // the window-form conv + F32 gate / beta one launch (gdn-conv.cu) in the current graph evaluation: launches that took the
      // chain, launches that did not, and the first decline's reason (GGML_CUDA_GDN_FRONT_GB_LOG=1 prints them per graph)
      int gdn_fgb_fold = 0, gdn_fgb_decl = 0, gdn_fgb_why = 0;
-@@ -2064,6 +2090,7 @@ struct ggml_backend_cuda_context {
+@@ -2082,6 +2108,7 @@ struct ggml_backend_cuda_context {
      // exist for that form (the NG replay scan, the conv + Q8_0 gate / beta launch, its gather copies) cost nothing on
      // other models (Flash-Next's separate F32 alpha / beta projections)
      bool gdn_merged_gb = false;
@@ -336,10 +336,10 @@ index 8788bb2551..f65e97c53c 100644
 +// `from` (structure; the device checked by the caller): its index, and *until the chain's SIGMOID index; -1: none
 +int ggml_cuda_gdn_conv_front_q8gb_cont_after(const ggml_cgraph * cgraph, int from, int * until);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 572d9eafb0..fe72b3b8ae 100644
+index a005ac2f10..fd95bf60f1 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -3894,16 +3894,9 @@ static int ggml_cuda_mmb_red_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml
+@@ -3929,16 +3929,9 @@ static int ggml_cuda_mmb_red_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml
  // Only view / no-op / empty nodes may sit between members (an empty FILL is a rollback state that is not cleared this step; a
  // non-empty one stops the scan, its write must land first), no member may be a gather the graph loop would defer, and no
  // member's dst may overlap any member's src or the ids.  GGML_CUDA_FUSE_GET_ROWS_BATCH=0: off.
@@ -359,7 +359,7 @@ index 572d9eafb0..fe72b3b8ae 100644
      const int m = blockIdx.y;
      if (m >= a.n) {
          return;
-@@ -3917,6 +3910,17 @@ static __global__ void k_get_rows_batch_f32(const get_rows_batch_args a, const i
+@@ -3952,6 +3945,17 @@ static __global__ void k_get_rows_batch_f32(const get_rows_batch_args a, const i
      }
  }
  
@@ -377,7 +377,7 @@ index 572d9eafb0..fe72b3b8ae 100644
  static bool get_rows_batch_member_ok(const ggml_tensor * t) {
      const ggml_tensor * s = t->src[0];
      const ggml_tensor * ids = t->src[1];
-@@ -3993,23 +3997,55 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
+@@ -4028,23 +4032,55 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
              if (b != a && overlap(da, db)) return 0;
          }
      }
@@ -445,7 +445,7 @@ index 572d9eafb0..fe72b3b8ae 100644
      static const bool trace = getenv("GGML_CUDA_FUSE_TRACE") != nullptr;
      static std::atomic<int> traced{0};
      if (trace && traced.fetch_add(1) < 4) {
-@@ -4477,6 +4513,30 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+@@ -4518,6 +4554,30 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
  
  int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
  
@@ -477,10 +477,10 @@ index 572d9eafb0..fe72b3b8ae 100644
      // ahead of every other fusion, and both must take them (the window was never gathered)
      if (cuda_ctx->gdn_row_rec.g1 != nullptr) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 87eef5d353..e2344a79e4 100644
+index d152b67868..da74ca9f67 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13596,6 +13596,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13779,6 +13779,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              cuda_ctx->gdn_deferred_gathers.clear();
              GGML_ASSERT(cuda_ctx->gdn_tail_pending == nullptr && "a skipped GDN conv tail store was never written");
              GGML_ASSERT(cuda_ctx->gdn_row_rec.g1 == nullptr && "a recorded replay-row GDN conv was never launched");
@@ -488,7 +488,7 @@ index 87eef5d353..e2344a79e4 100644
              // GGML_CUDA_GDN_CONV_REPLAY_ROW_LOG=1: one line per graph evaluation, how many history gathers took the replay-row
              // form (ggml_cuda_gdn_conv_row_decide) and how many declined (with the first reason)
              static const bool gdn_row_log = [] { const char * e = getenv("GGML_CUDA_GDN_CONV_REPLAY_ROW_LOG"); return e != nullptr && atoi(e) != 0; }();
-@@ -13608,6 +13609,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13791,6 +13792,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              for (int k = 0; k < cgraph->n_nodes && !cuda_ctx->gdn_merged_gb; ++k) {
                  cuda_ctx->gdn_merged_gb = cgraph->nodes[k]->op == GGML_OP_MUL_MAT && ggml_cuda_gate_beta_merged_pattern(cgraph, k);
              }
@@ -496,7 +496,7 @@ index 87eef5d353..e2344a79e4 100644
              cuda_ctx->gdn_gather_index_cur = &gdn_gather_index;
              cuda_ctx->gdn_gather_mode_cur  = fuse_gdn_state_gather ? gdn_gather_index_mode : -1;
              struct gdn_gather_index_reset_t {
-@@ -13779,13 +13781,15 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13962,13 +13964,15 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              }
              GGML_ASSERT(cuda_ctx->gdn_tail_pending == nullptr && "a skipped GDN conv tail store was never written");
              GGML_ASSERT(cuda_ctx->gdn_row_rec.g1 == nullptr && "a recorded replay-row GDN conv was never launched");

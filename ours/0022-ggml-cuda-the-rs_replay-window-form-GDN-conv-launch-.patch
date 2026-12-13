@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 17:49:24 +0000
-Subject: [PATCH 22/31] ggml-cuda: the rs_replay window-form GDN conv launch
+Subject: [PATCH 22/32] ggml-cuda: the rs_replay window-form GDN conv launch
  also runs the F32 gate / beta rows and the beta SIGMOID
 
 On a GDN layer with separate F32 ssm_alpha / ssm_beta projections (Flash-Next UD-IQ4_XS), the window-form conv launch at
@@ -53,10 +53,10 @@ unchanged (merged BF16 gate / beta: never matches).
  6 files changed, 421 insertions(+), 2 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index fd8b251119..7690051daa 100644
+index b3e6570c76..00da11bd32 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2056,6 +2056,9 @@ struct ggml_backend_cuda_context {
+@@ -2074,6 +2074,9 @@ struct ggml_backend_cuda_context {
          size_t  offs = 0;                       // the history within the row, bytes
          int64_t cs   = 0;                       // the history's column stride, floats
      } gdn_row_rec;
@@ -452,10 +452,10 @@ index f18582da03..1007a58538 100644
 +// also run: its MUL_MAT index (the SIGMOID is + 8), or -1.  Structure only (graph_optimize holds the conv's inputs until it)
 +int ggml_cuda_gdn_conv_front_gb_chain(const ggml_cgraph * cgraph, const ggml_cuda_gdn_conv_match & m);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index e3cb306c40..88bd9db1d7 100644
+index a46e025053..e75de45f39 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13600,6 +13600,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13783,6 +13783,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              // form (ggml_cuda_gdn_conv_row_decide) and how many declined (with the first reason)
              static const bool gdn_row_log = [] { const char * e = getenv("GGML_CUDA_GDN_CONV_REPLAY_ROW_LOG"); return e != nullptr && atoi(e) != 0; }();
              int gdn_row_fold = 0, gdn_row_decl = 0, gdn_row_why = 0;
@@ -466,7 +466,7 @@ index e3cb306c40..88bd9db1d7 100644
              cuda_ctx->gdn_gather_index_cur = &gdn_gather_index;
              cuda_ctx->gdn_gather_mode_cur  = fuse_gdn_state_gather ? gdn_gather_index_mode : -1;
              struct gdn_gather_index_reset_t {
-@@ -13775,6 +13779,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13958,6 +13962,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                  fprintf(stderr, "gdn_conv_row: device %d nodes %d: %d folded, %d declined (first reason %d)\n", cuda_ctx->device,
                          cgraph->n_nodes, gdn_row_fold, gdn_row_decl, gdn_row_why);
              }
@@ -477,7 +477,7 @@ index e3cb306c40..88bd9db1d7 100644
          }
  
  #ifdef USE_CUDA_GRAPH
-@@ -15047,6 +15055,21 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -15230,6 +15238,21 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                              params->add_alloc_dep(params->user_data, root_of(row_ids), until);
                          }
                      }

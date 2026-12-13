@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 19:37:10 +0000
-Subject: [PATCH 23/31] ggml-cuda: the router + topk-moe fold takes 512
+Subject: [PATCH 23/32] ggml-cuda: the router + topk-moe fold takes 512
  experts, BF16 router weights and the 2..4-token verify columns on RDNA4
 
 The one-launch router MUL_MAT + topk-moe fold (topk_moe_cuda<NE, false, true>) only took F32 routers with 64/128/256
@@ -45,10 +45,10 @@ unchanged, decode +0.6..1.5 %.  GGML_CUDA_ROUTER_TOPK_RDNA3_VERIFY=0: RDNA3_0 ke
  4 files changed, 202 insertions(+), 78 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index c7200e09c1..78ca58778b 100644
+index c0cebc27be..d1d8eb64a7 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4681,11 +4681,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -4722,11 +4722,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return n_swiglu_mmq_dense;
      }
  

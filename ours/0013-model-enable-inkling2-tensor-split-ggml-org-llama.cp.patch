@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: David Friehs <david@friehs.info>
 Date: Thu, 3 Dec 2026 17:57:44 +0000
-Subject: [PATCH 13/31] model: enable inkling2 tensor split
+Subject: [PATCH 13/32] model: enable inkling2 tensor split
  (ggml-org/llama.cpp#32751)
 
 Upstream PR ggml-org/llama.cpp#32751 (open; its 10 commits as of 2026-11-28), squashed:
@@ -36,7 +36,7 @@ Conflicts with this series: the test arch list; supports_op drops the flash-atte
  8 files changed, 80 insertions(+), 35 deletions(-)
 
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index c1bef5bfb9..9c1fbabb13 100644
+index aaf721c89d..b0181cb723 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -221,10 +221,6 @@ static ggml_backend_buffer_type_t ggml_backend_meta_device_get_buffer_type(ggml_
@@ -50,7 +50,7 @@ index c1bef5bfb9..9c1fbabb13 100644
      GGML_ASSERT(ggml_backend_dev_is_meta(dev));
      // ALL_GATHER is the meta backend's own collective (cross-device copies between the simple backends);
      // no simple backend has to implement it for the meta device to run it.
-@@ -1537,7 +1533,10 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1533,7 +1529,10 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
              const size_t nb_axis = tensor->src[0]->nb[axis];
              const size_t nb_next = tensor->src[0]->nb[axis+1];
              for (int dim = 0; dim < GGML_MAX_DIMS; dim++) {
@@ -62,7 +62,7 @@ index c1bef5bfb9..9c1fbabb13 100644
                      continue;
                  }
                  bool others_ok = true;
-@@ -1681,6 +1680,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1677,6 +1676,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
              GGML_ASSERT(src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
              GGML_ASSERT(src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
              GGML_ASSERT(tensor->src[4] == nullptr || src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
@@ -71,7 +71,7 @@ index c1bef5bfb9..9c1fbabb13 100644
              return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
          }
  
-@@ -1726,6 +1727,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1722,6 +1723,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                  mask_k == mask_v && (mask_q & mask_k) == mask_k;
          GGML_ASSERT(kv_split || kv_mirrored || kv_whole);
          GGML_ASSERT(tensor->src[4] == nullptr || src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_0);
@@ -80,7 +80,7 @@ index c1bef5bfb9..9c1fbabb13 100644
          return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
      };
  
-@@ -2748,12 +2751,17 @@ static enum ggml_status ggml_backend_meta_buffer_init_tensor_impl(ggml_backend_m
+@@ -2744,12 +2747,17 @@ static enum ggml_status ggml_backend_meta_buffer_init_tensor_impl(ggml_backend_m
              t_ij->view_src = ggml_backend_meta_buffer_simple_tensor(tensor->view_src, j);
              if (t_ij->view_offs > 0 && split_dim >= 0 && split_dim < GGML_MAX_DIMS) {
                  GGML_ASSERT(tensor->ne[split_dim] != 0);
@@ -130,7 +130,7 @@ index 807f7987f2..8fd36da158 100644
          // corresponds to RWKV's wkv_states size
          return n_embd * wkv_head_size;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index f043917048..de4186cd0d 100644
+index b1bf98585b..3829c8a093 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -500,6 +500,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 19:53:54 -0800
-Subject: [PATCH 19/31] ggml-cuda: rs_replay GDN conv tail store written by the
+Subject: [PATCH 19/32] ggml-cuda: rs_replay GDN conv tail store written by the
  window-form conv launch
 
 build_conv_state_replay stores the committed conv tail as CPY(CONCAT(VIEW(win, last nw cols), VIEW(x), 1), hist_dst)
@@ -27,10 +27,10 @@ GGML_CUDA_GDN_CONV_REPLAY_TAIL=0: off.
  6 files changed, 168 insertions(+), 15 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 1d365ea06a..b4fd4b8653 100644
+index 686b94b307..33765ce5ab 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2037,6 +2037,9 @@ struct ggml_backend_cuda_context {
+@@ -2055,6 +2055,9 @@ struct ggml_backend_cuda_context {
  
      // GET_ROWS state gathers skipped in the current graph evaluation; the GDN reading them loads the cache rows itself
      std::vector<const ggml_tensor *> gdn_deferred_gathers;
@@ -278,10 +278,10 @@ index 5dcd5c2400..2639ad78e7 100644
  // the merged gate / beta chain right after the conv fold's last node (no-op nodes between): its MUL_MAT index, or -1
  int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index e128c7ccab..cc6660dd1a 100644
+index a30e259874..559410ebc5 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4512,6 +4512,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -4553,6 +4553,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      if (ggml_cuda_gdn_conv_snap_try_fuse(cgraph, i)) {
          return 1;
      }
@@ -294,18 +294,18 @@ index e128c7ccab..cc6660dd1a 100644
      // batched copy (GGML_CUDA_FUSE_CPY_BATCH=0: off): consecutive same-layout f32 copies as one launch
      if (const int n_cpy_batch = ggml_cuda_cpy_batch_try_fuse(*cuda_ctx, cgraph, i)) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 3237f4ddce..5374e7dffc 100644
+index f34662a747..c0ca960ec1 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13594,6 +13594,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
-             }();
-             ggml_cuda_gdn_gather_index gdn_gather_index;
+@@ -13777,6 +13777,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                 ~use_counts_reset_t() { c->use_counts_cur = nullptr; }
+             } use_counts_reset{cuda_ctx};
              cuda_ctx->gdn_deferred_gathers.clear();
 +            GGML_ASSERT(cuda_ctx->gdn_tail_pending == nullptr && "a skipped GDN conv tail store was never written");
              cuda_ctx->gdn_gather_index_cur = &gdn_gather_index;
              cuda_ctx->gdn_gather_mode_cur  = fuse_gdn_state_gather ? gdn_gather_index_mode : -1;
              struct gdn_gather_index_reset_t {
-@@ -13746,6 +13747,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13929,6 +13930,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                      try_launch_concurrent_event(node);
                 }
              }

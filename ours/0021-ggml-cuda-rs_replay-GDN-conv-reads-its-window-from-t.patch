@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 16:15:12 +0000
-Subject: [PATCH 21/31] ggml-cuda: rs_replay GDN conv reads its window from the
+Subject: [PATCH 21/32] ggml-cuda: rs_replay GDN conv reads its window from the
  cache row
 
 build_conv_state_replay gathers the history row (G1 = GET_ROWS(conv_states_all, s_copy), the whole [C*n_hist] row) and then
@@ -46,10 +46,10 @@ history gathers folded and declined (with the first decline's reason code).
  6 files changed, 335 insertions(+), 8 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index b4fd4b8653..fd8b251119 100644
+index 33765ce5ab..b3e6570c76 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -2040,6 +2040,22 @@ struct ggml_backend_cuda_context {
+@@ -2058,6 +2058,22 @@ struct ggml_backend_cuda_context {
      // an rs_replay conv tail store skipped at its CONCAT (ggml_cuda_gdn_conv_tail_try_fuse) that the window-form conv launch
      // has not written yet; must be nullptr again by the next skip and at the next graph evaluation
      const ggml_tensor * gdn_tail_pending = nullptr;
@@ -440,10 +440,10 @@ index 2639ad78e7..f18582da03 100644
  int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last);
  // the gate / beta chain's last node when the conv + gate / beta one launch may take it (graph_optimize holds the conv's inputs until it)
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index cc6660dd1a..c7200e09c1 100644
+index 559410ebc5..c0cebc27be 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -475,6 +475,7 @@ bool ggml_cuda_gdn_state_gather_deferrable(const ggml_cgraph * cgraph, int node_
+@@ -476,6 +476,7 @@ bool ggml_cuda_gdn_state_gather_deferrable(const ggml_cgraph * cgraph, int node_
  
  void ggml_cuda_gdn_gather_index_build(const ggml_cgraph * cgraph, ggml_cuda_gdn_gather_index & idx) {
      idx.gathers.clear();
@@ -451,7 +451,7 @@ index cc6660dd1a..c7200e09c1 100644
      idx.writers.clear();
      idx.built = true;
      for (int j = 0; j < cgraph->n_nodes; ++j) {
-@@ -512,6 +513,23 @@ void ggml_cuda_gdn_gather_index_build(const ggml_cgraph * cgraph, ggml_cuda_gdn_
+@@ -513,6 +514,23 @@ void ggml_cuda_gdn_gather_index_build(const ggml_cgraph * cgraph, ggml_cuda_gdn_
                  }
              }
              for (int k = 0; k < n_read; ++k) {
@@ -475,7 +475,7 @@ index cc6660dd1a..c7200e09c1 100644
                  if (read[k] == gdn_root) {
                      continue;
                  }
-@@ -523,6 +541,15 @@ void ggml_cuda_gdn_gather_index_build(const ggml_cgraph * cgraph, ggml_cuda_gdn_
+@@ -524,6 +542,15 @@ void ggml_cuda_gdn_gather_index_build(const ggml_cgraph * cgraph, ggml_cuda_gdn_
                  auto it = idx.gathers.find(read[k]);
                  if (it != idx.gathers.end()) {
                      it->second.other_reader = true;
@@ -491,7 +491,7 @@ index cc6660dd1a..c7200e09c1 100644
                  }
              }
          }
-@@ -3872,7 +3899,7 @@ static bool get_rows_batch_deferrable(ggml_backend_cuda_context * ctx, const ggm
+@@ -3907,7 +3934,7 @@ static bool get_rows_batch_deferrable(ggml_backend_cuda_context * ctx, const ggm
          ggml_cuda_gdn_gather_index_build(cgraph, idx);
      }
      return ggml_cuda_gdn_state_gather_deferrable(cgraph, j, idx) || ggml_cuda_gdn_conv_gather_deferrable(cgraph, j, idx) ||
@@ -500,7 +500,7 @@ index cc6660dd1a..c7200e09c1 100644
  }
  
  static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, const ggml_cgraph * cgraph, int i) {
-@@ -3892,6 +3919,10 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
+@@ -3927,6 +3954,10 @@ static int ggml_cuda_get_rows_batch_try_fuse(ggml_backend_cuda_context * ctx, co
          if (!(t->flags & GGML_TENSOR_FLAG_COMPUTE)) {
              break;
          }
@@ -511,7 +511,7 @@ index cc6660dd1a..c7200e09c1 100644
          if (get_rows_batch_member_ok(t) && t->src[1] == g0->src[1] && !get_rows_batch_deferrable(ctx, cgraph, j)) {
              mem[n++] = j;
              continue;
-@@ -4405,6 +4436,21 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+@@ -4446,6 +4477,21 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
  
  int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
  
@@ -534,7 +534,7 @@ index cc6660dd1a..c7200e09c1 100644
          return 0;
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cuh b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cuh
-index 5e47bcd60d..ad4f3896f9 100644
+index 1187e04a44..73ecd56b40 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cuh
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cuh
 @@ -29,8 +29,23 @@ struct ggml_cuda_gdn_gather_index {
@@ -562,11 +562,11 @@ index 5e47bcd60d..ad4f3896f9 100644
      bool built = false;
  };
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 5374e7dffc..e3cb306c40 100644
+index c0ca960ec1..a46e025053 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13595,6 +13595,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
-             ggml_cuda_gdn_gather_index gdn_gather_index;
+@@ -13778,6 +13778,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+             } use_counts_reset{cuda_ctx};
              cuda_ctx->gdn_deferred_gathers.clear();
              GGML_ASSERT(cuda_ctx->gdn_tail_pending == nullptr && "a skipped GDN conv tail store was never written");
 +            GGML_ASSERT(cuda_ctx->gdn_row_rec.g1 == nullptr && "a recorded replay-row GDN conv was never launched");
@@ -577,7 +577,7 @@ index 5374e7dffc..e3cb306c40 100644
              cuda_ctx->gdn_gather_index_cur = &gdn_gather_index;
              cuda_ctx->gdn_gather_mode_cur  = fuse_gdn_state_gather ? gdn_gather_index_mode : -1;
              struct gdn_gather_index_reset_t {
-@@ -13656,6 +13661,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13839,6 +13844,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                      continue;
                  }
  
@@ -589,7 +589,7 @@ index 5374e7dffc..e3cb306c40 100644
                  if (fuse_gdn_state_gather && node->op == GGML_OP_GET_ROWS &&
                      ggml_cuda_gdn_gather_candidate(cgraph, i) != nullptr) {
                      bool deferrable;
-@@ -13682,6 +13692,18 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13865,6 +13875,18 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                          cuda_ctx->gdn_deferred_gathers.push_back(node);
                          continue;
                      }
@@ -608,7 +608,7 @@ index 5374e7dffc..e3cb306c40 100644
                  }
  
                  if (op_timing) {
-@@ -13748,6 +13770,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13931,6 +13953,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 }
              }
              GGML_ASSERT(cuda_ctx->gdn_tail_pending == nullptr && "a skipped GDN conv tail store was never written");
@@ -620,7 +620,7 @@ index 5374e7dffc..e3cb306c40 100644
          }
  
  #ifdef USE_CUDA_GRAPH
-@@ -15000,12 +15027,25 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -15183,12 +15210,25 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                      if (gm.state_win) {
                          params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.state_win), gm.conv_out);
                      }
