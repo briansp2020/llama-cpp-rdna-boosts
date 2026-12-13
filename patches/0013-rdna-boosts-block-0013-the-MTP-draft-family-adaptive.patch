@@ -1,4 +1,4 @@
-From 9d75d128300021f9690c8f4b666ab60d97e69735 Mon Sep 17 00:00:00 2001
+From af21be40047de3889ceebc670de442ec19847bc4 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:53 -0600
 Subject: [PATCH 13/19] rdna-boosts: block 0013: the MTP draft family: adaptive
@@ -25,10 +25,10 @@ Subject: [PATCH 13/19] rdna-boosts: block 0013: the MTP draft family: adaptive
  create mode 100644 tests/test-mtp-draft-vocab.cpp
 
 diff --git a/common/common.h b/common/common.h
-index c64fb73bd..d6257fc37 100644
+index 637b8cced..9d00ee5cb 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -345,6 +345,8 @@ struct common_params_model {
+@@ -346,6 +346,8 @@ struct common_params_model {
  struct common_params_speculative_draft {
      int32_t n_max = 3; // maximum number of tokens to draft during speculative decoding
      int32_t n_min = 0; // minimum number of draft tokens to use for speculative decoding
@@ -37,7 +37,7 @@ index c64fb73bd..d6257fc37 100644
  
      float p_split = 0.1f; // speculative decoding split probability
      float p_min   = 0.0f; // minimum speculative decoding probability (greedy)
-@@ -361,9 +363,22 @@ struct common_params_speculative_draft {
+@@ -362,9 +364,22 @@ struct common_params_speculative_draft {
      int32_t n_gpu_layers = -1; // number of layers to store in VRAM for the draft model (-1 - use default)
  
      int32_t n_ubatch = 0; // physical batch size of the draft context (0 - use the target's n_ubatch)
@@ -2086,10 +2086,10 @@ index c6d960f3f..14d30193f 100644
 +common_speculative_init_result_ptr common_speculative_init_from_params(common_params & params, llama_model * model_tgt, llama_context * ctx_tgt,
 +                                                                       llama_model * model_dft = nullptr);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index b4aed3f69..27c91ccfb 100644
+index 1e103421d..17d21b6d3 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -8100,26 +8100,13 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -8224,26 +8224,13 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                  if (op_timing) {
                      CUDA_CHECK(cudaEventRecord(op_ev0[i], cuda_ctx->stream()));
                  }
@@ -2124,7 +2124,7 @@ index b4aed3f69..27c91ccfb 100644
                  GGML_ASSERT(ok);
                  if (op_timing) {
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8d4c148cf..8c104210a 100644
+index b6d4dc903..e35a0a987 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1198,6 +1198,7 @@ llama_context::llama_context(
@@ -2221,10 +2221,10 @@ index 8d4c148cf..8c104210a 100644
      if (state_src) {
          if (state_backend) {
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 571918c98..21b8d4ca6 100644
+index 463cd808b..e9141f4bd 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -662,6 +662,7 @@ private:
+@@ -655,6 +655,7 @@ private:
      ggml_backend_event_ptr  ev_h_nextn_written;
      ggml_backend_event_ptr  ev_h_nextn_read;
      bool ev_h_nextn_written_recorded = false;
@@ -2233,7 +2233,7 @@ index 571918c98..21b8d4ca6 100644
  
      // keep copies of the per-sequence memory on the device
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 62bc814ec..880294b64 100644
+index 98ac3df9f..fc9da4ef4 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -3383,6 +3383,230 @@ llama_rope_params llama_model::get_rope_params_indexer(const llama_cparams & cpa

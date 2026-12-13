@@ -62,9 +62,47 @@
 #      abort on the pre-fix build; `INVARIANTS.md` r442 carries that record.  Do not "simplify" E to the
 #      single-device arms: on one device every arm of it is vacuous.
 #
+#   F. THE FLOOR IS PER DEVICE, AND A DECLINE WINS OVER THE PAIR (`TODO` #471, r500).  Arms A-D exercise the
+#      latch on ONE card, and B forces EVERY device to decline, so the latch never has to disagree with itself.
+#      Pre-r500 the verdict was one bit for the whole process (`g_transport_fill_verdict`, first device to ask
+#      wins and the rest are never probed), so on a MIXED-LINK pair the region was carved whenever the FAST card
+#      came first in the enumeration -- and the same card alone at the same floor declined.  The arm is two
+#      cards with different measured fills and a floor between them:
+#        - each card's fill is measured ALONE first (the gate derives the floor from the two numbers, so it
+#          works on any pair rather than hard-coding this box's 20 / 11.4);
+#        - the PAIR at that floor must read `transport_req=0.00 GiB` on EVERY device (the slow card's decline is
+#          process-wide), with `BELOW it` printed at least once;
+#        - non-vacuity, three ways: the FAST card ALONE at that floor must still CARVE, the SLOW card alone must
+#          decline (that IS the defect, and the pre-fix build reads `carved` on the pair instead), and the PAIR
+#          at `GGML_SCHED_STAGE_FILL_GBPS=1` must carve on both (so a zero answer in the arm above is the
+#          floor's, not the shape's);
+#        - the pair's text at that floor must equal the pair's text with `GGML_SCHED_STAGE_FILL_KEEPUP=0`.
+#      A homogeneous box (the two cards' fills within `MIX_MIN_DIFF` percent) cannot reach the arm: it is
+#      SKIPPED with that number, never passed vacuously.
+#
+#   G. THE TENSOR SPLIT CONSUMES ITS STAGED SLOTS IN PLACE (`TODO` #388, r501).  The Meta backend's
+#      `stage_input` form used to pay one extra device-to-device copy per staged chunk: it copied each device's
+#      ring slot into the split input because the in-place redirect was believed unsafe for a host-offloaded
+#      expert table whose consumer resolves through the expert cache.  The measurement found two things: the
+#      drain/restore pair was scoped INSIDE the meta backend's `needs_rebuild` block, so the consumer always saw
+#      the restored, never-filled pointer (which is what made every in-place attempt wrong), and the cache really
+#      does answer for such a table, so in place needs a CACHE-side identity view of the slot, not a pointer
+#      swap.  The arms (two devices, `-sm tensor`, host-expert MoE, a deliberately partial arena so the tables are
+#      slot-remapped and the fill is real):
+#        - the DEFAULT consume arm must register a view for every staged chunk and the cache must SERVE them
+#          (`staged in-place: set=N served=M declined=0`, N>0 and M>0) and say so at `-lv 4`;
+#        - the kill switch `GGML_STAGE_META_INPLACE=0` must restore the drain copy (`set=0`, the other line),
+#          i.e. the arm below is the mechanism and not an accident;
+#        - all three arms (in-place, kill switch, gather) must generate ONE text, which is the correctness
+#          claim: the consume form changes no value.  A box whose fill is below the floor carves no region and
+#          cannot reach this arm: it is SKIPPED with that reason, never passed.
+#
 # USAGE
-#   scripts/gate-stage-keepup.sh            # GPU0 (or HIP_VISIBLE_DEVICES) for A-D, LAYER_DEV (0,2) for E
+#   scripts/gate-stage-keepup.sh            # GPU0 (or HIP_VISIBLE_DEVICES) for A-D, LAYER_DEV (0,2) for E,
+#                                           # MIX_DEV (0,1) for F, G_DEV (0,2) for G
 #   DEV=1 scripts/gate-stage-keepup.sh      # the slow-link card: the arm A-D was written on
+#   MIX_DEV=0,2 scripts/gate-stage-keepup.sh  # a different mixed pair
+#   SECTIONS=F scripts/gate-stage-keepup.sh   # one section only (a release runs all of them)
 #   KEEP=1 keeps the arms' logs.
 #
 # Model: the field Flash-Next IQ3_XXS tree (the shape every transport measurement in this delivery uses) for
@@ -91,7 +129,33 @@ LAYER_CTX=${LAYER_CTX:-16384}
 LAYER_UB=${LAYER_UB:-4096}
 LAYER_GEN=${LAYER_GEN:-48}
 LAYER_CACHE_MIB=${LAYER_CACHE_MIB:-2048}
+# Section F's pair: two cards with DIFFERENT fill rates (the gate measures both and puts the floor between them).
+# `MIX_MIN_DIFF` is the percentage gap below which the pair is not "mixed" and F is skipped.
+MIX_DEV=${MIX_DEV:-0,1}
+MIX_MIN_DIFF=${MIX_MIN_DIFF:-10}
+# Section G's tensor-split shape: two devices, a host-expert MoE, and an arena small enough that the tables are
+# PARTIAL (a fully resident identity table is served in place and never staged, which would make the arm
+# vacuous).  It reuses section E's model rather than A-D's: G needs `--host-experts pinned` (a POOL-backed table
+# gathers unconditionally, which would make the arm vacuous) and the field model's pinned master is ~40 GiB, so
+# the small MoE keeps the gate affordable.  `G_DEV` must name TWO devices, and the ubatch must be wide enough for
+# the transport region to be carved (a 2048-wide shape never carves it on this box, and then nothing stages).
+G_MODEL=${G_MODEL:-$LAYER_MODEL}
+G_DEV=${G_DEV:-0,2}
+G_CACHE_MIB=${G_CACHE_MIB:-2048}
+G_NCMOE=${G_NCMOE:-40}
+G_CTX=${G_CTX:-16384}
+G_UB=${G_UB:-4096}
+G_GEN=${G_GEN:-32}
 GEN=${GEN:-24}
+# How many layers keep their experts on the HOST for the A-D arms (the field shape: `-ncmoe 47`).  The pinned
+# pool is sized from it, so a box with less spare RAM can lower this rather than fail the gate; the assertions
+# are structural (the probe fired, the decline carved nothing, the layout lost the region, the text is one hash).
+NCMOE=${NCMOE:-47}
+# Which sections to run (`ABCD E F`, space or as one word).  A release runs all of them; the selector exists for a
+# box that cannot reach one (F is SKIPPED, never passed, on a homogeneous pair) and for a negative control on a
+# scratch build, where re-running A-E buys nothing.
+SECTIONS=${SECTIONS:-A B C D E F G}
+want() { case " ${SECTIONS//,/ } " in *" $1 "*) return 0 ;; esac; return 1; }
 CTX=${CTX:-8192}
 UB=${UB:-2048}
 
@@ -108,20 +172,26 @@ say "gate-stage-keepup: HIP_VISIBLE_DEVICES=$DEV  model=$(basename "$MODEL")  -c
 say "  logs: $OUT"
 
 # One arm.  $1 = tag, rest = ENV=V assignments.  Two runs per arm: the text run (no -lv, the hash) and the
-# census run (-lv 4, the numbers).  AGENTS.md: a hash and a census are two runs.
+# census run (-lv 4, the numbers).  AGENTS.md: a hash and a census are two runs.  The caller may set
+# `RUN_DEV` (the HIP_VISIBLE_DEVICES list for this arm) and `RUN_TEXT=0` (census run only -- for an arm that
+# only asks a LAYOUT question, where a second run would buy nothing).
 run_arm() {
     local tag=$1; shift
     local tlog="$OUT/$tag.text.log" clog="$OUT/$tag.log"
-    local common=(-m "$MODEL" --fit off -ngl all --n-cpu-moe 47 --host-experts pool --load-mode auto
+    local rdev="${RUN_DEV:-$DEV}"
+    local common=(-m "$MODEL" --fit off -ngl all --n-cpu-moe "$NCMOE" --host-experts pool --load-mode auto
                   --lazy-mode on -c "$CTX" -b "$UB" -ub "$UB" -fa on -ctk q8_0 -ctv q8_0 -t 8
                   --cache-ram 0 --temp 0 --seed 42 -n "$GEN" -f "$PROMPT"
                   --single-turn --no-display-prompt --no-warmup)
-    ( cd "$MODEL_DIR" && env HIP_VISIBLE_DEVICES="$DEV" MOE_HOST_POOL_RAM_PCT=85 MOE_HOST_LIMIT_FRAC=85 \
-        GGML_CUDA_SLAB_HEADROOM_MIB=1536 MOE_GATHER_NSPLIT=4 MOE_EXPERT_HEATMAP=0 \
-        GGML_CUDA_SLAB_STATS=1 "$@" \
-        timeout 420 "$CLI" "${common[@]}" > "$tlog" 2>&1 )
-    local trc=$?
-    ( cd "$MODEL_DIR" && env HIP_VISIBLE_DEVICES="$DEV" MOE_HOST_POOL_RAM_PCT=85 MOE_HOST_LIMIT_FRAC=85 \
+    local trc=0
+    if [ "${RUN_TEXT:-1}" != 0 ]; then
+        ( cd "$MODEL_DIR" && env HIP_VISIBLE_DEVICES="$rdev" MOE_HOST_POOL_RAM_PCT=85 MOE_HOST_LIMIT_FRAC=85 \
+            GGML_CUDA_SLAB_HEADROOM_MIB=1536 MOE_GATHER_NSPLIT=4 MOE_EXPERT_HEATMAP=0 \
+            GGML_CUDA_SLAB_STATS=1 "$@" \
+            timeout 420 "$CLI" "${common[@]}" > "$tlog" 2>&1 )
+        trc=$?
+    fi
+    ( cd "$MODEL_DIR" && env HIP_VISIBLE_DEVICES="$rdev" MOE_HOST_POOL_RAM_PCT=85 MOE_HOST_LIMIT_FRAC=85 \
         GGML_CUDA_SLAB_HEADROOM_MIB=1536 MOE_GATHER_NSPLIT=4 MOE_EXPERT_HEATMAP=0 \
         GGML_CUDA_SLAB_STATS=1 "$@" \
         timeout 420 "$CLI" "${common[@]}" -lv 4 > "$clog" 2>&1 )
@@ -137,6 +207,12 @@ run_arm() {
 probe_gbps()  { sed -nE 's/.*H2D FILL rate calibration: ([0-9.]+) GB\/s.*/\1/p' "$1" | head -1; }
 # SLAB_INIT transport_req in GiB
 transport_req() { grep -oE 'transport_req=[0-9.]+ GiB' "$1" | head -1 | grep -oE '[0-9.]+'; }
+# every `SLAB_INIT dev=N` transport_req, as `dev=N:x` tokens (a PAIR arm must answer for BOTH devices)
+transport_req_all() {
+    sed -nE 's/^.*SLAB_INIT dev=([0-9]+).*transport_req=([0-9.]+) GiB.*$/dev=\1:\2/p' "$1" | tr '\n' ' '
+}
+# how many devices a SLAB_INIT line answered for
+slab_devs() { grep -cE 'SLAB_INIT dev=[0-9]+' "$1"; }
 # work= at the LAST wide-drop, in MiB
 wide_work()   { grep -E 'SLAB_STATS wide-drop' "$1" | tail -1 | grep -oE 'work=[0-9.]+ MiB' | grep -oE '[0-9.]+'; }
 # total MiB the prefill's slab evictions took
@@ -171,7 +247,35 @@ run_layer_arm() {
     printf '%s' "$tag"
 }
 
+# Section G's arm: the same two runs (text, then census) on a TWO-DEVICE `-sm tensor` shape.  The transport is
+# forced per arm (`GGML_SCHED_DEVGATHER`), and the expert cache's arena is deliberately partial so the tables are
+# slot-remapped (a fully resident identity table is served in place and never staged).
+run_split_arm() {
+    local tag=$1; shift
+    local tlog="$OUT/$tag.text.log" clog="$OUT/$tag.log"
+    local common=(-m "$G_MODEL" --fit off -ngl all --n-cpu-moe "$G_NCMOE" --host-experts pinned
+                  -lme mirror --lazy-mode off -sm tensor -c "$G_CTX" -b "$G_UB" -ub "$G_UB"
+                  -fa on -ctk q8_0 -ctv q8_0 -t 8 -f "$PROMPT" -n "$G_GEN" --seed 42 --temp 0
+                  --single-turn --no-display-prompt)
+    env HIP_VISIBLE_DEVICES="$G_DEV" MOE_EXPERT_CACHE_MIB="$G_CACHE_MIB" MOE_EXPERT_HEATMAP=0 \
+        "$@" timeout 900 "$CLI" "${common[@]}" > "$tlog" 2>&1
+    local trc=$?
+    env HIP_VISIBLE_DEVICES="$G_DEV" MOE_EXPERT_CACHE_MIB="$G_CACHE_MIB" MOE_EXPERT_HEATMAP=0 \
+        "$@" timeout 900 "$CLI" "${common[@]}" -lv 4 > "$clog" 2>&1
+    local crc=$?
+    if [ $trc -ne 0 ] || [ $crc -ne 0 ]; then
+        say "  [$tag] llama-cli exit $trc/$crc (see $OUT/$tag.*.log)"
+    fi
+    printf '%s' "$tag"
+}
+
+# Section G's census: `set=<n> served=<n> declined=<n>` from the expert cache's exit report, split into its parts.
+# "$1" = the field (set|served|declined), "$2" = the log.
+pv_field() { sed -nE "s/.*staged in-place: set=([0-9]+) served=([0-9]+) declined=([0-9]+).*/\1 \2 \3/p" "$2" |
+    awk -v f="$1" '{print (f=="set"?$1:(f=="served"?$2:$3))}'; }
+
 say ""
+if want A; then
 say "--- arm A: default (this box's own fill rate decides)"
 A=$(run_arm default)
 
@@ -243,7 +347,9 @@ if [ -n "$ha" ] && [ "$ha" = "$hb" ] && [ "$ha" = "$hc" ]; then
 else
     bad "the arms' text differs (the transport must not change a value)"
 fi
+fi   # SECTIONS: A-D
 
+if want E; then
 say ""
 say "--- E. the stage-slot event ownership on a LAYER split (2 devices, depth 3, r442 / PR #438)"
 # One device cannot see this class: a single backend owns every slot, so its own event is always the right one.
@@ -285,6 +391,151 @@ else
         bad "a GPU fault was recorded during E (run scripts/check-gpu-faults.sh --since '1 hour ago' by hand)"
     fi
 fi
+fi   # SECTIONS: E
+
+if want F; then
+say ""
+say "--- F. the floor is PER DEVICE and a decline wins over the pair (TODO #471 / r500)"
+# Two cards with different fills, and a floor between them.  The gate measures each card ALONE first and derives
+# the floor, so the arm is reachable on any mixed pair instead of hard-coding this box's numbers.
+ndev=$(HIP_VISIBLE_DEVICES="$MIX_DEV" "$CLI" --list-devices 2>/dev/null | grep -cE '^[[:space:]]+(ROCm|CUDA)[0-9]+:')
+if [ "${ndev:-0}" -lt 2 ]; then
+    say "    SKIP: MIX_DEV=$MIX_DEV names ${ndev:-0} device(s) -- a mixed-link pair needs two." \
+        "This arm is NOT passed."
+else
+    mdev0=${MIX_DEV%%,*}
+    mdev1=${MIX_DEV#*,}; mdev1=${mdev1%%,*}
+    RUN_TEXT=0 RUN_DEV="$mdev0" F0=$(run_arm mix-card-a GGML_SCHED_STAGE_FILL_GBPS=1)
+    RUN_TEXT=0 RUN_DEV="$mdev1" F1=$(run_arm mix-card-b GGML_SCHED_STAGE_FILL_GBPS=1)
+    f0=$(probe_gbps "$OUT/$F0.log"); f1=$(probe_gbps "$OUT/$F1.log")
+    say "    card $mdev0 fills ${f0:-?} GB/s, card $mdev1 fills ${f1:-?} GB/s (each measured alone)"
+    if [ -z "${f0:-}" ] || [ -z "${f1:-}" ]; then
+        bad "a card did not print its fill rate, so no floor can be placed between them"
+    elif awk -v a="$f0" -v b="$f1" -v d="$MIX_MIN_DIFF" \
+            'BEGIN{lo=(a<b?a:b); hi=(a<b?b:a); exit !(hi > 0 && (hi-lo)/hi*100.0 < d)}'; then
+        say "    SKIP: the two cards fill within ${MIX_MIN_DIFF} % of each other (a homogeneous box cannot reach" \
+            "this arm).  F is NOT passed."
+    else
+        # The floor: the midpoint between the two measured fills (integer GB/s, kept strictly between them).
+        floor=$(awk -v a="$f0" -v b="$f1" 'BEGIN{printf "%d", int((a+b)/2.0)}')
+        lo=$(awk -v a="$f0" -v b="$f1" 'BEGIN{print (a<b?a:b)}')
+        hi=$(awk -v a="$f0" -v b="$f1" 'BEGIN{print (a<b?b:a)}')
+        if awk -v f="$floor" -v lo="$lo" -v hi="$hi" 'BEGIN{exit !(f > lo && f < hi)}'; then
+            say "    floor = $floor GB/s (between $lo and $hi)"
+            # the fast card is the one with the higher fill; it must be the one that keeps alone.
+            if awk -v a="$f0" -v b="$f1" 'BEGIN{exit !(a >= b)}'; then fastdev=$mdev0; slowdev=$mdev1; fastf=$f0;
+                                                          else fastdev=$mdev1; slowdev=$mdev0; fastf=$f1; fi
+            RUN_TEXT=1 RUN_DEV="$MIX_DEV" MIX=$(run_arm mix-pair GGML_SCHED_STAGE_FILL_GBPS=$floor)
+            RUN_TEXT=1 RUN_DEV="$MIX_DEV" MIXOFF=$(run_arm mix-pair-keepup-off GGML_SCHED_STAGE_FILL_GBPS=$floor \
+                                                        GGML_SCHED_STAGE_FILL_KEEPUP=0)
+            RUN_TEXT=0 RUN_DEV="$MIX_DEV" MIXLOW=$(run_arm mix-pair-lowfloor GGML_SCHED_STAGE_FILL_GBPS=1)
+            RUN_TEXT=0 RUN_DEV="$fastdev" MIXFAST=$(run_arm mix-fast-alone GGML_SCHED_STAGE_FILL_GBPS=$floor)
+            RUN_TEXT=0 RUN_DEV="$slowdev" MIXSLOW=$(run_arm mix-slow-alone GGML_SCHED_STAGE_FILL_GBPS=$floor)
+
+            say "    pair@$floor transport_req: $(transport_req_all "$OUT/$MIX.log")"
+            say "    pair@1     transport_req: $(transport_req_all "$OUT/$MIXLOW.log")"
+            say "    fast($fastdev) alone: $(transport_req_all "$OUT/$MIXFAST.log")   slow($slowdev) alone: $(transport_req_all "$OUT/$MIXSLOW.log")"
+            nmixdev=$(slab_devs "$OUT/$MIX.log")
+            if [ "${nmixdev:-0}" -ge 2 ]; then
+                ok "the pair arm really ran on $nmixdev devices"
+            else
+                bad "the pair arm answered for ${nmixdev:-0} device(s): F would be vacuous"
+            fi
+            # 1. the slow card's decline must win process-wide: EVERY device reads 0.00.
+            if [ "${nmixdev:-0}" -ge 1 ] && \
+               ! grep -E 'SLAB_INIT dev=[0-9]+' "$OUT/$MIX.log" | grep -qvE 'transport_req=0\.00 GiB'; then
+                ok "the pair carved NO transport region on either device (a decline wins)"
+            else
+                bad "the pair still carved somewhere: $(transport_req_all "$OUT/$MIX.log") (the slow card's decline did not win)"
+            fi
+            grep -q 'BELOW it' "$OUT/$MIX.log" \
+                && ok "the slow card's fill check fired BELOW the floor on the pair" \
+                || bad "no device reported BELOW it on the pair: the slow card was not probed"
+            # 2. non-vacuity: the SHAPE carves at a floor under both cards, so the zero above is the floor's.
+            if [ "$(slab_devs "$OUT/$MIXLOW.log")" -ge 2 ] && \
+               ! grep -E 'SLAB_INIT dev=[0-9]+' "$OUT/$MIXLOW.log" | grep -qE 'transport_req=0\.00 GiB'; then
+                ok "the same pair at a floor under both cards carves on every device"
+            else
+                bad "the pair carved nothing even at GGML_SCHED_STAGE_FILL_GBPS=1: the shape never reached the transport"
+            fi
+            # 3. non-vacuity: the FAST card alone at that floor keeps (so the floor is between the cards).
+            rf=$(transport_req "$OUT/$MIXFAST.log")
+            awk -v v="${rf:-0}" 'BEGIN{exit !(v>0)}' \
+                && ok "the fast card ALONE at $floor GB/s still carves ($rf GiB): the floor is between the cards" \
+                || bad "the fast card alone carved nothing at $floor GB/s (${rf:-?} GiB): the floor is not between the cards"
+            # 4. non-vacuity: the SLOW card alone declines -- this is the pre-fix build's pair answer.
+            rs=$(transport_req "$OUT/$MIXSLOW.log")
+            awk -v v="${rs:-1}" 'BEGIN{exit !(v==0)}' \
+                && ok "the slow card ALONE at $floor GB/s declines (0.00 GiB) -- and the pair now does too" \
+                || bad "the slow card alone carved ${rs:-?} GiB at $floor GB/s, so this box is not mixed at this floor"
+            # 5. text: the transport must not change a value.
+            hm=$(text_hash "$OUT/$MIX.text.log"); ho=$(text_hash "$OUT/$MIXOFF.text.log")
+            say "    text: pair@$floor=$hm  pair@$floor+keepup-off=$ho"
+            if [ -n "$hm" ] && [ "$hm" = "$ho" ]; then
+                ok "identical text across the pair's floor and kill-switch arms"
+            else
+                bad "the pair's text differs between the floor and kill-switch arms ($hm vs $ho)"
+            fi
+        else
+            bad "could not place a floor between the two cards (${f0:-?} / ${f1:-?} GB/s)"
+        fi
+    fi
+fi
+fi   # SECTIONS: F
+
+if want G; then
+say ""
+say "--- G. the tensor split consumes its staged slots IN PLACE (TODO #388, r501)"
+gndev=$(HIP_VISIBLE_DEVICES="$G_DEV" "$CLI" --list-devices 2>/dev/null | grep -cE '^[[:space:]]+(ROCm|CUDA)[0-9]+:')
+if [ ! -s "$G_MODEL" ]; then
+    bad "no tensor-split model at $G_MODEL (set G_MODEL): a vacuous G is worse than none, so this REFUSES"
+elif [ "${gndev:-0}" -lt 2 ]; then
+    bad "G_DEV=$G_DEV names ${gndev:-0} device(s): the Meta staged transport needs a TWO-DEVICE -sm tensor split"
+else
+    GIN=$(run_split_arm g-inplace GGML_SCHED_DEVGATHER=0)
+    GDR=$(run_split_arm g-inplace-off GGML_SCHED_DEVGATHER=0 GGML_STAGE_META_INPLACE=0)
+    GGA=$(run_split_arm g-gather GGML_SCHED_DEVGATHER=2)
+    say "    devices=$G_DEV  model=$(basename "$G_MODEL")  arena=${G_CACHE_MIB} MiB/device  -c $G_CTX -ub $G_UB"
+
+    gset=$(pv_field set "$OUT/$GIN.log"); gsrv=$(pv_field served "$OUT/$GIN.log")
+    gdec=$(pv_field declined "$OUT/$GIN.log")
+    say "    in-place census: set=${gset:-?} served=${gsrv:-?} declined=${gdec:-?}"
+    if [ -z "${gset:-}" ]; then
+        bad "no 'staged in-place' census in the arm: this build's transport drains every slot (pre-r501), so the" \
+            "in-place consume is absent rather than unmeasured"
+    elif [ "${gset:-0}" -gt 0 ] && [ "${gsrv:-0}" -gt 0 ]; then
+        ok "every staged chunk registered an identity view and the cache SERVED it ($gset set / $gsrv served)"
+    elif grep -q 'BELOW it' "$OUT/$GIN.log"; then
+        say "    SKIP: this box's staged fill is BELOW the floor, so no region was carved and nothing staged." \
+            "G is NOT passed."
+    else
+        bad "the staged transport never engaged on this shape (set=${gset:-missing} served=${gsrv:-missing}):" \
+            "G would be vacuous, so it fails rather than passes"
+    fi
+    grep -q 'consumed IN PLACE' "$OUT/$GIN.log" \
+        && ok "the transport reports the in-place consume at -lv 4" \
+        || bad "the transport's in-place line is missing (the drain form may still be the default)"
+
+    gset0=$(pv_field set "$OUT/$GDR.log"); gsrv0=$(pv_field served "$OUT/$GDR.log")
+    say "    kill-switch census: set=${gset0:-?} served=${gsrv0:-?}"
+    if [ "${gset0:-x}" = "0" ] && [ "${gsrv0:-x}" = "0" ]; then
+        ok "GGML_STAGE_META_INPLACE=0 restores the drain copy (no views registered, none served)"
+    else
+        bad "the kill switch did not restore the drain (set=${gset0:-?} served=${gsrv0:-?})"
+    fi
+    grep -q 'consumed by a device-to-device drain copy' "$OUT/$GDR.log" \
+        && ok "the kill-switch arm says it drains" \
+        || bad "the kill-switch arm did not report the drain form"
+
+    hi=$(text_hash "$OUT/$GIN.text.log"); hd=$(text_hash "$OUT/$GDR.text.log"); hg=$(text_hash "$OUT/$GGA.text.log")
+    say "    text: in-place=$hi  drain=$hd  gather=$hg"
+    if [ -n "$hi" ] && [ "$hi" = "$hd" ] && [ "$hi" = "$hg" ]; then
+        ok "identical text across the in-place, drain and gather arms (a consume form changes no value)"
+    else
+        bad "the arms' text differs ($hi / $hd / $hg): the consume form changed a value"
+    fi
+fi
+fi   # SECTIONS: G
 
 say ""
 if [ $fail -eq 0 ]; then

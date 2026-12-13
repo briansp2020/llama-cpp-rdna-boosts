@@ -1,8 +1,25 @@
-From 52781df682fdcd32e6cd48d605264cd31566c72a Mon Sep 17 00:00:00 2001
+From c64524097a28180ef6987d8091c0f0338b9f0899 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:49 -0600
 Subject: [PATCH 08/19] rdna-boosts: block 0008: the expert-cache engine: slab
 
+r493 (contributor PR #484, @zhq445078388): the pinning side of the same Windows WDDM work.  With the slab off
+(block 0001) the expert cache's auto-sized pinned host pool aimed at 85 % of MemAvailable (~39.4 GiB on the
+reporter's 64 GiB box), and hipHostMalloc(portable|mapped) does not fail cleanly past the adapter's segment-group
+AvailableForReservation -- it stalls ~19 s and trips a GPU TDR (hipErrorLaunchFailure, current device -1),
+poisoning the HIP context, so the first-refused-allocation latch never runs.  Measured knife edge on that box:
+22.15 GiB of shared use passes, 22.26 GiB TDRs, against AvailableForReservation = 24002 MiB.  The auto-sized
+pinned pool is now clamped to MOE_HOST_POOL_WIN32_SHM_PCT (default 70 %, 0 disables) of
+(AvailableForReservation - shared use): 70 % leaves the ~1.95 GiB of ROCm pinned-cache/ring overhead the same run
+measured plus ~4.1 GiB of headroom below the cliff, where 85 % would sit ~0.4 GiB from it.  An explicit budget
+(-lme N, MOE_HOST_POOL_MIB) is still honoured in full and gets one WARN naming the figure it must stay under;
+MOE_HOST_POOL_RAM_PCT=0, which disables the ceiling this clamp hangs off, says once that it disables the
+crash guard too.  The exit census now prints the segment group's budget / reservation / shared-use figures
+instead of the wrapped aperture sum.
+
+Windows HIP only; nothing here compiles into a Linux or CUDA build.
+
+Co-authored-by: yikuaier <445078388@qq.com>
 ---
  ggml/cmake/common.cmake                       |     1 +
  ggml/include/ggml-backend.h                   |     5 +
@@ -22,7 +39,7 @@ Subject: [PATCH 08/19] rdna-boosts: block 0008: the expert-cache engine: slab
  ggml/src/ggml-cuda/mmq.cuh                    |     1 +
  ggml/src/ggml-cuda/mmvq-moe.cu                |     3 +
  ggml/src/ggml-cuda/mmvq.cu                    |     5 +
- ggml/src/ggml-cuda/moe-expert-cache.cu        | 13154 ++++++++++++++++
+ ggml/src/ggml-cuda/moe-expert-cache.cu        | 13265 +++++++++++++++-
  ggml/src/ggml-cuda/moe-expert-cache.h         |   326 +
  ggml/src/ggml-cuda/topk-moe.cu                |    25 +-
  ggml/src/ggml-hip/CMakeLists.txt              |     1 +
@@ -32,7 +49,7 @@ Subject: [PATCH 08/19] rdna-boosts: block 0008: the expert-cache engine: slab
  src/llama-kv-region.cpp                       |    23 +
  src/llama-model-loader.h                      |    23 +
  tools/llama-bench/llama-bench.cpp             |     1 +
- 28 files changed, 14682 insertions(+), 24 deletions(-)
+ 28 files changed, 14790 insertions(+), 27 deletions(-)
  create mode 100644 src/llama-expert-gtt.cpp
 
 diff --git a/ggml/cmake/common.cmake b/ggml/cmake/common.cmake
@@ -264,10 +281,10 @@ index 99d1ef878..f128d3155 100644
  
  bool ggml_backend_is_meta(ggml_backend_t backend) {
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index b3eb988fa..420da94d7 100644
+index 36fce0d75..3f3f4f519 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -270,7 +270,13 @@ ggml_backend_dev_t ggml_backend_buft_get_device(ggml_backend_buffer_type_t buft)
+@@ -271,7 +271,13 @@ ggml_backend_dev_t ggml_backend_buft_get_device(ggml_backend_buffer_type_t buft)
      return buft->device;
  }
  
@@ -281,7 +298,7 @@ index b3eb988fa..420da94d7 100644
  void ggml_backend_dev_moe_cache_set_reserve(ggml_backend_dev_t dev, size_t bytes) {
      // WIP r42 (TODO #42): see ggml_backend_dev_moe_cache_preflight.
      if (dev == nullptr || dev->iface.moe_cache_set_reserve == nullptr) {
-@@ -289,6 +295,13 @@ void ggml_backend_dev_moe_cache_forget(ggml_backend_dev_t dev) {
+@@ -290,6 +296,13 @@ void ggml_backend_dev_moe_cache_forget(ggml_backend_dev_t dev) {
  
  // wip/host-expert-tier: the persisted per-expert heat prior, for the loader's pinned-master placement.
  // A backend that does not answer leaves `moe_heat_score` at -1, and the caller keeps its own tensor order.
@@ -295,7 +312,7 @@ index b3eb988fa..420da94d7 100644
  void ggml_backend_dev_moe_heat_open(ggml_backend_dev_t dev, const char * model_path) {
      if (dev == nullptr || dev->iface.moe_heat_open == nullptr) {
          return;
-@@ -303,6 +316,14 @@ int64_t ggml_backend_dev_moe_heat_score(ggml_backend_dev_t dev, int layer, const
+@@ -304,6 +317,14 @@ int64_t ggml_backend_dev_moe_heat_score(ggml_backend_dev_t dev, int layer, const
      return dev->iface.moe_heat_score(dev, layer, name, n_experts, host_bytes);
  }
  
@@ -310,7 +327,7 @@ index b3eb988fa..420da94d7 100644
  ggml_backend_buffer_type_t ggml_backend_dev_gtt_store_open(ggml_backend_dev_t dev, size_t extent_bytes, const char * source) {
      if (dev == nullptr || dev->iface.gtt_store_open == nullptr) {
          return nullptr;
-@@ -371,7 +392,21 @@ int ggml_backend_dev_moe_cache_band(ggml_backend_dev_t dev) {
+@@ -372,7 +393,21 @@ int ggml_backend_dev_moe_cache_band(ggml_backend_dev_t dev) {
      return dev->iface.moe_cache_band(dev);
  }
  
@@ -332,7 +349,7 @@ index b3eb988fa..420da94d7 100644
      if (dev == nullptr || dev->iface.moe_cache_set_host_source == nullptr) {
          return;
      }
-@@ -3019,7 +3054,11 @@ static int sched_pipe_choose_bufs(ggml_backend_sched_t sched, const char ** sour
+@@ -3020,7 +3055,11 @@ static int sched_pipe_choose_bufs(ggml_backend_sched_t sched, const char ** sour
  static int64_t sched_gather_read(ggml_backend_sched_t sched) {
      int64_t total = -1;
      for (int b = 0; b < sched->n_backends; b++) {
@@ -344,7 +361,7 @@ index b3eb988fa..420da94d7 100644
          total = (total < 0 ? 0 : total) + r;
      }
      return total;
-@@ -3242,6 +3281,7 @@ static bool sched_stage_exposure_decides(ggml_backend_sched_t sched, struct ggml
+@@ -3243,6 +3282,7 @@ static bool sched_stage_exposure_decides(ggml_backend_sched_t sched, struct ggml
          return false;
      }
      int64_t covered = 0, host_bytes = 0, gather_read = -1;
@@ -352,7 +369,7 @@ index b3eb988fa..420da94d7 100644
      GGML_UNUSED(gather_read);
      const int64_t tok = tok_g;
      const double exposed = (double) (host_bytes - covered);
-@@ -3964,7 +4004,10 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+@@ -4050,7 +4090,10 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
  // stages `1 - residency` of the bytes.
  static void sched_moe_register_tables(ggml_backend_sched_t sched, struct ggml_backend_sched_split * splits) {
      bool pending = false;
@@ -672,7 +689,7 @@ index f88876f62..dd88746fe 100644
      ggml_backend_cuda_context * ctx = (ggml_backend_cuda_context *) backend->context;
      ggml_cuda_set_device(ctx->device);   // issue #294: the scheduler leaves another split's device current
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 94c8debb8..ee483079c 100644
+index 3f36bb2db..12ffb92b5 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -29,7 +29,12 @@ bool ggml_cuda_gdn_state_gather_deferrable(const ggml_cgraph * cgraph, int node_
@@ -689,7 +706,7 @@ index 94c8debb8..ee483079c 100644
      const ggml_tensor * wg   = nd[8]->src[0];
      ggml_tensor *       dst  = nd[11];
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index e0ac34add..6519b1937 100644
+index 262d8448d..80154b84b 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -41,6 +41,7 @@
@@ -737,7 +754,7 @@ index e0ac34add..6519b1937 100644
                  ggml_cuda_free_min_sample(device, fb);
                  (void) cudaGetLastError();
      }
-@@ -2342,11 +2350,13 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer_usage(gg
+@@ -2406,11 +2414,13 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer_usage(gg
      if (usage == GGML_BACKEND_BUFFER_USAGE_COMPUTE && ggml_cuda_work_alloc_debug()) {
      }
  
@@ -751,7 +768,7 @@ index e0ac34add..6519b1937 100644
              ggml_cuda_set_device(buft_ctx->device);
                  // REPORT the size that was actually REQUESTED, not the slab's boundary.  The boundary is
                  // shared by every view (the widest one pins it), so reporting it makes a small buffer
-@@ -2362,6 +2372,12 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer_usage(gg
+@@ -2426,6 +2436,12 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer_usage(gg
                                buft_ctx->device);
                  ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr);
                  ctx->slab_view     = true;
@@ -764,7 +781,7 @@ index e0ac34add..6519b1937 100644
                  // Issue #136 (item F): the slab was armed for a host-expert model but could not be CREATED on
                  // this device at all (VMM unavailable, bad chunk geometry, cudaMemGetInfo failure, or too
                  // little free VRAM for the reserve).  Nothing was committed (`!inited`; the single
-@@ -2370,11 +2386,13 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer_usage(gg
+@@ -2434,11 +2450,13 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer_usage(gg
                  // graph, which is what makes the disable safe (see `moe_cache_disable_streaming`).  If it
                  // is somehow too late, that would be an inconsistent run: refuse to continue.
                  const char * why = ggml_cuda_slab_decline_reason(buft_ctx->device);
@@ -778,7 +795,7 @@ index e0ac34add..6519b1937 100644
                  static bool warned[GGML_CUDA_MAX_DEVICES] = {};
                  if (!warned[buft_ctx->device]) {
                      warned[buft_ctx->device] = true;
-@@ -2388,6 +2406,12 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer_usage(gg
+@@ -2452,6 +2470,12 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer_usage(gg
                                     "https://github.com/stew675/llama-cpp-rdna-boosts/issues\n",
                                     __func__, buft_ctx->device, why != nullptr ? why : "unknown reason");
                  }
@@ -791,7 +808,7 @@ index e0ac34add..6519b1937 100644
  }
  
  static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
-@@ -2556,6 +2580,7 @@ int64_t ggml_hip_win_available_ram_bytes();   // GlobalMemoryStatusEx (wddm-mem.
+@@ -2620,6 +2644,7 @@ int64_t ggml_hip_win_available_ram_bytes();   // GlobalMemoryStatusEx (wddm-mem.
      ggml_cuda_async_input_drain(ctx->device);
      ggml_cuda_set_device(ctx->device);
      ggml_cuda_async_input_drain(ctx->device);
@@ -799,7 +816,7 @@ index e0ac34add..6519b1937 100644
          static bool warned = false;
              warned = true;
      static bool init[GGML_CUDA_MAX_DEVICES] = {};
-@@ -5143,6 +5168,15 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
+@@ -5256,6 +5281,15 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
      const bool is_mul_mat     = ffn_up->op == GGML_OP_MUL_MAT     && ffn_gate->op == GGML_OP_MUL_MAT     && glu->op == GGML_OP_GLU;
      const bool is_mul_mat_id  = ffn_up->op == GGML_OP_MUL_MAT_ID  && ffn_gate->op == GGML_OP_MUL_MAT_ID  && glu->op == GGML_OP_GLU;
  
@@ -815,7 +832,7 @@ index e0ac34add..6519b1937 100644
      if (ggml_cuda_mm_scaled(ffn_up) || ggml_cuda_mm_scaled(ffn_gate)) {
          return false;
      }
-@@ -5431,7 +5465,9 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -5545,7 +5579,9 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
      GGML_ASSERT(src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16);
      GGML_ASSERT(dst->type  == GGML_TYPE_F32);
  
@@ -825,7 +842,7 @@ index e0ac34add..6519b1937 100644
  
      // wip/moe-expert-cache slot-remap consumer: if the scheduler handed this expert table to the
      // cache (the backend iface `moe_cache_update` returned true), read the compact arena and the
-@@ -5439,6 +5475,7 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -5553,6 +5589,7 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
      // which the cache aliased; `moe_cache_get_table` maps it to the arena.  The shallow `src0`/
      // `ids` copies are re-dispatched through this same function, whose cache check then misses
      // (the copies are stack pointers), so the normal kernel selection runs on the compact table.
@@ -833,7 +850,7 @@ index e0ac34add..6519b1937 100644
          void *    arena   = nullptr;
          void *    remap   = nullptr;
          int64_t   n_slots = 0;
-@@ -5476,6 +5513,8 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -5590,6 +5627,8 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
          // TODO #335/#336: the cache declined this table.  If a take-over hook had told the scheduler to skip
          // `input_cpy` for it (and the slab then took its arena before this launch), that buffer holds stale or
          // uninitialised bytes; re-fill it from the host master.  No promise outstanding -> no work.
@@ -842,7 +859,7 @@ index e0ac34add..6519b1937 100644
  
      GGML_TENSOR_BINARY_OP_LOCALS
  
-@@ -5484,6 +5523,9 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -5598,6 +5637,9 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
  
      // mmvq and mmq can fold the per-expert weight scale (src[3]) into their epilogue for NVFP4
      const bool scale_fold = ggml_get_src_scale(dst, 0) != NULL &&
@@ -852,7 +869,7 @@ index e0ac34add..6519b1937 100644
      const bool scale_fold = ggml_get_src_scale(dst, 0) != NULL && src0->buffer != nullptr &&
          src0->type == GGML_TYPE_NVFP4 && ggml_nelements(ggml_get_src_scale(dst, 0)) == src0->ne[2] &&
          ggml_is_contiguous(ggml_get_src_scale(dst, 0));
-@@ -6500,11 +6542,21 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
+@@ -6614,11 +6656,21 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
      // wip/adaptive-kv-stream-comparison (DESIGN §2.3): a STAGED windowed KV must not capture -- see
      // ggml_cuda_kv_stage_graphs_declined, which carries the measurement.
  
@@ -874,7 +891,7 @@ index e0ac34add..6519b1937 100644
      int cc = -1;
  
      for (int i = 0; i < cgraph->n_nodes; i++) {
-@@ -7431,6 +7483,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -7545,6 +7597,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
      // (a scope guard: every return path) keeps the repair's premise to the pass that made the promise.
      struct moe_cache_pass_guard {
          int device;
@@ -882,7 +899,7 @@ index e0ac34add..6519b1937 100644
      } moe_cache_pass_guard_inst{cuda_ctx->device};
  
      bool use_cuda_graph             = false;
-@@ -7606,6 +7659,10 @@ static void ggml_backend_cuda_event_wait(ggml_backend_t backend, ggml_backend_ev
+@@ -7720,6 +7773,10 @@ static void ggml_backend_cuda_event_wait(ggml_backend_t backend, ggml_backend_ev
  
  
  
@@ -893,7 +910,7 @@ index e0ac34add..6519b1937 100644
  static const ggml_backend_i ggml_backend_cuda_interface = {
      /* .get_name                = */ ggml_backend_cuda_get_name,
      /* .free                    = */ ggml_backend_cuda_free,
-@@ -7622,7 +7679,27 @@ static const ggml_backend_i ggml_backend_cuda_interface = {
+@@ -7736,7 +7793,27 @@ static const ggml_backend_i ggml_backend_cuda_interface = {
      /* .graph_compute           = */ ggml_backend_cuda_graph_compute,
      /* .event_record            = */ ggml_backend_cuda_event_record,
      /* .event_wait              = */ ggml_backend_cuda_event_wait,
@@ -921,7 +938,7 @@ index e0ac34add..6519b1937 100644
  };
  
  // A per-arch VARIANT library (r401) is a different backend implementation, not another handle on one: it owns
-@@ -7677,6 +7754,8 @@ static std::string ggml_cuda_device_description(int device) {
+@@ -7791,6 +7868,8 @@ static std::string ggml_cuda_device_description(int device) {
          description += " (dev p" + std::to_string(info.devices[device].physical_device) +
                         "/v" + std::to_string(info.devices[device].virtual_index) + ")";
      }
@@ -930,7 +947,7 @@ index e0ac34add..6519b1937 100644
      const int cc = info.devices[device].cc;
      if (cc >= GGML_CUDA_CC_OFFSET_AMD) {
          char buf[16];
-@@ -8568,6 +8647,32 @@ static bool ggml_backend_cuda_device_offload_op(ggml_backend_dev_t dev, const gg
+@@ -8682,6 +8761,32 @@ static bool ggml_backend_cuda_device_offload_op(ggml_backend_dev_t dev, const gg
      // consumer can read the compact arena.  ONLY within the decode band: above it the cache is not
      // involved, and forcing offload there took the >8-token batched decode off its normal path
      // (measured: `llama-batched-bench -npl 16` 137 -> 52 t/s with the cache merely enabled).
@@ -963,7 +980,7 @@ index e0ac34add..6519b1937 100644
      if (ggml_cuda_moe_host_offload() && op->op == GGML_OP_MUL_MAT_ID) {
          const ggml_tensor * w = op->src[0];
          if (w != nullptr && w->buffer != nullptr && ggml_backend_buft_is_cuda_host_expert(w->buffer->buft)) {
-@@ -8775,6 +8880,7 @@ static bool slab_transport_fill_keepup(int device, size_t max_host_table) {
+@@ -8889,6 +8994,7 @@ static bool slab_transport_fill_keepup(int device, size_t max_host_table) {
  static bool slab_stage_region_zero_carve_latch(int device, size_t max_host_table) {
      if (g_transport_zero_carve < 0) {
          bool zero = false;
@@ -971,7 +988,7 @@ index e0ac34add..6519b1937 100644
              const char * stage_env  = getenv("GGML_SCHED_STAGE");
              const char * select_env = getenv("GGML_SCHED_STAGE_SELECT");
              const char * dg         = getenv("GGML_SCHED_DEVGATHER");
-@@ -8790,6 +8896,7 @@ static bool slab_stage_region_zero_carve_latch(int device, size_t max_host_table
+@@ -8904,6 +9010,7 @@ static bool slab_stage_region_zero_carve_latch(int device, size_t max_host_table
              if (!zero) {
                  zero = !slab_transport_fill_keepup(device, max_host_table);
              }
@@ -979,7 +996,7 @@ index e0ac34add..6519b1937 100644
          g_transport_zero_carve = zero ? 1 : 0;
      }
      return g_transport_zero_carve == 1;
-@@ -8933,43 +9040,236 @@ void ggml_cuda_moe_transport_decide(int64_t arena_bytes, int64_t host_total_byte
+@@ -9047,43 +9154,236 @@ void ggml_cuda_moe_transport_decide(int64_t arena_bytes, int64_t host_total_byte
  
  static bool ggml_backend_cuda_device_moe_cache_preflight(ggml_backend_dev_t dev, size_t host_expert_bytes, size_t aux_reserve_bytes, size_t max_host_table_bytes) {
      ggml_backend_cuda_device_context * ctx = (ggml_backend_cuda_device_context *) dev->context;
@@ -1216,7 +1233,7 @@ index e0ac34add..6519b1937 100644
  static size_t ggml_backend_cuda_device_slab_work_size(ggml_backend_dev_t dev) {
      // OPEN 2 (TODO #42): the movable-boundary slab WORK region's current size (the boundary), or 0 when this
      // device has no slab.  `llama_context` compares it against the narrow size it last settled on to decide
-@@ -9096,6 +9396,10 @@ static const ggml_backend_device_i ggml_backend_cuda_device_interface = {
+@@ -9210,6 +9510,10 @@ static const ggml_backend_device_i ggml_backend_cuda_device_interface = {
      /* .event_new               = */ ggml_backend_cuda_device_event_new,
      /* .event_free              = */ ggml_backend_cuda_device_event_free,
      /* .event_synchronize       = */ ggml_backend_cuda_device_event_synchronize,
@@ -1227,7 +1244,7 @@ index e0ac34add..6519b1937 100644
      /* .slab_work_size          = */ ggml_backend_cuda_device_slab_work_size,
      /* .slab_headroom_bytes     = */ ggml_backend_cuda_device_slab_headroom_bytes,
      /* .slab_stage_set           = */ ggml_backend_cuda_device_slab_stage_set,
-@@ -9103,16 +9407,26 @@ static const ggml_backend_device_i ggml_backend_cuda_device_interface = {
+@@ -9217,16 +9521,26 @@ static const ggml_backend_device_i ggml_backend_cuda_device_interface = {
      /* .slab_reserve_wide       = */ ggml_backend_cuda_device_slab_reserve_wide,
      /* .slab_narrow2_floor      = */ ggml_backend_cuda_device_slab_narrow2_floor,
      /* .slab_compute_narrow2    = */ ggml_backend_cuda_device_slab_compute_narrow2,
@@ -1254,7 +1271,7 @@ index e0ac34add..6519b1937 100644
  };
  
  // backend reg
-@@ -9378,6 +9692,12 @@ ggml_backend_t ggml_backend_cuda_init(int device) {
+@@ -9492,6 +9806,12 @@ ggml_backend_t ggml_backend_cuda_init(int device) {
      }
  
      // wip/moe-expert-cache Phase 1a: parse the env, allocate/report the arena (no-op if disabled).
@@ -1267,7 +1284,7 @@ index e0ac34add..6519b1937 100644
          static bool vmm_st_done = false;
          if (!vmm_st_done) {
              vmm_st_done = true;
-@@ -9387,6 +9707,7 @@ ggml_backend_t ggml_backend_cuda_init(int device) {
+@@ -9501,6 +9821,7 @@ ggml_backend_t ggml_backend_cuda_init(int device) {
                  (void) ggml_cuda_vmm_region_selftest(device);
              }
          }
@@ -2015,10 +2032,10 @@ index ae5412ad9..bdaa38748 100644
          return 0;
      }
 diff --git a/ggml/src/ggml-cuda/moe-expert-cache.cu b/ggml/src/ggml-cuda/moe-expert-cache.cu
-index dfdd6a33f..120e5b91d 100644
+index dfdd6a33f..2b3e162e4 100644
 --- a/ggml/src/ggml-cuda/moe-expert-cache.cu
 +++ b/ggml/src/ggml-cuda/moe-expert-cache.cu
-@@ -1,5 +1,98 @@
+@@ -1,52 +1,8812 @@
 +// wip/moe-expert-cache — Phase 1a foundation.  See moe-expert-cache.h for the contract.
 +
 +#include "moe-expert-cache.h"
@@ -2115,9 +2132,14 @@ index dfdd6a33f..120e5b91d 100644
 +static void heat_pull_locked();
 +#if defined(GGML_USE_HIP) && defined(_WIN32)
  int64_t ggml_hip_win_available_ram_bytes();   // GlobalMemoryStatusEx (wddm-mem.cu)
- // The adapter's SHARED (aperture) segments, all processes: what a pinned host allocation is charged
- // against on Windows, and NOT the same figure as `ggml_hip_win_available_ram_bytes()` (issue #274).
-@@ -7,46 +100,8611 @@ bool    ggml_hip_win_shared_mem_info(int64_t * limit_mib, int64_t * resident_mib
+-// The adapter's SHARED (aperture) segments, all processes: what a pinned host allocation is charged
+-// against on Windows, and NOT the same figure as `ggml_hip_win_available_ram_bytes()` (issue #274).
+-bool    ggml_hip_win_shared_mem_info(int64_t * limit_mib, int64_t * resident_mib);
++// The adapter's NON-LOCAL (system-memory) segment group for this process -- what a pinned host allocation is
++// charged against on Windows, and NOT the same figure as `ggml_hip_win_available_ram_bytes()` (issue #274).
++// `avail_res_mib` is the figure a pinned pool has to stay under: past it `hipHostMalloc` does not refuse
++// cleanly, it stalls and trips a WDDM TDR (r493).
++bool    ggml_hip_win_shared_mem_budget(int64_t * budget_mib, int64_t * avail_res_mib, int64_t * resident_mib);
  // The loaded HIP runtime module (`amdhip64_7.dll`) and whether it is the Windows driver's System32 copy
  // rather than the ROCm/TheRock runtime shipped beside the binary (issue #278, r233).
  bool    ggml_hip_runtime_module_info(char * path_out, size_t path_cap, bool * system_dir_out, int * version_out);
@@ -4930,6 +4952,22 @@ index dfdd6a33f..120e5b91d 100644
 +// denominator the ceiling is compared against.  It is a process-wide number, so the scale is too.
 +// The `MOE_HOST_POOL_RAM_PCT` ceiling in bytes, measured once (0 = no ceiling: disabled, or no MemAvailable).
 +static int64_t pool_ram_cap_locked() {
++#if defined(_WIN32) && defined(GGML_USE_HIP)
++    // An unrelated switch must not silently take the platform CRASH guard with it: the WDDM non-local cap is a
++    // ceiling a pinned `hipHostMalloc` needs, and `MOE_HOST_POOL_RAM_PCT=0` ("no ceiling") returns below before
++    // it is ever computed.  Say so once -- the failure mode is a TDR, not a refused allocation.
++    {
++        static bool warned = false;
++        if (!warned && g_pool_ram_pct <= 0 && env_int("MOE_HOST_POOL_WIN32_SHM_PCT", 70) > 0) {
++            warned = true;
++            GGML_LOG_WARN("%s: MOE_HOST_POOL_RAM_PCT=0 disables this ceiling AND the Windows non-local "
++                          "reservation cap that goes with it; a pinned pool grown past WDDM "
++                          "AvailableForReservation can stall and trip a GPU TDR (keep the RAM percentage above "
++                          "0, or set MOE_HOST_POOL_WIN32_SHM_PCT=0 to opt out of the cap deliberately)\n",
++                          __func__);
++        }
++    }
++#endif
 +    if (g_pool_ram_pct <= 0) {
 +        return 0;
 +    }
@@ -4940,25 +4978,85 @@ index dfdd6a33f..120e5b91d 100644
 +        // is roughly (total RAM / 2) / visible GPUs (ROCM-33542 / rocm-systems#14578, ROCm/TheRock#9339:
 +        // ~13.4 GiB on a 27.6 GiB box with one adapter, ~6.5 GiB with two).  The reporter's box REFUTES that
 +        // model as a predictor: shared usage stops at 9.3-9.4 GiB on both a 47 GiB and a 64 GiB machine with
-+        // one visible adapter, so something already counts against the budget before the pool does.  A cap
-+        // derived from it was considered and deliberately NOT shipped: it is unmeasured here, and getting it
-+        // wrong caps a healthy box.  The guards that do not guess are `g_pinned_off` (the first refused
-+        // cudaHostAlloc latches the pinned tier off with one WARN naming the platform cause) and the exit
-+        // census, which now reports the pinned tier's total AND, on Windows, the adapter's aperture
-+        // CommitLimit/resident through `ggml_hip_win_shared_mem_info`.  Add a ceiling here only once that
-+        // figure is understood.
++        // one visible adapter, so something already counts against the budget before the pool does.  A ceiling
++        // derived from that model was considered and deliberately NOT shipped (r223): it is unmeasured here, and
++        // getting it wrong caps a healthy box.  The guards that do not guess are `g_pinned_off` (the first
++        // refused cudaHostAlloc latches the pinned tier off with one WARN naming the platform cause) and the
++        // exit census, which reports the pinned tier's total AND, on Windows, the segment group's budget /
++        // reservation / resident figures through `ggml_hip_win_shared_mem_budget`.
++        //
++        // r493 (contributor PR #484): the ceiling below IS derived, but from the driver's own figure rather
++        // than from the refuted model -- `D3DKMTQueryVideoMemoryInfo(NON_LOCAL).AvailableForReservation` -- and
++        // only on Windows HIP, because that is the platform where crossing it is a TDR rather than a refusal.
 +        g_pool_ram_cap = avail > 0 ? (int64_t) ((double) avail * (double) g_pool_ram_pct / 100.0) : 0;
 +        if (g_pool_ram_cap > 0) {
 +            GGML_LOG_INFO("%s: host pool RAM ceiling: %d%% of MemAvailable = %.1f MiB (MOE_HOST_POOL_RAM_PCT)\n",
 +                          __func__, g_pool_ram_pct, (double) g_pool_ram_cap / (1024.0 * 1024.0));
 +        }
++#if defined(_WIN32) && defined(GGML_USE_HIP)
++        // On Windows WDDM ROCm (measured on 64 GiB host, 2x R9700, ROCm 10.0), hipHostMalloc(portable|mapped)
++        // pins non-evictable pages in the WDDM NON_LOCAL (SYSMEM) segment and does not always fail cleanly for
++        // g_pinned_off to latch: pushing pinned usage past D3DKMT NON_LOCAL AvailableForReservation (~24.0 GiB on
++        // 64 GiB / 47.7 GiB shared budget; empirical pass at 22.15 GiB, TDR at 22.26 GiB) stalls ~19 s and trips
++        // GPU TDR (hipErrorLaunchFailure, poisoning the HIP context). Clamp the pinned host pool to a safe
++        // fraction (default 70%) of (AvailableForReservation - resident), leaving headroom for ROCm's pinned
++        // staging/ring buffers and other processes (MOE_HOST_POOL_WIN32_SHM_PCT=0 disables).
++        const int shm_pct = env_int("MOE_HOST_POOL_WIN32_SHM_PCT", 70);
++        if (shm_pct > 0) {
++            const int pct_clamped = shm_pct > 100 ? 100 : shm_pct;
++            int64_t shm_budget_mib = -1, shm_avail_res_mib = -1, shm_resident_mib = -1;
++            if (ggml_hip_win_shared_mem_budget(&shm_budget_mib, &shm_avail_res_mib, &shm_resident_mib)) {
++                const int64_t ceiling_mib = shm_avail_res_mib > 0
++                    ? shm_avail_res_mib
++                    : (shm_budget_mib > 0 ? shm_budget_mib / 2 : 0);
++                const int64_t res_mib  = shm_resident_mib > 0 ? shm_resident_mib : 0;
++                const int64_t free_mib = ceiling_mib > res_mib ? (ceiling_mib - res_mib) : 0;
++                const int64_t raw_cap  = (int64_t) ((double) free_mib * (double) pct_clamped / 100.0) * 1024 * 1024;
++                // Keep >= 1 byte when ceiling_mib > 0 so pool_ram_cap_locked() > 0 stays armed even if
++                // external shared usage has already exhausted AvailableForReservation (0 means disabled).
++                const int64_t shm_cap  = ceiling_mib > 0 ? (raw_cap > 0 ? raw_cap : 1) : 0;
++                if (free_mib <= 0) {
++                    // The cap is in force and there is nothing left to pin.  Without this line the pool would
++                    // collapse to a single slot with no explanation -- the numbers are in the log either way.
++                    GGML_LOG_WARN("%s: the WDDM non-local segment group has no reservation headroom left "
++                                  "(%lld MiB available for reservation, %lld MiB in shared use): the auto-sized "
++                                  "pinned host pool is effectively disabled for this run "
++                                  "(MOE_HOST_POOL_WIN32_SHM_PCT)\n",
++                                  __func__, (long long) ceiling_mib, (long long) res_mib);
++                }
++                if (shm_cap > 0 && (g_pool_ram_cap <= 0 || shm_cap < g_pool_ram_cap)) {
++                    g_pool_ram_cap = shm_cap;
++                    GGML_LOG_INFO("%s: Windows WDDM non-local reservation cap: %d%% of (%lld - %lld) MiB = %.1f MiB "
++                                  "(shared budget %lld MiB; MOE_HOST_POOL_WIN32_SHM_PCT; 0 disables)\n",
++                                  __func__, pct_clamped, (long long) ceiling_mib, (long long) res_mib,
++                                  (double) g_pool_ram_cap / (1024.0 * 1024.0), (long long) shm_budget_mib);
++                }
++            } else if (avail > 0) {
++                // Fallback when D3DKMT query is unavailable: cap at 30% of MemAvailable.
++                const int64_t fb_cap = (int64_t) ((double) avail * 0.30);
++                if (fb_cap > 0 && (g_pool_ram_cap <= 0 || fb_cap < g_pool_ram_cap)) {
++                    g_pool_ram_cap = fb_cap;
++                    GGML_LOG_INFO("%s: Windows WDDM non-local query unavailable; fallback cap 30%% of "
++                                  "MemAvailable = %.1f MiB (MOE_HOST_POOL_WIN32_SHM_PCT=0 disables)\n",
++                                  __func__, (double) g_pool_ram_cap / (1024.0 * 1024.0));
++                }
++            }
++        }
++#endif
 +    }
 +    return g_pool_ram_cap;
 +}
 +
 +static int pool_clamp_slots_to_ram(int slots, size_t host_bytes, int64_t planned_total, const table_t & t) {
-+    if (g_pool_ram_pct <= 0 || slots <= 0 || host_bytes == 0) {
-+        return slots;   // ceiling disabled
++    // Do NOT test `g_pool_ram_pct > 0` here (r495).  `MOE_HOST_POOL_RAM_PCT=0` means "no ceiling", and the two
++    // things that must still run for it are the ones that TELL the operator what that costs: `pool_ram_cap_locked()`
++    // (the Windows WDDM non-local reservation cap a pinned pool needs regardless -- crossing it is a TDR, not a
++    // refused allocation) and the explicit-budget check below.  Both are where the WARNs live, and gating the
++    // early return on the very switch those WARNs are about made them unreachable (r493 review, reported r495).
++    // `pool_ram_cap_locked()` returns 0 for `RAM_PCT <= 0`, so the sizing arithmetic below is unchanged: this
++    // return is only for there being nothing to size.
++    if (slots <= 0 || host_bytes == 0) {
++        return slots;
 +    }
 +    // AN EXPLICIT ABSOLUTE BUDGET IS A RESERVATION, NOT A GUESS.  `g_pool_total_bytes` is only ever set from a
 +    // number the operator typed -- `MOE_HOST_POOL_MIB=N`, or the loader's `-lme N` / the budget it resolves for
@@ -4972,6 +5070,30 @@ index dfdd6a33f..120e5b91d 100644
 +    // host expert set says nothing about whether this box can PIN it.  A refused `cudaHostAlloc` on an honoured
 +    // budget is loud and self-reporting (`the pinned host pool could not be allocated` WARN, then the bounce
 +    // ring), which is the correct failure mode for a number the operator chose.
++#if defined(_WIN32) && defined(GGML_USE_HIP)
++    if (g_pool_budget_explicit) {
++        // An explicit absolute budget is honoured in full (the rule below), but on WDDM a pinned allocation past
++        // the segment group's AvailableForReservation does not fail cleanly -- it stalls and trips a TDR -- so a
++        // typed number above that ceiling gets ONE WARN with the figure it has to stay under.  The cap is not
++        // applied: the operator's number is a reservation, not a guess.
++        static bool warned = false;
++        if (!warned) {
++            warned = true;   // one query, not one per table
++            int64_t shm_budget = -1, shm_avail_res = -1, shm_resident = -1;
++            if (g_pool_total_bytes > 0 &&
++                ggml_hip_win_shared_mem_budget(&shm_budget, &shm_avail_res, &shm_resident) && shm_avail_res > 0) {
++                const int64_t budget_mib = g_pool_total_bytes / (1024 * 1024);
++                if (budget_mib > shm_avail_res) {
++                    GGML_LOG_WARN("%s: the explicit host-pool budget (%lld MiB) is honoured in full, but this "
++                                  "adapter's WDDM non-local AvailableForReservation is %lld MiB: a pinned pool "
++                                  "grown past that can stall and trip a GPU TDR rather than fail the allocation "
++                                  "(keep it under, or make one GPU visible)\n",
++                                  __func__, (long long) budget_mib, (long long) shm_avail_res);
++                }
++            }
++        }
++    }
++#endif
 +    if (g_pool_budget_explicit) {
 +        return slots;   // an explicit absolute budget: honoured in full
 +    }
@@ -10729,7 +10851,7 @@ index dfdd6a33f..120e5b91d 100644
  void moe_cache_set_host_pool(bool on) {
      // Enable the bounded host pool for the table's host experts that stay in the read-only model mapping
      // (the not-fitting band of `-lme auto`, i.e. the historical `--host-experts pool`).  The loader calls
-@@ -58,13 +8716,4509 @@ void moe_cache_set_host_pool(bool on) {
+@@ -58,13 +8818,4512 @@ void moe_cache_set_host_pool(bool on) {
      // already resolved the pool from the environment, so re-resolve it here.  Without this the pool stayed
      // off (parse_env had run with no request) and every hole fell back to the per-table bounce ring --
      // measured 37.4 t/s decode at 2 devices against the pool's 51.5.
@@ -15124,15 +15246,18 @@ index dfdd6a33f..120e5b91d 100644
 +        }
 +#if defined(GGML_USE_HIP) && defined(_WIN32)
 +        {
-+            int64_t shm_limit = -1, shm_resident = -1;
-+            if (ggml_hip_win_shared_mem_info(&shm_limit, &shm_resident)) {
-+                GGML_LOG_WARN("%s: adapter shared (aperture) segments, ALL processes: %lld MiB commit limit, "
-+                              "%lld MiB resident -- that is the budget the pinned tier is charged against "
-+                              "(it is not VRAM and not MemAvailable)\n",
-+                              __func__, (long long) shm_limit, (long long) shm_resident);
++            int64_t shm_budget = -1, shm_avail_res = -1, shm_resident = -1;
++            if (ggml_hip_win_shared_mem_budget(&shm_budget, &shm_avail_res, &shm_resident)) {
++                GGML_LOG_WARN("%s: WDDM non-local (system-memory) segment group for this process: %lld MiB "
++                              "budget, %lld MiB available for reservation, %lld MiB shared in use -- that is "
++                              "the ceiling the pinned tier is charged against and what "
++                              "MOE_HOST_POOL_WIN32_SHM_PCT caps the pool to (it is not VRAM and not "
++                              "MemAvailable)\n",
++                              __func__, (long long) shm_budget, (long long) shm_avail_res,
++                              (long long) shm_resident);
 +            } else {
-+                GGML_LOG_WARN("%s: the adapter's shared (aperture) segment budget could not be queried on this "
-+                              "platform; the pinned ceiling is still not MemAvailable\n", __func__);
++                GGML_LOG_WARN("%s: the adapter's non-local (system-memory) segment figures could not be queried on "
++                              "this platform; the pinned ceiling is still not MemAvailable\n", __func__);
 +            }
 +        }
 +#endif
