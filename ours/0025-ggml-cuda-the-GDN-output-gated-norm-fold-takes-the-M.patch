@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 07:40:23 -0800
-Subject: [PATCH 25/34] ggml-cuda: the GDN output gated norm fold takes the MTP
+Subject: [PATCH 25/32] ggml-cuda: the GDN output gated norm fold takes the MTP
  verify width
 
 At an MTP verify width the rs_replay pending-row stores (views, reshapes and CPYs into the cache leaves, which the GDN
@@ -117,10 +117,10 @@ index 233c5c0d60..b6696634a3 100644
          req.gdn = gdn;
          req.rn  = rn;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 3c7cd12103..8727415d04 100644
+index 63cdcf200a..9fd9958c83 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13801,6 +13801,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13939,6 +13939,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
              // gate / beta chain (gdn_conv_front_gb_try) and how many did not (with the first reason)
              static const bool gdn_fgb_log = [] { const char * e = getenv("GGML_CUDA_GDN_FRONT_GB_LOG"); return e != nullptr && atoi(e) != 0; }();
              cuda_ctx->gdn_fgb_fold = cuda_ctx->gdn_fgb_decl = cuda_ctx->gdn_fgb_why = 0;

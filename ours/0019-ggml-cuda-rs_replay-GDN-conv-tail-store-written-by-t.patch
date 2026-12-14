@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 19:53:54 -0800
-Subject: [PATCH 19/34] ggml-cuda: rs_replay GDN conv tail store written by the
+Subject: [PATCH 19/32] ggml-cuda: rs_replay GDN conv tail store written by the
  window-form conv launch
 
 build_conv_state_replay stores the committed conv tail as CPY(CONCAT(VIEW(win, last nw cols), VIEW(x), 1), hist_dst)
@@ -294,10 +294,10 @@ index e22f4fdd83..165d1bad5f 100644
      // batched copy (GGML_CUDA_FUSE_CPY_BATCH=0: off): consecutive same-layout f32 copies as one launch
      if (const int n_cpy_batch = ggml_cuda_cpy_batch_try_fuse(*cuda_ctx, cgraph, i)) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 69dcc7ea84..a7a17855e8 100644
+index 3c75c507b0..14da38fd04 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -13791,6 +13791,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -13929,6 +13929,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                  ~use_counts_reset_t() { c->use_counts_cur = nullptr; }
              } use_counts_reset{cuda_ctx};
              cuda_ctx->gdn_deferred_gathers.clear();
@@ -305,7 +305,7 @@ index 69dcc7ea84..a7a17855e8 100644
              cuda_ctx->gdn_gather_index_cur = &gdn_gather_index;
              cuda_ctx->gdn_gather_mode_cur  = fuse_gdn_state_gather ? gdn_gather_index_mode : -1;
              struct gdn_gather_index_reset_t {
-@@ -13943,6 +13944,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -14081,6 +14082,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                      try_launch_concurrent_event(node);
                 }
              }

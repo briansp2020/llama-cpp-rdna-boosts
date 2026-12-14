@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 03:54:26 +0000
-Subject: [PATCH 15/34] server, recurrent: the n - 4 checkpoint without a
+Subject: [PATCH 15/32] server, recurrent: the n - 4 checkpoint without a
  separate pass -- short remainders in one pass, keep-tail on a replay memory
 
 * server: no checkpoint tail break when a batch starts with at most LLAMA_CKPT_SHORT_TAIL (64) prompt tokens left
@@ -75,7 +75,7 @@ index 406e568114..00b64babf9 100644
      //
      // q:       [n_embd_idx, n_head_idx, n_batch, ne3 ]
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index 2c05e14fde..b36e1c6a28 100644
+index 9494cc957c..a23bb14711 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
 @@ -3260,7 +3260,8 @@ struct ggml_cplan ggml_graph_plan(
@@ -89,7 +89,7 @@ index 2c05e14fde..b36e1c6a28 100644
                      } break;
                  case GGML_OP_HC_MIX:
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index 5c3bc52d0c..b801b4565b 100644
+index a491a98460..db430ba6ef 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -11554,12 +11554,16 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
@@ -266,7 +266,7 @@ index bc40535245..b937fc43f1 100644
              ggml_cuda_gdn_mma_launch(ctx.device, args, stream);
              return;
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 1a408c98a8..ec933f9148 100644
+index ce1488e2f8..138999c73e 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
 @@ -7220,6 +7220,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
@@ -314,7 +314,7 @@ index e2ef95f195..fd53dd5484 100644
  
      LLAMA_API size_t llama_state_seq_get_size_ext(
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 2515fc39a3..757fecf547 100644
+index a6b1d8509f..ca997888bb 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -14,6 +14,7 @@
@@ -325,7 +325,7 @@ index 2515fc39a3..757fecf547 100644
  #include "llama-kv-cache-iswa.h"
  #include "llama-mmap.h"
  #include "llama-model.h"
-@@ -7419,6 +7420,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
+@@ -7853,6 +7854,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
      return ctx->get_memory();
  }
  

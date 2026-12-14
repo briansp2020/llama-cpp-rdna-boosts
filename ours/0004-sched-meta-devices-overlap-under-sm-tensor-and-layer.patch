@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 23:32:10 +0000
-Subject: [PATCH 04/34] sched / meta: devices overlap under -sm tensor and
+Subject: [PATCH 04/32] sched / meta: devices overlap under -sm tensor and
  layer pipelining -- ROCm pipeline parallelism, no alloc drain when nothing
  grows, pinned async graph inputs, ubatch overlap, split-input sizing, cheaper
  split-state misses
@@ -445,7 +445,7 @@ index 8fd5a0f6c7..11fa8f9882 100644
          }
          ctx->stage_pending.clear();
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 9adb12d414..f5e03460d9 100644
+index 1bcc59c587..9ec334e0c3 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -1585,6 +1585,15 @@ struct ggml_backend_sched_split {
@@ -799,7 +799,7 @@ index 9adb12d414..f5e03460d9 100644
          // ensure the previous split's async work has completed before we start
          // this split, the allocator may have reused buffer regions across splits
          if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
-@@ -4808,6 +5063,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -4830,6 +5085,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
              }
          }
          sched->lazy_events = sched_lazy_events(meta || n_gpu > 1);
@@ -807,7 +807,7 @@ index 9adb12d414..f5e03460d9 100644
      }
  
      // initialize hash table
-@@ -4979,14 +5235,24 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -5001,14 +5257,24 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
      if (sched == NULL) {
          return;
      }
@@ -832,7 +832,7 @@ index 9adb12d414..f5e03460d9 100644
          for (int s = 0; s < GGML_SCHED_PIPE_MAX_BUFS; s++) {   // one done/free event per pipeline buffer
              ggml_backend_event_free(sched->stage_done_ev[b][s]);
              ggml_backend_event_free(sched->stage_free_ev[b][s]);
-@@ -5070,11 +5336,18 @@ void ggml_backend_sched_drop_buffers(ggml_backend_sched_t sched) {
+@@ -5092,11 +5358,18 @@ void ggml_backend_sched_drop_buffers(ggml_backend_sched_t sched) {
  
  bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
      GGML_ASSERT(sched);
@@ -851,7 +851,7 @@ index 9adb12d414..f5e03460d9 100644
  
      ggml_backend_sched_split_graph(sched, graph);
  
-@@ -5114,6 +5387,7 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+@@ -5136,6 +5409,7 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
      GGML_ASSERT(sched);
      for (int i = 0; i < sched->n_backends; i++) {
          ggml_backend_synchronize(sched->backends[i]);
@@ -859,7 +859,7 @@ index 9adb12d414..f5e03460d9 100644
          // r220: every queued copy has completed, so no per-copy event can still be waited on.  Restarting
          // the rings keeps them from synchronizing on the host at every wrap in a long prefill.
          sched->copy_event_next[i] = 0;
-@@ -5127,6 +5401,10 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+@@ -5149,6 +5423,10 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
      }
  }
  
@@ -908,10 +908,10 @@ index 872e41ac91..db5475faf0 100644
      }
      CUDA_CHECK(cudaEventRecord((cudaEvent_t) ev->context, s));
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8b47e470dd..1e2445ef33 100644
+index 2d286473b8..0afc92339a 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1124,6 +1124,15 @@ llama_context::llama_context(
+@@ -1125,6 +1125,15 @@ llama_context::llama_context(
                  // use the host buffer of the first device CPU for faster transfer of the intermediate state
                  const auto & dev = model.devices[0];
                  auto * host_buft = ggml_backend_dev_host_buffer_type(dev.dev);
@@ -927,7 +927,7 @@ index 8b47e470dd..1e2445ef33 100644
                  if (host_buft) {
                      buft = host_buft;
                  }
-@@ -3213,6 +3222,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3214,6 +3223,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          if (cparams.pipeline_parallel) {
              ggml_backend_sched_synchronize(sched.get());
          }
@@ -936,7 +936,7 @@ index 8b47e470dd..1e2445ef33 100644
  
          n_reused++;
      } else {
-@@ -3254,6 +3265,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3255,6 +3266,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
                  ggml_backend_dev_slab_compute_plain(d.dev, sched_alt_in_use);
              }
          }
@@ -951,7 +951,7 @@ index 8b47e470dd..1e2445ef33 100644
          const bool alloc_ok = ggml_backend_sched_alloc_graph(sched.get(), gf);
          if (is_draft) {
              for (const auto & d : model.devices) {
-@@ -3275,6 +3294,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -3276,6 +3295,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          //const auto t_start_us = ggml_time_us();
  
          // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated

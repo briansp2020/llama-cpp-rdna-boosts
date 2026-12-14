@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 20:41:03 +0000
-Subject: [PATCH 05/34] server / llama: checkpoint and state copies --
+Subject: [PATCH 05/32] server / llama: checkpoint and state copies --
  verify-shape checkpoint tail, ubatch data block reuse, copies queued before
  the next batch and in rounds
 
@@ -51,14 +51,14 @@ prompts, agent turns with checkpoint-restore branches); agent turns -11..-12 ms 
  common/common.cpp                  |   6 +-
  common/common.h                    |   4 +-
  include/llama.h                    |  17 +++++
- src/llama-batch.cpp                |  64 +++++++++++++++-
- src/llama-batch.h                  |   4 +
- src/llama-context.cpp              | 115 ++++++++++++++++++++++++++++-
+ src/llama-batch.cpp                |  64 ++++++++++++++++-
+ src/llama-batch.h                  |   4 ++
+ src/llama-context.cpp              | 106 +++++++++++++++++++++++++++++
  src/llama-context.h                |   6 ++
- src/llama-state-pipe.cpp           |   8 ++
- tools/server/server-context.cpp    |  51 ++++++++++++-
- tools/server/server-slot-sched.cpp |  47 +++++++++---
- 10 files changed, 303 insertions(+), 19 deletions(-)
+ src/llama-state-pipe.cpp           |   8 +++
+ tools/server/server-context.cpp    |  51 +++++++++++++-
+ tools/server/server-slot-sched.cpp |  47 ++++++++++---
+ 10 files changed, 297 insertions(+), 16 deletions(-)
 
 diff --git a/common/common.cpp b/common/common.cpp
 index c848590741..a781932e88 100644
@@ -240,10 +240,10 @@ index f39f7275e8..29978c99dc 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 1e2445ef33..2515fc39a3 100644
+index 0afc92339a..a6b1d8509f 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1350,6 +1350,7 @@ llama_context::llama_context(
+@@ -1351,6 +1351,7 @@ llama_context::llama_context(
  }
  
  llama_context::~llama_context() {
@@ -251,29 +251,14 @@ index 1e2445ef33..2515fc39a3 100644
      // give the Meta view-slot pair back: the pair belongs to the BUFFER, so a later context may reuse it
      meta_slot_pairs().release(meta_slot_pair);
      meta_slot_pair = -1;
-@@ -4980,13 +4981,67 @@ private:
- // checkpoint size (never more than LLAMA_STATE_ASYNC_MAX_MIB) in pinned host memory for its lifetime.  They are the
- // context's only staging, so state saves and restores on the same context must not run concurrently; the llama state
- // API is not documented as thread-safe, and this makes that concrete.
--static bool llama_state_async_enabled(size_t total) {
--    static const bool on = [] { const char * e = getenv("LLAMA_STATE_ASYNC"); return e == nullptr || atoi(e) != 0; }();
-+static size_t llama_state_async_max_bytes() {
-     static const size_t max_bytes = [] {
-         const char * e = getenv("LLAMA_STATE_ASYNC_MAX_MIB");
-         return (size_t) (e != nullptr ? atoll(e) : 256) << 20;
-     }();
--    return on && total > 0 && total <= max_bytes;
-+    return max_bytes;
-+}
-+
-+static bool llama_state_async_enabled(size_t total) {
-+    static const bool on = [] { const char * e = getenv("LLAMA_STATE_ASYNC"); return e == nullptr || atoi(e) != 0; }();
-+    return on && total > 0 && total <= llama_state_async_max_bytes();
-+}
-+
+@@ -5012,6 +5013,57 @@ static bool llama_state_async_enabled(size_t total) {
+     return total <= max_bytes || llama_state_banded_enabled();
+ }
+ 
 +// A state copy larger than the stage limit (LLAMA_STATE_ASYNC_MAX_MIB, default 256) -- a prompt-cache save or load of a
 +// long context, 273 MiB at 11k tokens, GiBs at 100k -- used to skip the batched path and copy tensor by tensor through
-+// pageable memory (~5 GB/s against ~10-18 on the batched path).  Instead it runs through the same bounded stage in rounds:
++// pageable memory (~5 GB/s against ~10-18 on the batched path).  The release's banded streaming now takes it first; when
++// that is off (LLAMA_STATE_BANDED=0) or its flush declines, it runs through the same bounded stage in rounds:
 +// the windows are cut into rounds of at most the limit (a window larger than the limit at multiples of its row size,
 +// the unit the meta backend serves directly), and each round is one batched copy.  Same bytes.  Returns false (rounds
 +// empty) when the copy fits the limit or the rounds are off (LLAMA_STATE_ASYNC_ROUNDS=0).
@@ -319,10 +304,12 @@ index 1e2445ef33..2515fc39a3 100644
 +        rounds.push_back(std::move(cur));
 +    }
 +    return true;
- }
- 
++}
++
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
-@@ -5447,6 +5502,25 @@ public:
+ // pinned regions and the device copies back to back, so a 112.6 MiB recurrent checkpoint paid ~5.3 ms of
+ // memcpy plus ~6.4 ms of device copies per restore (and 5.7 + 6.3 per save) serially.  The pieces are cut into
+@@ -5802,6 +5854,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -348,7 +335,7 @@ index 1e2445ef33..2515fc39a3 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -5680,6 +5754,25 @@ public:
+@@ -6117,6 +6188,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -374,7 +361,7 @@ index 1e2445ef33..2515fc39a3 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -7602,6 +7695,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+@@ -8039,6 +8129,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
      return ctx->state_seq_set_data(seq_id, src, size, flags);
  }
  
@@ -398,7 +385,7 @@ index 1e2445ef33..2515fc39a3 100644
      ctx->synchronize();
  
 diff --git a/src/llama-context.h b/src/llama-context.h
-index b3e4cecf71..cd4bcce53d 100644
+index 7ac4e1ec15..9990425d0f 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -13,6 +13,7 @@
@@ -409,7 +396,7 @@ index b3e4cecf71..cd4bcce53d 100644
  #include <map>
  #include <vector>
  
-@@ -236,6 +237,11 @@ struct llama_context {
+@@ -237,6 +238,11 @@ struct llama_context {
      // events for the pipelined batched state copies (llama_state_pipe_groups): one per group, created on first use
      static constexpr size_t n_state_pipe_events = 8;
      ggml_backend_event_t state_pipe_event(ggml_backend_t backend, size_t group);
@@ -422,7 +409,7 @@ index b3e4cecf71..cd4bcce53d 100644
  
      bool state_load_file(
 diff --git a/src/llama-state-pipe.cpp b/src/llama-state-pipe.cpp
-index 9e851dfb4e..9b2ffe4177 100644
+index 8baf33e227..668914c279 100644
 --- a/src/llama-state-pipe.cpp
 +++ b/src/llama-state-pipe.cpp
 @@ -36,6 +36,14 @@

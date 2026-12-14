@@ -4,7 +4,7 @@
 # the settings that matter.  group_add "991" is our host's render gid: use yours (`stat -c %g /dev/kfd`).
 services:
   llama-cpp:
-    image: llama.cpp-rdna-ours-r513     # built from this branch (README: Build)
+    image: llama.cpp-rdna-ours-r523     # built from this branch (README: Build)
     container_name: llama.cpp
     network_mode: "host"
     devices:
@@ -48,6 +48,8 @@ services:
       # MTP draft head: grouped h norm (0033); Flash-Next accepts more drafts with it
       - LLAMA_MTP_HNORM_GROUPED=1
       - GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1     # shared-expert down co-launched with the router + topk launch (0032)
+      - GGML_CUDA_MOE_KQ_I8_IQ=0               # release INT8 routed IQ prefill off: whole-table fill instead of 0007's in-place read (-8 % prefill here)
+      - GGML_CUDA_MMB_Q80_I8=0                 # release INT8 dense Q8_0 prefill off: slower than 0011's MMQ at -ub 4096 (-3 %)
       # memory: slab headroom + work band (FINDINGS 829/833, 776, 967-970: do not lower the headroom), pool cache cap, compute margin
       - GGML_CUDA_SLAB_HEADROOM_MIB=3072
       - GGML_CUDA_SLAB_WORK_MIN_MIB=2304

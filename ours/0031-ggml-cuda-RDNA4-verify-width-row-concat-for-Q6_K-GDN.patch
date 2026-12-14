@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 11 Dec 2026 15:30:59 +0000
-Subject: [PATCH 31/34] ggml-cuda: RDNA4 verify-width row concat for Q6_K (GDN
+Subject: [PATCH 31/32] ggml-cuda: RDNA4 verify-width row concat for Q6_K (GDN
  qkv + z, attention q/k/v)
 
 At the MTP verify width (2..4 tokens) on RDNA4, run same-activation Q6_K
@@ -39,10 +39,10 @@ index 282bf3bb6e..e683ea9901 100644
      // (blocks); its row blocks run that type's kernel body (-1: every segment has the launch's type)
      int       cat2_k          = -1;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 159e886f19..764729c61c 100644
+index a6a4f5f441..d0648ffda6 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -15167,6 +15167,48 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -15310,6 +15310,48 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                  }
                  i = pos - 1;
              }
@@ -114,7 +114,7 @@ index dec26813e2..3509bba6e7 100644
      }
      const     int blocks_per_row_x = ncols_x / qk;
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 53a4dd5bc6..2513723273 100644
+index cc21a381fc..e8f3488072 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1535,9 +1535,9 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
@@ -130,7 +130,7 @@ index 53a4dd5bc6..2513723273 100644
              GGML_ASSERT(!has_fusion && fusion.cat2_k < 0);
              const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
              ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit<type, c_ncols_dst, false, false, false, rows_per_block, long_k, small_m, true>, launch_params,
-@@ -2376,12 +2376,16 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -2379,12 +2379,16 @@ void ggml_cuda_mul_mat_vec_q(
              }
              GGML_ASSERT(!ids && x->ne[0] == ne00 && (x->type != src0->type || x->nb[1] == nb01) && ggml_is_matrix(x));
              GGML_ASSERT(fusion->cat_dst[k]->type == GGML_TYPE_F32 && fusion->cat_dst[k]->ne[0] == x->ne[1]);
@@ -149,7 +149,7 @@ index 53a4dd5bc6..2513723273 100644
              nrows_launch += x->ne[1];
          }
          if (fusion->gdn_gate_seg >= 0) {
-@@ -3478,12 +3482,21 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3481,12 +3485,21 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
      // the verify width (2..4 tokens): RDNA3_0, Q8_0 only, every matmul of the group the same type, K, row stride and output
      // shape (one column stride for the launch).  GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY=0: one token only, as before.
      static const bool on_verify = [] { const char * e = getenv("GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY"); return e == nullptr || atoi(e) != 0; }();
@@ -173,7 +173,7 @@ index 53a4dd5bc6..2513723273 100644
              return false;
          }
          const bool same  = t->src[0]->type == node->src[0]->type;
-@@ -3571,7 +3584,21 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3574,7 +3587,21 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
      for (int k = 0; k < n_mm; ++k) {
          total += mm[k]->ne[0];
      }

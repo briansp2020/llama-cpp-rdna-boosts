@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 07:55:16 -0800
-Subject: [PATCH 26/34] ggml-cuda: the GDN window-form conv launch also runs
+Subject: [PATCH 26/32] ggml-cuda: the GDN window-form conv launch also runs
  the Q8_0 merged gate / beta rows (MTP verify)
 
 At an MTP verify width (2..4 tokens) Qwen4-35B-A3B UD-Q4_K_XL runs its merged Q8_0 ssm_beta_alpha gate / beta chain as
@@ -288,10 +288,10 @@ index 1007a58538..8788bb2551 100644
 +// the Q8_0 merged gate / beta chain the same launch may take at 2..4 tokens (its SIGMOID is node returned + 7), or -1
 +int ggml_cuda_gdn_conv_front_q8gb_chain(const ggml_cgraph * cgraph, const ggml_cuda_gdn_conv_match & m);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 8727415d04..3d08727cf1 100644
+index 9fd9958c83..d122048b70 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -15188,6 +15188,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -15331,6 +15331,11 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                  break;
              }
          }
@@ -303,7 +303,7 @@ index 8727415d04..3d08727cf1 100644
          for (int i = 0; i < cgraph->n_nodes; ++i) {
              // The shared-expert gate chain folded into the combine+mix (ggml_cuda_hc_shexp_fold_try_fuse): its inputs
              // (y, x, r) are read by the combine, so they stay alive until it and cannot alias the combine's output.
-@@ -15279,6 +15284,22 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -15422,6 +15427,22 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                          params->add_alloc_dep(params->user_data, cgraph->nodes[i], until);
                          params->add_alloc_dep(params->user_data, root_of(cgraph->nodes[fa]->src[1]), until);
                      }
@@ -327,7 +327,7 @@ index 8727415d04..3d08727cf1 100644
                      if (ggml_tensor * until = ggml_cuda_gdn_conv_gate_beta_hold_until(cgraph, gm)) {
                          params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(gm.x_root), until);
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index fbf1f4c9e1..9a08f424e9 100644
+index a3fc98528b..f39f08029a 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -10,6 +10,7 @@
@@ -338,7 +338,7 @@ index fbf1f4c9e1..9a08f424e9 100644
  
  #include <cstdint>
  #include <map>
-@@ -2486,19 +2487,6 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -2489,19 +2490,6 @@ void ggml_cuda_mul_mat_vec_q(
          ne03,              ne3,           s03, s13,              s3,               ids_stride, stream);
  }
  
@@ -358,7 +358,7 @@ index fbf1f4c9e1..9a08f424e9 100644
  // Fused SSM gate/beta projections: two Q8_0 matmuls over the same input, plus
  // the gating chain. gate = softplus(alpha*x + dt) * a; beta = sigmoid(beta*x).
  // Grid: (nrows, 1), block: (warp_size, nwarps), nwarps per row. Each workgroup
-@@ -2510,67 +2498,15 @@ static __global__ void ssm_gate_beta_fused_q8_0(
+@@ -2513,67 +2501,15 @@ static __global__ void ssm_gate_beta_fused_q8_0(
          const float * dt, const float * ssm_a,
          float * dst_gate, float * dst_beta,
          const int nrows, const int ncols_x, const int stride_col_y) {
@@ -429,7 +429,7 @@ index fbf1f4c9e1..9a08f424e9 100644
      GGML_ASSERT(src0_alpha->type == GGML_TYPE_Q8_0 && src0_beta->type == GGML_TYPE_Q8_0);
      GGML_ASSERT(src1->type == GGML_TYPE_F32 && dst_gate->type == GGML_TYPE_F32 && dst_beta->type == GGML_TYPE_F32);
      GGML_ASSERT(src0_alpha->ne[0] == src0_beta->ne[0] && src0_alpha->ne[1] == src0_beta->ne[1]);
-@@ -2630,6 +2566,22 @@ void ggml_cuda_op_ssm_gate_beta(
+@@ -2633,6 +2569,22 @@ void ggml_cuda_op_ssm_gate_beta(
      const dim3 block_dims(32, nwarps);
      const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, stream);
      const int stride_col_y = ne10_padded / QK8_1;
@@ -452,7 +452,7 @@ index fbf1f4c9e1..9a08f424e9 100644
      const auto launch = [&](auto nwarps_c, auto ncols_c) {
          constexpr int NW = decltype(nwarps_c)::value;
          constexpr int NC = decltype(ncols_c)::value;
-@@ -3774,7 +3726,7 @@ bool ggml_cuda_gate_beta_merged_pattern(const ggml_cgraph * cgraph, int i) {
+@@ -3777,7 +3729,7 @@ bool ggml_cuda_gate_beta_merged_pattern(const ggml_cgraph * cgraph, int i) {
  }
  
  int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i,
@@ -461,7 +461,7 @@ index fbf1f4c9e1..9a08f424e9 100644
      static const bool fuse_verify = [] { const char * e = getenv("GGML_CUDA_FUSE_GATE_BETA_VERIFY"); return e == nullptr || atoi(e) != 0; }();
      if (!ggml_cuda_gate_beta_merged_pattern(cgraph, i)) {
          return 0;
-@@ -3833,6 +3785,9 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
+@@ -3836,6 +3788,9 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
                               ggml_cuda_mmvf_block_size(W->ne[0], cc, warp_size) != 256)) {
          return 0;
      }
@@ -471,7 +471,7 @@ index fbf1f4c9e1..9a08f424e9 100644
      if (W->type == GGML_TYPE_Q8_0) {
          // the plain merged MUL_MAT's mmvq launch: decode, and the verify band unless GGML_CUDA_FUSE_GATE_BETA_VERIFY=0;
          // a batch the few-row MMQ would take is not that launch
-@@ -3840,6 +3795,20 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
+@@ -3843,6 +3798,20 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
                  !ggml_cuda_should_use_mmvq(W->type, cc, T)) {
              return 0;
          }
