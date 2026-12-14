@@ -908,7 +908,7 @@ index 872e41ac91..db5475faf0 100644
      }
      CUDA_CHECK(cudaEventRecord((cudaEvent_t) ev->context, s));
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 303b75306d..533499b762 100644
+index 8b47e470dd..1e2445ef33 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1124,6 +1124,15 @@ llama_context::llama_context(

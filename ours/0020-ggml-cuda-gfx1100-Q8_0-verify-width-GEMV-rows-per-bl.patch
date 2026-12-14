@@ -42,10 +42,10 @@ index d634249bbe..9931acf6ce 100644
              mmvq_rdna3_misc_rpb(type, ncols_dst) > 1) {
          return mmvq_rdna3_misc_rpb(type, ncols_dst);
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index b92a1568ad..a4423bd128 100644
+index 36324f4961..fbf1f4c9e1 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1862,8 +1862,11 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1863,8 +1863,11 @@ static void mul_mat_vec_q_switch_ncols_dst(
                      // RDNA3_0 Q4_K: GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB, Q6_K: 2)
                      const int rpb_w = calc_rows_per_block_weight(type, c_ncols_dst, table_id, false,
                          calc_nwarps_weight(type, c_ncols_dst, table_id, long_k, small_m));

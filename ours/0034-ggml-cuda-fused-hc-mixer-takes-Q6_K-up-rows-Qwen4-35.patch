@@ -27,10 +27,10 @@ the chain 0.0236 (the Q8_0 mixer vs its chain on UD-Q4_K_XL: 0.0226).
  4 files changed, 74 insertions(+), 31 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 7dffdaa8b8..429cac7164 100644
+index 764729c61c..7dd2ff07f9 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -16606,7 +16606,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -16620,7 +16620,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                      op->type == GGML_TYPE_F32;
              }
              return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
@@ -44,10 +44,10 @@ index 7dffdaa8b8..429cac7164 100644
                  op->type == GGML_TYPE_F32;
          case GGML_OP_HC_COMBINE:
 diff --git a/ggml/src/ggml-cuda/hc-mix.cu b/ggml/src/ggml-cuda/hc-mix.cu
-index 397a96f0e1..01bb556871 100644
+index 4e7d2bcb89..64485746ec 100644
 --- a/ggml/src/ggml-cuda/hc-mix.cu
 +++ b/ggml/src/ggml-cuda/hc-mix.cu
-@@ -1432,9 +1432,15 @@ static __global__ void __launch_bounds__(512, 1) hc_mix_up_collapse_q8_rows(
+@@ -1433,9 +1433,15 @@ static __global__ void __launch_bounds__(512, 1) hc_mix_up_collapse_q8_rows(
  // QV (RDNA3_0/RDNA4): v = silu(lo/hc) and its Q8_1 are computed here from the raw lo rows (lo, packed at 8*32 per token)
  // instead of by the finisher blocks of the down launch -- the finisher's arithmetic verbatim, one warp per q8_1
  // group -- so the down launch ends without its counter / reload tail and the lo loads overlap the weight fetch.
@@ -65,7 +65,7 @@ index 397a96f0e1..01bb556871 100644
          const int n_embd, const int hc, const float inv_hc,
          const int64_t xn_stride_t, const int64_t dst_stride_t, block_q8_1 * q8, const int64_t q8_stride_t,
          const float * lo = nullptr) {
-@@ -1474,16 +1480,18 @@ static __global__ void __launch_bounds__(512, 1) hc_mix_up_collapse_q8_rows8(
+@@ -1475,16 +1481,18 @@ static __global__ void __launch_bounds__(512, 1) hc_mix_up_collapse_q8_rows8(
          }
      }
  
@@ -91,7 +91,7 @@ index 397a96f0e1..01bb556871 100644
      }
      if constexpr (QV) {
          // hc_mix_down_dots_mt's finisher verbatim, into the block's copy of y_v
-@@ -1516,20 +1524,33 @@ static __global__ void __launch_bounds__(512, 1) hc_mix_up_collapse_q8_rows8(
+@@ -1517,20 +1525,33 @@ static __global__ void __launch_bounds__(512, 1) hc_mix_up_collapse_q8_rows8(
  
  #pragma unroll
      for (int t = 0; t < NT; ++t) {
@@ -135,7 +135,7 @@ index 397a96f0e1..01bb556871 100644
          wa += ggml_cuda_shfl_xor(wa, 2, 32);
          wa += ggml_cuda_shfl_xor(wa, 1, 32);
          if (p == 0) {
-@@ -2125,7 +2146,7 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
+@@ -2126,7 +2147,7 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
      GGML_ASSERT(x->type        == GGML_TYPE_F32);
      GGML_ASSERT(w_norm->type   == GGML_TYPE_F32);
      GGML_ASSERT(w_down->type   == GGML_TYPE_Q8_0);
@@ -144,7 +144,7 @@ index 397a96f0e1..01bb556871 100644
      GGML_ASSERT(w_inject == nullptr || w_inject->type == GGML_TYPE_F32 || w_inject->type == GGML_TYPE_Q8_0);
      GGML_ASSERT(dst->type      == GGML_TYPE_F32);
  
-@@ -2288,9 +2309,12 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
+@@ -2289,9 +2310,12 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
      // with lane = 4*kblock + phase, which is also how the rpb-16 reference blocks of hc_mix_up_collapse_q8 reduce them
      // (items 8*warp + g and 8*warp + g + 64 -> rows warp and warp + 8), so the gates, the mixed row and its Q8_1 are
      // bit-identical to the generic path (hc_mix_up_silu_dot<8, 8> + collapse).
@@ -159,7 +159,7 @@ index 397a96f0e1..01bb556871 100644
      // the preload / fused instantiations are MAXI 3 (ceil(160 / 32*vdr) is 5/3/2/1 for vdr 1/2/4/8, so 4 is
      // unreachable today, but the MAXI-4 instantiation must not be the one a future VDR silently lands on)
      const bool maxi_ok    = maxi_up <= 3;
-@@ -2305,7 +2329,12 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
+@@ -2306,7 +2330,12 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
  #else
      constexpr bool up_rows_arm = true;
  #endif
@@ -173,7 +173,7 @@ index 397a96f0e1..01bb556871 100644
      // up + collapse in one launch (hc_mix_up_collapse_q8; GGML_CUDA_HC_UP_FUSE 1/2/3 = S 4/2/1 sub-blocks, default 1,
      // 0 = the two launches) and the F32 inject rows on the down-dots grid (GGML_CUDA_HC_INJECT_DOWN=0: their own small
      // launch instead).  gfx1201, UD-IQ4_XS 4-token sites: up 17.6 + collapse_inject 5.6 + down 12.9 -> 18.5 + 13.4 us
-@@ -2338,9 +2367,9 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
+@@ -2339,9 +2368,9 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
                  "lowrank256-rows8", "lowrank256-emulated", "band320-fused", "band320-unfused",
                  "silu-dot16", "silu-dot-generic"
              };
@@ -185,7 +185,7 @@ index 397a96f0e1..01bb556871 100644
                            (int) hc_pipe, kn2 ? 2 : 0, (int) pfc, bpr256 ? 256 : 0, (int) pf, (int) qv);
          }
      }
-@@ -2435,7 +2464,8 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
+@@ -2436,7 +2465,8 @@ static void ggml_cuda_op_hc_mix_q8(ggml_backend_cuda_context & ctx, ggml_tensor
          } } while (0)
          if (k1 && up_rows) {
              const ggml_cuda_kernel_launch_params lp = {block_nums, dim3(32, 16), smem, stream};
@@ -195,7 +195,7 @@ index 397a96f0e1..01bb556871 100644
              switch (n_tokens) {
                  case 1: HC_UP_ROWS8(1); break;
                  case 2: HC_UP_ROWS8(2); break;
-@@ -2619,7 +2649,7 @@ bool ggml_cuda_hc_combine_mix_fusable(const ggml_tensor * comb, const ggml_tenso
+@@ -2620,7 +2650,7 @@ bool ggml_cuda_hc_combine_mix_fusable(const ggml_tensor * comb, const ggml_tenso
      const int     hc       = ggml_get_op_params_i32(comb, 0);
      // the Q8_0 mixer's counterpart of the BF16 arm (the fusion itself is GGML_CUDA_FUSE_HC_COMBINE_MIX, one switch
      // for both weight classes): hc_mix_combine_rms_gamma_q8, within the Q8_0 op's band

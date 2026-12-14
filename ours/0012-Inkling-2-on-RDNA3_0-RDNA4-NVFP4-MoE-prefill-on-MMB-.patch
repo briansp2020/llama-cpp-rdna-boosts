@@ -197,10 +197,10 @@ LLAMA_INKLING_LEVEL_ORDER=0 turns it off.
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cuh
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 59f9ba44a0..d9ddcd7ffb 100644
+index 2c9294aa97..3aba4480f0 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -3353,12 +3353,14 @@ static inline bool ggml_cuda_hc_post_rms_debug() {
+@@ -3170,12 +3170,14 @@ bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct ggml_tens
  
  // Fusion-window alias check (defined in ggml-cuda.cu): true when none of the output nodes alias
  // an input that is not produced inside the window.  Shared by the extracted fusion helpers.
@@ -216,7 +216,7 @@ index 59f9ba44a0..d9ddcd7ffb 100644
  
  // Whether a dense MUL_MAT over a quantized src0 will run as MMQ (defined in ggml-cuda.cu).
  bool ggml_cuda_mul_mat_takes_mmq(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst);
-@@ -3513,6 +3515,15 @@ struct ggml_cuda_mm_fusion_args_device {
+@@ -3289,6 +3291,15 @@ struct ggml_cuda_mm_fusion_args_device {
      // RDNA2, mul_mat_vec_q_moe: walk the K-blocks once with the rows of a block side by side instead of one
      // (row, K-block) item at a time (set by the launch; GGML_CUDA_MOE_ROWS_ABREAST=0: off)
      bool moe_rows_abreast = false;
@@ -260,10 +260,10 @@ index 99a1fb618c..26197865e5 100644
      int parallel_blocks = max_blocks_per_sm;
  
 diff --git a/ggml/src/ggml-cuda/fattn-tile.cuh b/ggml/src/ggml-cuda/fattn-tile.cuh
-index 6a1ff571a1..60b56ba778 100644
+index f71d3bafab..0b5d3df237 100644
 --- a/ggml/src/ggml-cuda/fattn-tile.cuh
 +++ b/ggml/src/ggml-cuda/fattn-tile.cuh
-@@ -819,12 +819,68 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+@@ -820,12 +820,68 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
  
      float KQ_acc[nbatch_fa/(np*warp_size) * cpw] = {0.0f}; // Accumulators for KQ matrix multiplication.
  
@@ -332,7 +332,7 @@ index 6a1ff571a1..60b56ba778 100644
      }
      if (nbatch_K_last > 0) {
          constexpr int k_KQ_0 = DKQ - nbatch_K_last;
-@@ -875,6 +931,17 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+@@ -876,6 +932,17 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
                      KQ_max_new[jc0] = fmaxf(KQ_max_new[jc0], KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0] + FATTN_KQ_MAX_OFFSET);
                  }
              }
@@ -350,7 +350,7 @@ index 6a1ff571a1..60b56ba778 100644
          } else {
  #pragma unroll
              for (int i_KQ_0 = 0; i_KQ_0 < nbatch_fa; i_KQ_0 += np*warp_size) {
-@@ -1065,6 +1132,47 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+@@ -1066,6 +1133,47 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
                      }
                  }
              }
@@ -398,7 +398,7 @@ index 6a1ff571a1..60b56ba778 100644
          } else
  #ifdef FAST_FP16_AVAILABLE
          {
-@@ -1140,9 +1248,23 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+@@ -1141,9 +1249,23 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
  #pragma clang diagnostic push
  #pragma clang diagnostic ignored "-Wpass-failed"
  #endif // __clang__
@@ -423,7 +423,7 @@ index 6a1ff571a1..60b56ba778 100644
  static __global__ void flash_attn_tile(
          const float2 * Q_ptr,
          [[maybe_unused]] const char * Q_h2_ptr,
-@@ -1236,12 +1358,30 @@ static __global__ void flash_attn_tile(
+@@ -1237,12 +1359,30 @@ static __global__ void flash_attn_tile(
  
      // In this kernel Q, K, V are matrices while i, j, k are matrix indices.
  
@@ -458,7 +458,7 @@ index 6a1ff571a1..60b56ba778 100644
      const int32_t * rows = use_sparse ? KV_max + list*ne11 :
          use_kv_rows ? KV_rows_ptr + int64_t(sequence)*ne11 : nullptr;
      __builtin_assume(!use_kv_rows || rows != nullptr);
-@@ -1432,19 +1572,19 @@ static __global__ void flash_attn_tile(
+@@ -1433,19 +1573,19 @@ static __global__ void flash_attn_tile(
  
      // Main loop over KV cache:
      const int k_VKQ_max = use_sparse ? KV_max[int64_t(gridDim.x)*ne33*ne11 + list] :
@@ -482,7 +482,7 @@ index 6a1ff571a1..60b56ba778 100644
          while (k_VKQ_0 < k_VKQ_max - nbatch_fa) {
              const int k_VKQ_0_cur = k_VKQ_0;
              k_VKQ_0 += gridDim.y*nbatch_fa;
-@@ -1472,7 +1612,7 @@ static __global__ void flash_attn_tile(
+@@ -1473,7 +1613,7 @@ static __global__ void flash_attn_tile(
          // always checked its tail).  The checked form used to run for the whole loop and spilled
          // registers on gfx1030, which is why this branch avoided it -- as a single tail tile its cost
          // is measured in TODO 72.  Every other target keeps this branch as it was.
@@ -491,7 +491,7 @@ index 6a1ff571a1..60b56ba778 100644
              if (kq_blocks != nullptr && fattn_kq_group_masked(kq_blocks_tile, k_VKQ_0/nbatch_fa, nbatch_fa)) {
                  continue;
              }
-@@ -1571,7 +1711,7 @@ static __global__ void flash_attn_tile(
+@@ -1572,7 +1712,7 @@ static __global__ void flash_attn_tile(
      }
  
      // Attention sink: adjust KQ max and sum only for the first of all parallel blocks:
@@ -500,7 +500,7 @@ index 6a1ff571a1..60b56ba778 100644
  #pragma unroll
          for (int jc0 = 0; jc0 < cpw; ++jc0) {
              const int jc = jc0 + (threadIdx.y/np)*cpw;
-@@ -1602,7 +1742,7 @@ static __global__ void flash_attn_tile(
+@@ -1603,7 +1743,7 @@ static __global__ void flash_attn_tile(
  
          const float rowsum = gridDim.y == 1 ? KQ_sum[jc0] : 1.0f;
  
@@ -509,7 +509,7 @@ index 6a1ff571a1..60b56ba778 100644
  
  #ifdef FAST_FP16_AVAILABLE
          if constexpr (!use_bf16) {
-@@ -1786,16 +1926,30 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
+@@ -1787,16 +1927,30 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
      // Limit indexed bias tile widths to avoid spilling registers on AMD (upstream #33063); the
      // consumer path always reads max_cols == 64 here, so its dispatch is unchanged.
      constexpr int max_cols = !bias_indexed ? 64 : DKQ == 64 ? 32 : use_kv_rows ? 16 : 8;
@@ -544,10 +544,10 @@ index 6a1ff571a1..60b56ba778 100644
          }
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 6e0d179771..a30e259874 100644
+index b56cdb3bf4..e22f4fdd83 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -42,6 +42,7 @@
+@@ -43,6 +43,7 @@
  #include "ggml-cuda/getrows.cuh"
  #include "ggml-cuda/im2col.cuh"
  #include "ggml-cuda/inkling2.cuh"
@@ -555,7 +555,7 @@ index 6e0d179771..a30e259874 100644
  #include "ggml-cuda/mmf.cuh"
  #include "ggml-cuda/mmb.cuh"
  #include "ggml-cuda/moe-expert-cache.h"
-@@ -887,7 +888,8 @@ bool ggml_cuda_check_fusion_memory_ranges(const ggml_cgraph * cgraph,
+@@ -888,7 +889,8 @@ bool ggml_cuda_check_fusion_memory_ranges(const ggml_cgraph * cgraph,
                                                   const int           node_count,
                                                   const int *         out_nodes,
                                                   const int           out_count,
@@ -565,7 +565,7 @@ index 6e0d179771..a30e259874 100644
      auto nodes_overlap = [&](const ggml_tensor * a, const ggml_tensor * b) {
          const int64_t a_start = (int64_t) a->data;
          const int64_t a_end   = a_start + ggml_backend_buft_get_alloc_size(a->buffer->buft, a);
-@@ -920,7 +922,7 @@ bool ggml_cuda_check_fusion_memory_ranges(const ggml_cgraph * cgraph,
+@@ -921,7 +923,7 @@ bool ggml_cuda_check_fusion_memory_ranges(const ggml_cgraph * cgraph,
              for (int src_idx = 0; src_idx < GGML_MAX_SRC; ++src_idx) {
                  const ggml_tensor * src = cgraph->nodes[j]->src[src_idx];
  
@@ -574,7 +574,7 @@ index 6e0d179771..a30e259874 100644
                      continue;
                  }
  
-@@ -2887,12 +2889,28 @@ static int ggml_cuda_try_fuse_depth_mix(ggml_backend_cuda_context * cuda_ctx, gg
+@@ -2888,12 +2890,28 @@ static int ggml_cuda_try_fuse_depth_mix(ggml_backend_cuda_context * cuda_ctx, gg
      }
  
      const int out = i + n - 1;
@@ -605,7 +605,7 @@ index 6e0d179771..a30e259874 100644
      return n - 1;
  }
  
-@@ -2915,7 +2933,17 @@ static void loop_ctrl_msg_view_trace(int64_t ne, int64_t T) {
+@@ -2916,7 +2934,17 @@ static void loop_ctrl_msg_view_trace(int64_t ne, int64_t T) {
  // MUL_MAT(gain) -> TANH -> MUL(msg) -> ADD
  // cont_idx >= 0: the message is CONT(VIEW) at node cont_idx (a column of the depth mix output, before the controller with
  // only views between); the controller reads that column in place and the CONT is skipped
@@ -624,7 +624,7 @@ index 6e0d179771..a30e259874 100644
      static constexpr ggml_op ops[] = {
          GGML_OP_CONCAT, GGML_OP_RMS_NORM, GGML_OP_RESHAPE, GGML_OP_MUL_MAT, GGML_OP_MUL_MAT, GGML_OP_UNARY, GGML_OP_MUL, GGML_OP_SUB,
          GGML_OP_MUL_MAT, GGML_OP_UNARY, GGML_OP_MUL, GGML_OP_ADD,
-@@ -2987,6 +3015,7 @@ static int ggml_cuda_try_fuse_loop_ctrl(ggml_backend_cuda_context * cuda_ctx, gg
+@@ -2988,6 +3016,7 @@ static int ggml_cuda_try_fuse_loop_ctrl(ggml_backend_cuda_context * cuda_ctx, gg
      const float * msg_data = (const float *) msg->data;
      int64_t       msg_s0   = 1;
      int64_t       msg_s1   = msg->nb[1]/sizeof(float);
@@ -632,7 +632,7 @@ index 6e0d179771..a30e259874 100644
      if (cont_idx >= 0) {
          // msg = RESHAPE(CONT(VIEW(messages))), read by the CONCAT's RESHAPE and the gain MUL only; the view is
          // [1, ne, T] F32 with any element and token strides
-@@ -3015,10 +3044,130 @@ static int ggml_cuda_try_fuse_loop_ctrl(ggml_backend_cuda_context * cuda_ctx, gg
+@@ -3016,10 +3045,130 @@ static int ggml_cuda_try_fuse_loop_ctrl(ggml_backend_cuda_context * cuda_ctx, gg
          msg_s0   = view->nb[1]/sizeof(float);
          msg_s1   = view->nb[2]/sizeof(float);
          loop_ctrl_msg_view_trace(ne, T);
@@ -765,7 +765,7 @@ index 6e0d179771..a30e259874 100644
  }
  
  // CONT(VIEW) -> [views] -> the loop controller reading it as its message: the controller reads the view, no copy.
-@@ -3391,6 +3540,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+@@ -3392,6 +3541,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
              if (int n = ggml_cuda_try_fuse_short_conv(cuda_ctx, cgraph, i)) {
                  return n;
              }
@@ -775,7 +775,7 @@ index 6e0d179771..a30e259874 100644
              if (int n = ggml_cuda_try_fuse_loop_ctrl(cuda_ctx, cgraph, i)) {
                  return n;
              }
-@@ -3398,6 +3550,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+@@ -3399,6 +3551,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
          case GGML_OP_RMS_NORM:
              return ggml_cuda_try_fuse_depth_mix(cuda_ctx, cgraph, i);
          case GGML_OP_CONT:
@@ -785,7 +785,7 @@ index 6e0d179771..a30e259874 100644
              return ggml_cuda_try_fuse_loop_ctrl_msg_view(cuda_ctx, cgraph, i);
          case GGML_OP_MUL:
          case GGML_OP_L2_NORM:
-@@ -3406,6 +3561,8 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+@@ -3407,6 +3562,8 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
              return ggml_cuda_try_fuse_situ(cuda_ctx, cgraph, i);
          case GGML_OP_FILL:
              return ggml_cuda_try_fuse_fill_pad(cuda_ctx, cgraph, i);
@@ -794,7 +794,7 @@ index 6e0d179771..a30e259874 100644
          default:
              return 0;
      }
-@@ -3455,6 +3612,250 @@ static bool ggml_cuda_glu_alias_only_weight_copy(const ggml_cgraph * cgraph, int
+@@ -3456,6 +3613,250 @@ static bool ggml_cuda_glu_alias_only_weight_copy(const ggml_cgraph * cgraph, int
      return true;
  }
  
@@ -1045,7 +1045,7 @@ index 6e0d179771..a30e259874 100644
  // Consecutive GET_ROWS that gather rows with the SAME index tensor (the rs_replay GDN layer's pending-input gathers, pk / pv /
  // pgb, all on s_copy): one launch copies every member's rows, as k_get_rows_float does each (a plain F32 copy, bit-identical).
  // Only view / no-op / empty nodes may sit between members (an empty FILL is a rollback state that is not cleared this step; a
-@@ -4113,6 +4514,16 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -4114,6 +4515,16 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      // inside the MUL_MAT_ID launch), and the gate+up pair folds.  So a scaled node runs the pair folds and NOTHING
      // else: every other arm -- the ones between here and the pair folds in the normal flow, and everything after them
      // -- is skipped for it.  A model without weight scales never reaches any of this.
@@ -1063,10 +1063,10 @@ index 6e0d179771..a30e259874 100644
          return ggml_cuda_gate_up_pair_try_fuse(cuda_ctx, cgraph, i);
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 8d25cc9941..d693889d86 100644
+index c83a449d9b..cfbfd6ec9b 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -30,6 +30,7 @@
+@@ -31,6 +31,7 @@
  #include "ggml-cuda/diag.cuh"
  #include "ggml-cuda/fattn.cuh"
  #include "ggml-cuda/fp8.cuh"
@@ -1074,7 +1074,7 @@ index 8d25cc9941..d693889d86 100644
  #include "ggml-cuda/fattn-qsa.cuh"
  #include "ggml-cuda/indexer-topk.cuh"
  #include "ggml-cuda/kv-pool.cuh"
-@@ -11592,6 +11593,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -11606,6 +11607,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
      // from a per-type number of src1 columns up to 24, few-row MMQ is faster than MMVF (F8_E4M3), MMVQ and MMQ
      const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);
      if (!use_mmq_few && ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11_mmvf, /*mul_mat_id =*/ false)) {
@@ -1085,7 +1085,7 @@ index 8d25cc9941..d693889d86 100644
          // The custom vector kernel can be used over batched cuBLAS GEMM.
          // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
          MMB_T(ggml_cuda_mul_mat_vec_f(ctx, src0, src1, nullptr, dst), 1);
-@@ -11817,8 +11822,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -11831,8 +11836,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
              const int mmvq_mmid_max = get_mmvq_mmid_max_batch(src0->type, cc);
              if (ne2 <= mmvq_mmid_max) {
                  moe_cache_prefill_resolve(src0, ctx.device, ctx.stream(), false, nullptr, nullptr, nullptr, nullptr);
@@ -1099,7 +1099,7 @@ index 8d25cc9941..d693889d86 100644
                  ggml_cuda_mul_mat_vec_q(ctx, src0, src1, ids, dst, fold ? &fusion : nullptr);
                  return fold;
              }
-@@ -11844,6 +11852,14 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -11858,6 +11866,14 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
  
          if (ggml_cuda_mmb_supported_mmid(src0, src1, ids, dst)) {
              moe_cache_prefill_resolve(src0, ctx.device, ctx.stream(), false, nullptr, nullptr, nullptr, nullptr);
@@ -1629,10 +1629,10 @@ index 356d83030e..94dc1f71fa 100644
  // FILL and the independent PAD after it as one launch (Inkling attention sinks + the padded relative-bias table)
  void ggml_cuda_op_fill_pad(ggml_backend_cuda_context & ctx, const ggml_tensor * fill, const ggml_tensor * pad);
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index 727657ec54..cce11b50d6 100644
+index 26f5138b57..d62b840bfc 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
-@@ -43,6 +43,10 @@ typedef short mmb_f16_frag_t  __attribute__((ext_vector_type(16)));
+@@ -44,6 +44,10 @@ typedef short mmb_f16_frag_t  __attribute__((ext_vector_type(16)));
  #define mmb_ld_frag(p, hi) (__builtin_bit_cast(mmb_frag_t, (uint4[2]){*reinterpret_cast<const uint4 *>(p), *reinterpret_cast<const uint4 *>((p) + 8)}))
  #endif
  constexpr int MMB_BK = 64, MMB_NT = 256, MMB_LDS_STRIDE = MMB_BK + 8;
@@ -1643,7 +1643,7 @@ index 727657ec54..cce11b50d6 100644
  
  __device__ __forceinline__ uint16_t mmb_f2bf(float f) { uint32_t u = __float_as_uint(f); u += 0x7fffu + ((u >> 16) & 1u); return (uint16_t)(u >> 16); }
  // RNE float->bf16.  `v_cvt_pk_bf16_f32` does not exist on gfx11, and `__bf16` lowers to a
-@@ -437,6 +441,27 @@ __device__ __forceinline__ float mmb_s8(const uint32_t x, const int j) { return
+@@ -438,6 +442,27 @@ __device__ __forceinline__ float mmb_s8(const uint32_t x, const int j) { return
  __device__ __forceinline__ uint32_t mmb_pack2_exact(float a, float b) {
      return __builtin_amdgcn_perm(__float_as_uint(a), __float_as_uint(b), 0x03020706u);  // as mmb_pack2: a low, b high
  }
@@ -1671,7 +1671,7 @@ index 727657ec54..cce11b50d6 100644
  
  // ggml_cuda_ue4m3_to_fp32 without branches (the same values for all 256 codes): exponent field e, mantissa m;
  // e > 0: (1 + m/8) * 2^(e-7) / 2 built as fp32 bits, e == 0: m * 2^-10 (exact), 0x7F (NaN) -> 0.
-@@ -844,10 +869,29 @@ __device__ __forceinline__ void mmb_store_tile(const v8f & acc, float * __restri
+@@ -845,10 +870,29 @@ __device__ __forceinline__ void mmb_store_tile(const v8f & acc, float * __restri
      }
      __syncthreads();
  }
@@ -1703,7 +1703,7 @@ index 727657ec54..cce11b50d6 100644
      constexpr int WAVES_M = BM / WTM, TM = WTM / 16, TN = WTN / 16;
      constexpr int A_ITEMS = (BM + MMB_NT - 1) / MMB_NT;
      // WTYPE 5 (IQ3_S): when BM < MMB_NT the row-per-thread A mapping leaves warps idle, so the
-@@ -937,6 +981,186 @@ __device__ __forceinline__ void mmb_tile_gemm(const uint8_t * __restrict__ Wbase
+@@ -938,6 +982,186 @@ __device__ __forceinline__ void mmb_tile_gemm(const uint8_t * __restrict__ Wbase
  #pragma unroll
      for (int j = 0; j < TN; ++j) jact[j] = !TAIL || (wn * WTN + j * 16) < n_cols;   // whole fragments past the valid columns are never stored
      const int nks = K / MMB_BK;
@@ -1890,7 +1890,7 @@ index 727657ec54..cce11b50d6 100644
      load_regs(0); store_lds_a(0, 0); store_lds_b(0); __syncthreads();
      for (int ks = 0; ks < nks; ++ks) {
          if (ks + 1 < nks) load_regs(ks + 1);
-@@ -970,6 +1194,81 @@ __device__ __forceinline__ void mmb_tile_gemm(const uint8_t * __restrict__ Wbase
+@@ -971,6 +1195,81 @@ __device__ __forceinline__ void mmb_tile_gemm(const uint8_t * __restrict__ Wbase
              __syncthreads();
          }
      }
@@ -1972,7 +1972,7 @@ index 727657ec54..cce11b50d6 100644
      // epilogue through LDS (per-wave 1 KB stage in the now-free A/B tile area); tiles are 16 rows, a_rows is a
      // multiple of 32 in this model, so whole tiles are either valid or beyond a_rows
      float * stg = (float *)((BN * MMB_LDS_STRIDE * 2 >= MMB_NT / 32 * 1024) ? Bs : As) + wave * 256;
-@@ -978,7 +1277,16 @@ __device__ __forceinline__ void mmb_tile_gemm(const uint8_t * __restrict__ Wbase
+@@ -979,7 +1278,16 @@ __device__ __forceinline__ void mmb_tile_gemm(const uint8_t * __restrict__ Wbase
          const int ml = wm * WTM + i * 16; const bool ok = ml < a_rows;
  #pragma unroll
          for (int j = 0; j < TN; ++j) {
@@ -1990,7 +1990,7 @@ index 727657ec54..cce11b50d6 100644
              else { __syncthreads(); __syncthreads(); }
          }
      }
-@@ -1104,22 +1412,122 @@ hc_gate_mix_kernel(const uint8_t * __restrict__ W, const uint16_t * __restrict__
+@@ -1105,22 +1413,122 @@ hc_gate_mix_kernel(const uint8_t * __restrict__ W, const uint16_t * __restrict__
      }
  }
  
@@ -2121,7 +2121,7 @@ index 727657ec54..cce11b50d6 100644
  }
  
  template <int BM, int BN, int WTM, int WTN, int WTYPE, bool TAIL, bool DBUF, bool DBUF2, typename XRowFn, typename DRowFn>
-@@ -1469,7 +1877,9 @@ static void mmb_tiny_m_launch(const void * W, const float * Xf, const bool xh, f
+@@ -1470,7 +1878,9 @@ static void mmb_tiny_m_launch(const void * W, const float * Xf, const bool xh, f
      CUDA_CHECK(cudaGetLastError());
  }
  
@@ -2132,7 +2132,7 @@ index 727657ec54..cce11b50d6 100644
  __global__ void __launch_bounds__(MMB_NT, 2)
  mmb_f32split_kernel(const float * __restrict__ W, const float * __restrict__ X, float * __restrict__ D, const int M, const int K, const int T) {
      constexpr int BKs = 32, LS = BKs + 8, WAVES_M = BM / WTM, TM = WTM / 16, TN = WTN / 16;
-@@ -1484,6 +1894,57 @@ mmb_f32split_kernel(const float * __restrict__ W, const float * __restrict__ X,
+@@ -1485,6 +1895,57 @@ mmb_f32split_kernel(const float * __restrict__ W, const float * __restrict__ X,
  #pragma unroll
              for (int e = 0; e < 8; ++e) acc[i][j][e] = 0.f;
      constexpr int A_CH = BM * BKs / 4, B_CH = BN * BKs / 4;
@@ -2190,7 +2190,7 @@ index 727657ec54..cce11b50d6 100644
      for (int k0 = 0; k0 < K; k0 += BKs) {
          for (int idx = tid; idx < A_CH; idx += MMB_NT) { const int row = idx >> 3, c4 = (idx & 7) * 4; const int m = m0 + row;
              float4 v = make_float4(0.f,0.f,0.f,0.f); if (m < M) v = *(const float4 *)(W + (size_t) m * K + k0 + c4);
-@@ -3825,6 +4286,20 @@ void ggml_cuda_mul_mat_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -4400,6 +4861,20 @@ void ggml_cuda_mul_mat_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor *
              return;
          }
          static const bool two = [] { const char * e = getenv("LLAMA_MMB_F32SPLIT"); return e && atoi(e) >= 2; }();
@@ -2211,7 +2211,7 @@ index 727657ec54..cce11b50d6 100644
          // On RDNA3/4 HIP, multiProcessorCount (nsm) reports WGPs (2 CUs each), so nsm*2 is the CU count (e.g. 32 WGPs = 64 CUs on R9700).
          const int nsm   = ggml_cuda_info().devices[ctx.device].nsm;
          const int gx128 = (M + 127) / 128;
-@@ -4035,7 +4510,39 @@ bool ggml_cuda_hc_gate_mix(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -4610,7 +5085,39 @@ bool ggml_cuda_hc_gate_mix(ggml_backend_cuda_context & ctx, const ggml_tensor *
  static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gsmall, cudaStream_t stream,
          const uint8_t * W, const size_t eb, const uint16_t * xhp, float * D, uint16_t * Dh, const bool store_f32,
          const int32_t * ids_src, const int32_t * ids_dst, const int32_t * bounds,
@@ -2252,7 +2252,7 @@ index 727657ec54..cce11b50d6 100644
      if (w->type == GGML_TYPE_Q4_K) {
          mmb_routed_kernel<128, 128, 32, 64, 3><<<gbig,   MMB_NT, 0, stream>>>(W, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_big,   M, K);
          mmb_routed_kernel<128,  32, 32, 16, 3><<<gsmall, MMB_NT, 0, stream>>>(W, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_small, M, K);
-@@ -4093,7 +4600,78 @@ static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gs
+@@ -4668,7 +5175,78 @@ static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gs
      }
  }
  
@@ -2331,7 +2331,7 @@ index 727657ec54..cce11b50d6 100644
      cudaStream_t stream = ctx.stream();
      const int K = (int) src0->ne[0], M = (int) src0->ne[1], E = (int) src0->ne[2];
      const int ne11 = (int) src1->ne[1], T = (int) src1->ne[2], n_used = (int) ids->ne[0];
-@@ -4102,23 +4680,37 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -4677,23 +5255,37 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
  
      const uint16_t * xhp = mmb_bf16_activation(ctx, src1, (size_t) n_rows_x * K, stream);
  
@@ -2375,7 +2375,7 @@ index 727657ec54..cce11b50d6 100644
      ggml_cuda_pool_alloc<uint32_t> desc_big(ctx.pool(), nbig_max);
      ggml_cuda_pool_alloc<uint32_t> desc_small(ctx.pool(), nsmall_max);
      mmb_build_desc2<<<1, 1024, 0, stream>>>(bounds.get(), desc_big.get(), desc_small.get(), E, nbig_max, nsmall_max, BN, BN_SMALL, THRESH);
-@@ -4128,7 +4720,7 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -4703,7 +5295,7 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
      const bool store_f32 = Dh == nullptr;
      if (Dh) { static unsigned hits = 0; if (mmb_dbg() && hits++ < 2) fprintf(stderr, "MMB_DOWN16 routed down BF16 in place: M=%d K=%d rows=%d\n", M, K, n_rows); }
      dim3 gbig((M + 127) / 128, nbig_max), gsmall((M + 127) / 128, nsmall_max);
@@ -2912,10 +2912,10 @@ index 6d6bb74d8d..d704e6d45e 100644
          if constexpr (type == GGML_TYPE_IQ4_NL && !CFUSE) {
              if (pf4nl) {
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 4c8485ce30..b92a1568ad 100644
+index 4a032b80a1..36324f4961 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -2368,19 +2368,25 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -2369,19 +2369,25 @@ void ggml_cuda_mul_mat_vec_q(
          }
      }
  
@@ -2945,7 +2945,7 @@ index 4c8485ce30..b92a1568ad 100644
              GGML_ASSERT(ctx.mwr_fold_ids != nullptr);
              fusion_local.red_ids        = (const int32_t *) ctx.mwr_fold_ids->data;
              fusion_local.red_ids_stride = (uint32_t) (ctx.mwr_fold_ids->nb[0] / sizeof(int32_t));
-@@ -3655,6 +3661,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3656,6 +3662,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
  
  // MoE down fold: ffn_moe_weighted = moe_down * topk_weights.  Fold the MUL into the matmul epilogue
  // via the x_scale_channel_dst path.  Returns 1 when fused.  GGML_CUDA_DISABLE_MOE_DOWN_FOLD=1 off.

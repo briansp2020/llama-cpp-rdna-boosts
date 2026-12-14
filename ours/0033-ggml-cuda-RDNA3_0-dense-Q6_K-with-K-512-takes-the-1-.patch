@@ -73,10 +73,10 @@ index e76f4c652f..b891ee1689 100644
 +    return on && type == GGML_TYPE_Q6_K && ncols <= 2*QK_K;
 +}
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index ea2834fde2..7c9accf0dc 100644
+index cdb6cf8f1f..252d32a130 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1981,8 +1981,11 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1982,8 +1982,11 @@ static void mul_mat_vec_q_switch_ncols_dst(
              // to a tensor: every width of it -- and every launch of it, fused or not
              // -- must take the same branch, or decode and the verify batch take
              // different K-split orders.

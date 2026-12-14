@@ -21,11 +21,11 @@ GGML_CUDA_ROUTER_TOPK_LOG=1 prints one line when the fold launches (device, expe
  2 files changed, 33 insertions(+), 9 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index d9ddcd7ffb..686b94b307 100644
+index 3aba4480f0..c246673ce2 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
-@@ -1921,7 +1921,7 @@ static inline int ggml_cuda_rdna3_wave_stall_pad(const dim3 & grid, const dim3 &
- }
+@@ -1769,7 +1769,7 @@ static inline size_t ggml_cuda_fattn_stage_max_bytes() {
+ 
  
  static inline bool ggml_cuda_grid_stall_pad(const dim3 & grid, const dim3 & block,
 -                                            const char * site = nullptr, const int64_t pad_blocks = 1) {
@@ -33,7 +33,7 @@ index d9ddcd7ffb..686b94b307 100644
  #if defined(GGML_USE_HIP)
      // -1 unset: RDNA4 only (the arch test is below, so only a launch that would really pad reads the device);
      //  0: off on every arch;  otherwise: forced on every arch (an A/B or a box whose stall is not RDNA4).
-@@ -1948,13 +1948,13 @@ static inline bool ggml_cuda_grid_stall_pad(const dim3 & grid, const dim3 & bloc
+@@ -1796,13 +1796,13 @@ static inline bool ggml_cuda_grid_stall_pad(const dim3 & grid, const dim3 & bloc
      if (nblk_pad % 256 == 0 || (nblk_pad * nthr) % 65536 == 0) {
          // A one-step pad adds a multiple of 256 blocks (a grid.x that is itself one): this launch cannot be padded
          // off the stall without adding a dimension, so do not spend an empty block row on it.
