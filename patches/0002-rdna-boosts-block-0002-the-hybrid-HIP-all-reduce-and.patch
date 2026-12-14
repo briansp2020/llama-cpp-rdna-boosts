@@ -1,4 +1,4 @@
-From 73c431f4ef9b1983cadbbd054b73c38af78364c4 Mon Sep 17 00:00:00 2001
+From e5e863b2f49f382a179d2c61f1f3a385398cc388 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:44 -0600
 Subject: [PATCH 02/19] rdna-boosts: block 0002: the hybrid HIP all-reduce and
@@ -1769,10 +1769,10 @@ index fe0a40361..84d4bd717 100644
      ggml_cuda_kernel_launch(fattn_kernel, launch_params,
          (const float2 *) Q->data,
 diff --git a/ggml/src/ggml-cuda/fattn-tile.cuh b/ggml/src/ggml-cuda/fattn-tile.cuh
-index b105d5f60..7386ebdd3 100644
+index 4de0bdc51..e20d4319d 100644
 --- a/ggml/src/ggml-cuda/fattn-tile.cuh
 +++ b/ggml/src/ggml-cuda/fattn-tile.cuh
-@@ -799,13 +799,13 @@ static __global__ void flash_attn_tile(
+@@ -800,13 +800,13 @@ static __global__ void flash_attn_tile(
  
      const half * maskh = bias_indexed || mask ? mask + s33*(sequence % ne33) + s32*(head0 % ne32) : nullptr;
  
@@ -1789,7 +1789,7 @@ index b105d5f60..7386ebdd3 100644
      constexpr int cpy_ne = cpy_nb / 4;
  
      constexpr int cpw = ncols > nwarps ? ncols/nwarps : 1; // Q columns per warp.
-@@ -826,6 +826,7 @@ static __global__ void flash_attn_tile(
+@@ -827,6 +827,7 @@ static __global__ void flash_attn_tile(
      __shared__ half2 KV_tmp[nbatch_fa * (nbatch_K/2 + cpy_ne) + DVp-DV];
      __shared__ half  KQ[ncols * nbatch_fa];
      __align__(16) half2 VKQ[cpw * ((DVp/2)/warp_size)] = {{0.0f, 0.0f}};

@@ -1,4 +1,4 @@
-From af21be40047de3889ceebc670de442ec19847bc4 Mon Sep 17 00:00:00 2001
+From 16caed0e679390a0e8bafa8ee3c046756388a1e6 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:53 -0600
 Subject: [PATCH 13/19] rdna-boosts: block 0013: the MTP draft family: adaptive
@@ -2086,10 +2086,10 @@ index c6d960f3f..14d30193f 100644
 +common_speculative_init_result_ptr common_speculative_init_from_params(common_params & params, llama_model * model_tgt, llama_context * ctx_tgt,
 +                                                                       llama_model * model_dft = nullptr);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 1e103421d..17d21b6d3 100644
+index 2add6a238..52ed6ad48 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -8224,26 +8224,13 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -8225,26 +8225,13 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                  if (op_timing) {
                      CUDA_CHECK(cudaEventRecord(op_ev0[i], cuda_ctx->stream()));
                  }
@@ -2124,7 +2124,7 @@ index 1e103421d..17d21b6d3 100644
                  GGML_ASSERT(ok);
                  if (op_timing) {
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index b6d4dc903..e35a0a987 100644
+index 6e7d57468..f92789490 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1198,6 +1198,7 @@ llama_context::llama_context(

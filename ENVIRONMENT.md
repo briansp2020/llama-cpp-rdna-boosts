@@ -470,6 +470,53 @@ this path as well.  Its gate is a **cost-record** gate, not a purity gate:
 
 *The kill-switch order, `GGML_CUDA_MMB_LOG=1` census, and cost-record gate (`scripts/gate-mmb-fp8.sh`) are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.4.*
 
+### 10.4 `GGML_CUDA_MMB_I8` — RDNA4 FWHT-256 / signed int8 dense prefill (opt-in, lossy)
+
+**Off by default, RDNA4 (`gfx1200`/`gfx1201`) only, and LOSSY.**  A second, *better-quality* lossy arm beside
+§10.3, not a replacement for it: it rotates BOTH operands along `K` with an orthogonal in-register wave32
+256-point Walsh-Hadamard transform, quantizes to `1x256` symmetric signed `int8` and runs RDNA4's
+`v_wmma_i32_16x16x16_iu8` (`317.7` TOPS on `gfx1201`, against the FP8 WMMA's `262.6` TFLOPS), with the same
+admission shape as §10.3 (`K >= 256` and `K % 256 == 0`, `M >= 128`, `T >= 128`).  It serves all six block
+layouts a k-quant prefill meets (`Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`, `IQ4_XS`, `IQ4_NL`), where §10.3 leaves
+the `Q5_K`/`IQ4_*` layers of a dynamic quant to the default kernels.  Decode and the verify band are
+untouched (`T < 128` never launches).
+
+**It cannot be a default either, and the 8-bit activation quantization is why.**  Measured at ctx 512 / 10
+chunks / `-ub 2048`, 1 device, `ROCBLAS_USE_HIPBLASLT=0` pinned, against the *same* exact base: mean KLD
+**`0.000833` / `0.000915` / `0.002775`** and same-top-p **`97.569` / `98.000` / `97.804 %`** on `Qwen3.8-27B`
+`Q8_0` / `Q6_K` / `UD-Q4_K_M` — against §10.3's `0.007219` / `0.007471` / `0.008889` and `94.471` /
+`94.157` / `95.176 %` at the same point, i.e. **8.7x / 8.2x / 3.2x closer to exact** and still short of the
+`98.0 %` floor at two of three points (the `Q6_K` point lands exactly ON it).  Raising the rescale
+granularity does not buy the margin: with per-32 exact-integer rescaling - the weight error removed
+entirely - the contributor's own arm still read `98.00 %` on `Q8_0`, so the residual is the activation
+side.  The two further layouts measurable here read `UD-Q5_K_M` `0.001692 / 97.922 %` and `IQ4_NL`
+`0.000821 / 98.627 %`: one layout clearing the floor is not a licence to widen the arm, `IQ4_XS` is
+**UNKNOWN** here (no model file, recorded as unknown and never as zero).
+
+**On a MoE the trade is much worse, in both currencies, and the census says why.**  A routed-expert model's
+`MUL_MAT_ID` is not a dense GEMM, so the arm serves only the attention projections, the shared expert and the
+per-layer embeddings: on `Qwen4-35B-A3B` `Q8_0` at 3 devices `-sm tensor` that is 566-574 dense GEMMs plus 78
+fused GLU pairs **per rank**, with `fallback=60(shape=m_lt_128)`.  Measured on that model: `pp2048` 4862.84 ->
+**5011.79** (`+3.1 %`, library default) or 4402.90 -> **4921.04** (`+11.8 %`, `ROCBLAS_USE_HIPBLASLT=0`
+pinned), so the speed side is a third to a fifth of the dense 27B gain -- and the cost side is **30x worse**:
+mean KLD **`0.030049` / same-top-p `93.098 %`** against the E4M3 arm's `0.051605` / `88.745 %` at the same
+point (ctx 512 / 10 chunks / `-ub 2048`).  Both arms are far outside the limit there.  A router's top-k is a
+near-tie by construction, so a small logit perturbation flips an expert rather than nudging a token, which is
+why a MoE amplifies what a dense model absorbs -- the same reason §10.3 records `0.047`-`0.049` / ~`88 %` on
+this model.  **Do not read the dense 27B rows as a MoE expectation.**  Speed at `pp2048`, 1 device: **`+29.0 %` / `+74.3 %` / `+33.2 %`** over the default, which is
+`-4.3 %` / `+9.0 %` / `-1.5 %` against §10.3 - faster on `Q6_K`, a hair slower on the other two.  Its gate
+is a **cost-record** gate, `scripts/gate-mmb-i8.sh` (`DIAGNOSTIC.md` §10.5); the default path is byte-identical
+to a build without the arm (same logit file sha256, `mean KLD -0.000000`).
+
+| variable | default | class | what it does |
+|---|---|---|---|
+| `GGML_CUDA_MMB_I8` | **`0` (off)** | **opt-in (lossy)** | `=1` enables the FWHT-256 / `1x256` signed-int8 WMMA dense prefill path and its fused dense `gate+up+SwiGLU` lane for the six quantized dense layouts.  Unset/`0` leaves the default path, the census, every fusion decision and the greedy text bit-identical.  The gain is a property of the FILE as well as the kernel, and this arm's coverage is wider than §10.3's, so on a dynamic quant it routes layers §10.3 declines: the `MMB_I8_CENSUS` line's per-type counts are what say so. |
+| `GGML_CUDA_MMB_I8_GLU` | **`1` (on when `MMB_I8=1`)** | tuning / kill-switch | The fused dense `gate+up+SwiGLU` int8 WMMA tile, chain-equivalent to the unfused pair (measured `mean KLD 0.000000` / `same top p 100.000 %`).  `=0` keeps the standalone dense int8 GEMMs and disables only the fused lane (the census then reads `glu=0 glu_pairs=0` with `dense` doubled). |
+| `GGML_CUDA_MMB_I8_MIN_T` | **`128`** | tuning | Minimum token rows `T` admitted to the arm.  Below it the prompt stays completely inert (no launch, no census line), which keeps the whole decode/verify band on the pre-existing kernels. |
+
+*The kill-switch order, the `GGML_CUDA_MMB_LOG=1` census, and the cost-record gate (`scripts/gate-mmb-i8.sh`)
+are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.5.*
+
 ---
 
 ## 11. Diagnostics and profiling
@@ -660,10 +707,11 @@ running these code paths and needs the same default/class discipline.
 `MOE_HOST_POOL_FILL_SRC`) was archived because §19 promoted its premise into the delivery, where `=file` is
 the artifact's arm as a diagnostic and `auto` is the shipped default.
 
-`optional/mixed-kv` (**block `0101`**) adds the mixed K/V cache types.  Its one variable is
-`GGML_CUDA_FA_KV_MIXED`, catalogued in §8 with a note that it is not in the default build; the artifact, its
-trees and its measurements are in `optional/mixed-kv/README.md`, and its gate is `scripts/gate-mixed-kv.sh` on
-the optional-applied build.
+The mixed K/V cache types are **block `0004`'s code since r513** (optional block `0101` before that), and their
+one variable is `GGML_CUDA_FA_KV_MIXED`, catalogued in §8.  **A default build does not compile the pairs**, so
+the path is unreachable until a build lists `q8_0-q4_0` / `q8_0-q5_1` in `GGML_CUDA_FA_QUANTS`; the gate is
+`scripts/gate-mixed-kv.sh --build`, which makes that variant build (`benchmarks/` has no entry for it because it
+is not a default configuration -- read `MANIFESTS.md` gate 7).
 
 `optional/two-lane-prefill` (**block `0100`** — two consecutive prefill ubatches on two backend schedulers):
 

@@ -5069,7 +5069,11 @@ Record: `WORKLOG.md` 261211.022; `DIAGNOSTIC.md` / `ENVIRONMENT.md` §57; `scrip
    where 85 % would leave ~0.4 GiB.  An explicit budget stays honoured in full (r278's rule) and only WARNs.
 3. **The slab's Windows default is a platform fact, and defaulting it off costs nothing else.**  Arming the
    movable-boundary slab on Windows HIP access-violates inside `amdhip64_7.dll` (`hipMemSetAccess() + 0x3F`,
-   `0xC0000005`, 11.8 s into a host-offloaded load).  `GGML_CUDA_SLAB` therefore defaults to 0 on Windows HIP.  The
+   `0xC0000005`, 11.8 s into a host-offloaded load).  `GGML_CUDA_SLAB` therefore defaults to 0 on Windows HIP.
+   *(Corrected 2026-12-13 by r506 item 1: the crashing descriptor is the **non-owner (peer)** one -- the owner grant
+   succeeds, which is why a 1-GPU Windows run never hit this and why the crash needs two or more Windows devices in
+   the grant loop.  A single-arch box like the one that produced that number would still have listed the peer, so the
+   default is unchanged; the scope of the fault is now named.)*  The
    scope is exactly the failing configuration because `g_slab_armed` is set **only** from
    `ggml_backend_cuda_device_moe_cache_preflight` -- a dense model and the GTT tier never arm it -- so no other
    Windows run loses the slab, and `GGML_CUDA_SLAB=1` still overrides for a future driver.
@@ -5585,7 +5589,7 @@ Record: `WORKLOG.md` 261213.006; `patches/README.md` 261213.006; `DIAGNOSTIC.md`
 5. **No text arm can see this class, even when the option IS honoured.**  All four running arms of
    `DIAGNOSIS.md` §3.4 -- including the one where the CPU computed 431 misses -- read `110 chars sha=461ca8cd0e88`.
    The oracles are upstream's `impl:`/`(N on the CPU)` census, the delivery's `tables=`/`takeover=` census, and (for a
-   fix) a counted negative-id census.  Gate spec: `wip/moe-cache-translation/PLAN.md` P4.
+   fix) a counted negative-id census.  Gate spec: `archive/work/moe-cache-translation/PLAN.md` P4.
 
 6. **The two engines do not share a schedule: with both requested the delivery's arena is ALLOCATED, FILLED and INERT.**
    Measured on one R9700 (Qwen3.6-35B-A3B Q4_K_M, `--cpu-moe --load-mode none`): `--moe-cache-mib 5000` + the arena on
@@ -5606,7 +5610,7 @@ Record: `WORKLOG.md` 261213.006; `patches/README.md` 261213.006; `DIAGNOSTIC.md`
    after re-running it reads clean, and the both/`-sm layer` logs scan clean, so a fix has no device state to repair --
    which is why the tolerant half of the fix can be local.
 
-Record: `wip/moe-cache-translation/` (`DIAGNOSIS.md` §3.4/§4, `COEXISTENCE.md`, `PLAN.md` P1/P1b, `OPTION-MAP.md` §2.4);
+Record: `archive/work/moe-cache-translation/` (`DIAGNOSIS.md` §3.4/§4, `COEXISTENCE.md`, `PLAN.md` P1/P1b, `OPTION-MAP.md` §2.4);
 `ENVIRONMENT.md` §1.2; `AGENTS.md` untouched (no delivery change).
 
 ## r507 (2026-12-13, GitHub issue #494) -- a parse-time `LOG_WRN` is invisible at llama-cli's default, and a TOTAL budget has exactly one honest division
@@ -5647,3 +5651,218 @@ blocks' notes), `scripts/gate-moe-cache-cli.sh`.
    Same-page fact: an unparseable `MOE_EXPERT_CACHE_MIB_TOTAL` (`auto_`) reads as `0` = the cache DISABLED; it is
    reported once (r507) rather than silently disabling, because `MOE_EXPERT_CACHE_MIB=auto` doing the same thing is what
    took the reporter's run to the abort.
+
+## r508 (2026-12-13, `archive/work/fa-tu-decoupling/` S1) — an FA *policy* body must live in a translation unit, because the instance TUs instantiates the LAUNCHER that calls it
+
+**The fact.**  Every FlashAttention instance TU (`template-instances/fattn-*`) explicitly instantiates a
+per-pair *case* function (`DECL_FATTN_TILE_CASE` / the MMA equivalent), and that case function is the launcher:
+it computes the launch config and calls `launch_fattn<>`.  So the launcher's include cone — `fattn-tile.cuh`,
+`fattn-mma-f16.cuh`, `fattn-common.cuh` and everything they include — is in the cone of all **171** instance
+TUs, and any *inline body* in any of those headers is compiled 171 times.  Measured on the r507 tree with
+`archive/work/fa-tu-decoupling/tools/rebuild-matrix.sh`: touching `fattn-rdna.cuh` (685 lines, 100 % delivery) or
+`fattn.cuh` (26 lines) rebuilt 178 objects, 171 of them instance TUs; a **one-integer** policy edit
+(`GGML_HIP_FA_BAND_H256_MIN_WORK` 20000→20001) cost 4 m 54 s wall / 111 m 34 s CPU at `-j 24` **with ccache on**
+— ccache cannot help, because the preprocessed stream really changed (a `touch` with unchanged content is 1.6 s,
+which is why "we have ccache" is not an answer to this class).
+
+**The rule.**  The RDNA FA layer is split by **placement**, and the split is a compile-time contract:
+
+* `ggml-cuda/fattn-rdna.cuh` = **kernel shape only** — `GGML_CUDA_FA_Q8_CHUNK`, `enum fattn_kv_native_type`,
+  `FATTN_KV_NATIVE_PER_OPERAND`, and the `constexpr` `ggml_cuda_fattn_native_type_from_kernel<>` (the kernels
+  read them in `if constexpr`, so they cannot move).
+* `ggml-cuda/fattn-rdna-policy.cuh` = the **declarations** of the 10 runtime predicates (staging policy, tile
+  pair selection, the band gates).
+* `ggml-cuda/fattn-rdna-policy.cu` = their **bodies**, and it is the ONE object a policy edit recompiles.
+
+Do **not** "inline it back for speed": these are host predicates asked a handful of times per launch, and the
+measured cost of a policy body edit is 1 object / 1.3 s against 178 / 4 m 54 s.  A re-base that moves a body
+back into `fattn-rdna.cuh` (or that re-adds a policy `#include` to a kernel header) silently restores the
+178-object tax — the matrix is the detector, and it is cheap enough to run at every re-cut.
+`archive/work/fa-tu-decoupling/` is the campaign; `tools/split-policy.py --self-test` re-derives the split byte-for-byte
+from the pre-split header and is the tool a future re-cut must use.
+
+**What is deliberately still expensive.**  A kernel-shape edit, a declarations edit, and any edit to
+`fattn-common.cuh` / `common.cuh` / `vecdotq.cuh` still rebuild the set (179 / 318 / 209 objects) — that is
+`S2`/`S3`/`S4`, not this entry.  The split moves the *policy* out of the cone; it does not shrink the kernel set,
+which is the feature the delivery sells.
+
+## r509 (2026-12-13, `archive/work/fa-tu-decoupling/` S2) — `common.cuh` is a 318-object cone, so a narrow delivery helper must not live in it
+
+**The fact.**  **318 of the backend's 319 objects** include `ggml-cuda/common.cuh`, so an *edit* to anything in it
+rebuilds the whole backend (a `touch` with unchanged content is free via ccache; an edit is not).  Inverting the
+build's own dependency data (`build-rocm/.../depend.make`) gives every delivery addition an object fan-out, and
+they are not alike: 14 of them are called by 1-13 objects, three (`is_copy_stream_index`, `slab_stats_on`,
+`xor_lane`) are called *by* `common.cuh` itself, and four (`fattn_stage_max_bytes` 180, `grid_stall_pad` 185,
+`mad` 195, `shfl_xor` ~all) are most-of-the-backend already.  `archive/work/fa-tu-decoupling/MEASUREMENTS.md` §M8 is the
+census; `patches/README.md`'s r509 amendment is the placement table.
+
+**The rule.**  The narrow helpers live in `ggml-cuda/common-rdna-host.cuh` (11 host) and
+`ggml-cuda/common-rdna-dev.cuh` (3 device), each included only by its call sites, and:
+
+> **`common.cuh` must never include either header, and nothing in them may be called from `common.cuh`.**
+
+That is the whole invariant: the moment `common.cuh` includes one, its 318-object cone comes back and the split
+buys nothing.  So a helper that `common.cuh` itself calls stays in `common.cuh` even if its own fan-out is 1.
+A new narrow helper goes in `common-rdna-host.cuh`; a helper every kernel needs goes in `common.cuh`.
+
+**Measured.**  A one-line edit in a moved function rebuilds **14 objects** (the cone of `common-rdna-host.cuh`)
+against 318 before; the `dev` header is 10.  `tools/split-common.py --self-test` re-derives the split
+byte-for-byte from the pre-S2 file, `tools/recut-s2.py` replays it across the six blocks that own the lines, and
+gate 38 records the per-block deltas as `moved, not retired` rows naming the `git diff` that proves the tree did
+not move.
+
+## r510 (2026-12-13, contributor PR #497 -- a second lossy prefill opt-in) -- an int8 WMMA tile is EXACT arithmetic, so a quantized-activation arm's purity is set by the NUMBER of int8 conversions, and rescale granularity buys wall-clock rather than floor margin
+
+**The fact.**  `v_wmma_i32_16x16x16_iu8` times two signed-int8 operands into an `int32` accumulator, and integer
+addition is associative and exact: a tile that consumes the delivery's **existing** `q8_1` activations and the
+**existing** integer weight values reproduces MMQ's arithmetic class, with only the reduction *order* free to
+move (`mmvq-wmma.cu` is the shipping precedent, and the reason it is opt-in is the order, not the precision).
+`GGML_CUDA_MMB_I8=1` is lossy for a different reason: it performs a **second** quantization, of already
+quantized weights and of the activation, at `1x256` granularity after an FWHT-256 rotation.  Measured on
+gfx1201 at ctx 512 / 10 chunks / `-ub 2048`, against the same exact base: `0.000833` / `0.000915` / `0.002775`
+mean KLD and `97.569` / `98.000` / `97.804 %` same-top-p on 27B `Q8_0` / `Q6_K` / `UD-Q4_K_M` -- 8.7x / 8.2x /
+3.2x closer to exact than the E4M3 arm it sits beside (`0.007219` / `0.007471` / `0.008889` and `94.471` /
+`94.157` / `95.176 %`), and still under the `98.0 %` floor at two of the three.
+
+**The rule.**  Two consequences, both of which cost a session to re-derive otherwise:
+
+1. **The residual is the conversion count, not the granularity.**  The contributor's exact-integer `1x32` arm --
+   weight error removed entirely, four rescales per 256 instead of one -- still reads **`98.00 %` on `Q8_0`**.
+   So an arm whose residual is the 8-bit *activation* quantization cannot be tuned into default-eligibility: a
+   finer rescale buys wall-clock cost and buys no floor margin.  Offer that as a measurement, never as a fix.
+2. **Two lossy arms are two points on ONE curve, and each is measured against the EXACT base.**  "8x better
+   than the other opt-in" is a real and shippable property (it is what makes `MMB_I8` worth carrying beside
+   `MMB_FP8`) and it is **not** a purity claim: the floor is an absolute distance-from-exact test that decides
+   whether a path may be on by default, and an arm can win the comparison and fail the floor at the same time.
+   Never A/B two approximate arms against each other to decide purity -- that instrument answers "how different
+   are they", not "which is closer to truth".  Both of r510's arms are cost-record gates for this reason.
+
+**Measured instrument trap, folded into the gate.**  `MMB_CFG` (printed under the same `GGML_CUDA_MMB_LOG=1`)
+carries `glu=1` for block `0006`'s own GLU fuser, so a census field read with a whole-log `grep -o` returns
+`MMB_CFG`'s value instead of the census line's: `I8_GLU=0` then looks like it did not stand down while the
+behaviour is correct.  Every field is read from the `MMB_I8_CENSUS` line itself.  The same class of mistake as
+r507's parse-time WARN -- the value is present in the log and belongs to something else.
+
+**Also recorded.**  The default path is untouched and that is measured, not assumed: logits byte-identical to
+the pre-amendment build (same logit-file sha256, `mean KLD -0.000000 / same top-p 100.000 %`), census silent,
+the fused `gate+up+SwiGLU` lane reproducing the unfused chain at `0.000000 / 100.000 %`.  The arm keeps **no
+persistent weight cache** (transient `ctx.pool()` scratch, M-chunked at 32 768 rows), unlike the E4M3 arm's
+`cudaMalloc` scale table.  A *default-path* experiment this campaign does NOT settle is whether an
+int8-WMMA **prefill** tile with per-32 rescales and no rotation beats the VALU MMQ -- exact arithmetic, so a
+reduction-order question, and the maintainer's to schedule.
+
+## r511 (2026-12-13, contributor PR #498 -- the slab peer-copy query) — a slab grant is asked per PHYSICAL copy ENDPOINT, and a copy-path guard has no oracle until it names itself
+
+**The fact.**  `ggml_cuda_slab_peer_copy_ok()` decides whether a raw `hipMemcpyPeerAsync` may run between two
+device pointers, because a copy into a VMM range whose grants do not cover the copying device FAULTS the GPU
+(uncatchable) instead of returning an error.  Three separate defects made its answer wrong, and the first two are
+not platform-specific:
+
+1. **The query asked about the DESTINATION range only**, so `slab -> plain cudaMalloc` slipped past `!in_slab` and
+   handed an ungranted slab pointer to the copy engine as the SOURCE.  Its `pending` set was also built from the
+   **logical** `g_slabs[]` index while every mask it is intersected with (`s.peer_mask`, `granted` in
+   `ggml_cuda_vmm_map_phys()`) carries **physical** ordinals (`1u << phys`, `access[i].location.id`).  On this box
+   the two coincide -- it serves exactly the three R9700s, so logical index == HIP ordinal -- which is why the
+   mismatch never showed here; on a per-arch-library set (r401) they do not.
+2. **`ggml_backend_cuda_buffer_cpy_tensor_n` had no guard at all** -- the one scheduler-copy site of the four
+   without one.
+3. **The foreign-library path passed `ggml_cuda_peer_copy_staged(dst_ctx->device, …, src_physical, …)`**, whose
+   parameters are `(src_device, dst_device)`: the D2H ran on the destination device and the H2D on a *foreign
+   physical ordinal*, which `ggml_cuda_set_device()` asserts on (`device < info.device_count`).
+**A staged copy was also invisible**, which is what let the class live: `ggml_cuda_peer_copy_staged()` leaves the
+current device on the SOURCE, so the same-library site's `cudaStreamSynchronize(cudaStreamPerThread)` after it
+synchronized the source device's per-thread stream and never waited for the H2D it had just issued.
+
+**The rule.**
+
+1. **A grant question is asked for BOTH endpoints, in the ordinal space its mask is built in**:
+   `need = pending | (1 << src_physical) | (1 << dst_physical)`.  The process-wide invariant is preserved -- a copy
+   fails while ANY live slab's grants are incomplete, even between two fully granted devices: measured on three
+   ~27 GiB slabs the masks come out `{0,1,2}` / `{0,1}` / `{2}` (3 of the 6 ordered grants refused) and the
+   intersection is empty -- and the asymmetric case it was blind to (one device holds an owner-only slab, its peer
+   fell back to plain `cudaMalloc`, i.e. what a WDDM commit cap produces) is now refused instead of approved.
+   Pessimism is the right direction: a wrong "yes" kills the process, a wrong "no" costs a pinned-host round trip.
+2. **A copy-path decision needs a census, because a wrong "no" is only slower.**  `-lv 4` now prints one line per
+   (src, dst) physical pair -- `peer copy <src> -> <dst> touches slab memory whose grants do not cover both ends
+   (granted 0x<mask>, needed 0x<mask>); staging it through host memory` -- which is the only oracle this decision
+   can have: no text hash and no existing census can see it.  Non-vacuity on this box: the 3-device slab arm prints
+   it (`granted 0x0, needed 0x7`), while the 1- and 2-device arms print **nothing** because their grants are
+   complete (`DIAGNOSTIC.md` §1.3).
+3. **The configuration the fix answers cannot be built on this box**, so it is the contributor's evidence, not a
+   Linux result: Windows 11, 2x R9700, `dev=0` holding a 28.69 GiB owner-only slab and `dev=1` on plain
+   `cudaMalloc` -- `0xC0000005` inside `hipMemcpyPeerAsync() + 0x5A` before, byte-identical greedy text after.
+4. **On every arm this box can build the fix is decision- and text-neutral**, and that is measured, not assumed:
+   one greedy hash across six arms (4B and 27B dense 3-device `-sm tensor`; 35B-A3B `-ncmoe 48` at 1 device and at
+   2- and 3-device `-sm layer` and 2-device `-sm tensor`), and prefill logits `0.000000 / 100.000 %` against bases
+   recorded from the **r510** build at the canonical point and at 3-device `-sm tensor`.  2 devices arm a slab on
+   both with complete grants (query `true` in both builds); 3 devices arm all three with refused grants, where the
+   pre-existing process-wide intersection already answered `false`, so no copy changes path here.
+
+**Also recorded.**  `ggml_cuda_slab_peer_copy_ok()` still knows nothing about VMM **regions** (r506 item 3): a
+destination in a KV-region range is outside every slab, so it takes the raw peer-copy path with no grant question
+asked.  That gap is unchanged by this entry and remains unmeasured here.  The slab's Windows default remains `0`
+(r493): this removes the peer-copy fault, and the reported follow-on (`-sm tensor` + `GGML_CUDA_SLAB=1` still
+access-violating in a D2H `ggml_cuda_rows_to_host`, plus an OOM at the default reserve when both cards map slabs) is
+a separate, Windows-only finding with no Linux instrument.
+
+Record: `WORKLOG.md` 261213.021; `patches/README.md` block `0016`; `CONTRIBUTORS.md` (PR #498).
+
+## r512 (2026-12-13, `TODO` #473 retired) -- the device codegen cost is per-TU and ADDITIVE, so a TU split cannot shorten a build; the opt level is a prefill question, not a build-time one
+
+1. **There is no cross-TU device link in this backend, so "the fat chonk" is not a link.**  With no `-fgpu-rdc`,
+   every `.cu` code-generates its own whole device IR in one `clang-linker-wrapper` pass
+   (`--device-compiler=amdgpu-amd-amdhsa=-O3 -flto=full`); the step looks like a link and IS the TU's O3 codegen.
+   The backend is already 319 independent TUs compiled in parallel, and the cost is per TU.
+2. **The codegen cost is ADDITIVE, so splitting a monolithic TU does not reduce total work.**  `mmvf.cu` (the
+   widest: 32 `ncols_dst` shapes) split by that dispatch axis, same command line, cold: whole **257.8 s**;
+   halves 90.4 + 170.7 = **261.1 s** (+1.3 %); quarters 38.2 + 58.1 + 79.6 + 95.6 = **271.5 s** (+5.3 %).  The
+   premium is a per-TU fixed overhead of ~4.6 s (host pass + wrapper step).  A TU split buys *incremental rebuild
+   scope* and *tail parallelism* (longest piece 95.6 s against 258 s) and **nothing on a total build** -- and at
+   `-j 16` the cold build's wall (392 s) sits only 24 s above its `sum/j` bound (368 s), so the tail was not the
+   binding constraint.  Do not quote "LTO is superlinear in IR size" as a reason to split this backend.
+3. **A lower device opt level trades a quarter of the build for most of the PREFILL.**  `-O1` (via
+   `-DCMAKE_HIP_FLAGS_RELEASE="-O1 -DNDEBUG"`, which the driver propagates as `--device-compiler=…=-O1`): cold
+   `ggml-hip` 392.1 s → **298.7 s** (−23.8 % wall, −24.8 % CPU), while `llama-bench` reads density pp512
+   **8386.59 → 1628.19 t/s** (−80.6 %) and pp2048 7332.61 → 1568.20, MoE 35B-A3B pp512 **4240.91 → 1348.39**
+   (−68.2 %), tg128 only −2.6 % / −1.9 %.  The op oracle names it: `MUL_MAT` q8_0 prefill shapes fall
+   **82.85 → 12.57** and **79.53 → 12.86 TFLOPS** (mmq, the hand-unrolled GEMM loses LLVM's unroller at `-O1`)
+   while the decode shape (mmvf, `n=1`) is unchanged (930.28 → 928.56 GFLOPS).  **And it moves no arithmetic**:
+   `gate-prefill-logits.sh` against an `-O3` base reads **mean KLD 0.000000 / same-top-p 100.000 %** and same-seed
+   greedy text is identical (`b065f37593b3`) -- so this class of change can be *decisive for performance and
+   invisible to every text gate*; the oracle is `llama-bench` (or an op-level census), never a hash.
+4. **`-j` is not memory-bound on a 16c/32t, 91 GiB box, and `TMPDIR` does not need to leave tmpfs.**  Cold
+   `ggml-hip`: `-j 8` 739.3 s / 5 734 s CPU; **`-j 16` 392.1 s / 5 892 s**; `-j 24` 368.3 s / 7 861 s; `-j 24`
+   with `TMPDIR` on xfs 373.1 s / 7 866 s.  Peak RAM 20 GiB with 70 GiB still available, and the in-flight
+   `.hipfb` images peaked at ~2 GiB of tmpfs in total (the widest TU's per-process peak is 2.04 GB).  The only
+   real effect is SMT: `-j` = the physical core count gives the same wall within 6 % for a quarter less CPU.
+   A wide `-j` is legitimate when wall clock alone matters (the image build's `-j$(nproc)` is measured-safe).
+5. **`mmvf.cu`'s 32 `ncols_dst` cases are REACHABLE**, so that axis is not an `#411`-class dead-instance prune:
+   `MMVF_MAX_BATCH_SIZE_FLAT` is `MMVF_MAX_BATCH_SIZE` (8) × the 4-column hc/flat form, i.e. 32.
+
+Record: `WORKLOG.md` 261213.023; `benchmarks/2026-12-13-device-codegen-levers.md`; `BUILDING.md` -> *Build
+parallelism*.
+
+## r513 (2026-12-13, optional block `0101` promoted as CODE) -- an artifact's DISPATCH and its INSTANTIATED PAIRS are separate decisions, and only the second one costs build time
+
+1. **Folding a KV-pair artifact's code into a block is free; compiling its pairs is not.**  Measured cold
+   (`ggml-hip`, `-j 16`, `-DGGML_CCACHE=OFF`, gfx1201, 16c/32t): the delivery default compiles **319** device TUs
+   in 392.1 s; `0101`'s code applied with `GGML_CUDA_FA_QUANTS` unchanged also compiles **319** (the pair
+   instances exist only when a build LISTS the pair, which is what `0101`'s own CMake-free design bought);
+   `+q8_0-q4_0` is 343 TUs / 444.3 s (+13.3 %) and `+q8_0-q4_0;q8_0-q5_1` is 367 TUs / 503.0 s (+28.3 %).  So a
+   "promote block 0101" decision has two independent halves and must be costed as two -- the code half is zero
+   and the pair half is +24 TUs and ~+55 s wall per pair on EVERY consumer build, times the image's arch count.
+   This is the r512 fact applied: instantiation is additive, so the only price of a pair is the pair.
+2. **A KV-pair dispatch that no shipped build compiles needs its gate on a VARIANT build, and its refusal half on
+   the default one.**  `gate-mixed-kv.sh --build` makes its own `-DGGML_CUDA_FA_QUANTS=<7 diagonals>;pair;pair`
+   build (12/12 there, op matrix 7750/7750 and 7734/7734 in the two kill-switch arms, W=1..8 purity, both
+   refusals), and the part that a release build CAN see -- that every mixed pair outside the one native form is
+   still refused -- is `test-kv-cache`'s assertion, i.e. `scripts/check-offline-tests.sh` (gate 49).  A gate that
+   silently skipped on the shipped tree would be a vacuous PASS, so the pair-free half is placed where it runs.
+3. **The fold's oracle is the TREE, not the diff, when hunks land in different blocks.**  `0101`'s hunks went into
+   `0004` (the FA dispatch), `0012` (the context gate) and `0014` (the generator, whose typed-instance structure
+   only exists after that block), and two needed hand resolution at the earlier tree state.  The check that
+   nothing was lost: the folded tip is **`ba30d475`** -- byte-identical to r511's "default + `0101`" tree -- and
+   the cumulative tree with the optional `0100` is **`e22b30a2`**, r511's own cumulative value.  Two independent
+   routes to the same hashes is the proof; a diff review cannot give it.
+
+Record: `WORKLOG.md` 261213.024; `patches/README.md` (the `261213.024` amendment); `patches/FILE-SET-RETIREMENTS.tsv`.
