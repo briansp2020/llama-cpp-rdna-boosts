@@ -240,9 +240,9 @@ device path that ships by default, and its only switch is the kill-switch `LLAMA
 | `LLAMA_KV_N_PAD_PREFILL` | `8192` on a multi-device split, `0` on a single device | default-on; `0` disables | A coarser n_kv pad for **prompt ubatches only** (rounded up to a power of two), so consecutive prompt chunks share one graph shape instead of rebuilding the split state every ubatch.  Applies only once the decode-padded occupancy is past `_PREFILL_FROM`, so a model's small-context shortcuts still apply; the extra cells are masked exactly as before.  Default-on only when more than one device is in use (the coarse pad only adds masked attention work on one GPU).  Unified KV cache only.  With a windowed KV the pad sets the **mapped** extent only, not what spills. |
 | `LLAMA_KV_N_PAD_PREFILL_FROM` | `4096` | tuning | The decode-padded occupancy (cells) above which `LLAMA_KV_N_PAD_PREFILL` starts to apply (compared with `GGML_PAD(used, LLAMA_KV_N_PAD_MIN)`). |
 | `LLAMA_STATE_GET_MERGE_GAP` | `262144` (256 KiB) | tuning | In the state/prompt-cache save, consecutive deferred ranges of one tensor whose gaps are at most this many bytes are read as one span and scattered on the host; contiguous ranges are read straight into the output.  Under concurrent decoding a slot save was thousands of short synchronous reads, merged to one get per tensor.  The saved bytes are identical; `0` restores the per-range reads. |
-| `LLAMA_STATE_ASYNC_MAX_MIB` | `256` | tuning | The largest state that takes the batched path, either direction; a larger one (every whole-slot save with a real KV cache) keeps the synchronous per-tensor path, so no save pins gigabytes.  The staging regions are retained by the context (one per simple device of a `-sm tensor` split, one on the output device's own pinned host type when the output is not a split), each rounded up to 16 MiB and only ever grown.  Saves and restores on one context must not run concurrently.  **Since r379 it is a TOTAL, not per device**: under a `-sm tensor` split the stage is one packed region per simple device and their sizes add up to the state by construction (`sum(needs) == the flush`), so the cap bounds the whole set and the pinned footprint does not multiply by the device count; a plan that did not add up declines to the per-tensor path rather than over-pinning. |
+| `LLAMA_STATE_ASYNC_MAX_MIB` | `256` | tuning | The state-copy staging cap in MiB, either direction.  States at or below the cap take the batched path in one band; states above it stream in bounded bands whose staged bytes per slot sum to `<=` the cap (since r523, block `0012`; `LLAMA_STATE_BANDED=0` restores the pre-r523 refusal to the per-tensor path above the cap).  The staging regions are retained by the context (one per simple device of a `-sm tensor` split, one on the output device's own pinned host type when the output is not a split), each rounded up to 16 MiB and only ever grown, so the actual pinned allocation is the cap plus that per-region rounding.  Saves and restores on one context must not run concurrently.  **Since r379 it is a TOTAL, not per device**: under a `-sm tensor` split the stage is one packed region per simple device and their sizes add up to the state by construction (`sum(needs) == the flush`), so the cap bounds the whole set and the staged footprint does not multiply by the device count; a plan that did not add up declines to the per-tensor path rather than over-pinning. |
 | `LLAMA_STATE_PIPE_GROUPS` | `8` | tuning (`1` = off) | How many size-balanced groups the batched state copy is cut into, so the host memcpy overlaps another group's device copies (a group's stage range is only reused after its event).  A backend with no events (CPU) falls back to the single sync path, which is also what `1` selects.  Clamped to 8. |
-| `LLAMA_STATE_COPY_THREADS` | `2` | tuning (`0` = kill-switch) | How the host side of the batched copy moves bytes: `0` = plain single-threaded `memcpy`; `1` = non-temporal (streaming) stores on one thread; `N` = the same stores split over `N` threads per copy group.  A plain store reads the destination line into cache first, which is the whole win where the checkpoint does not fit in LLC and about zero where it does.  States below 16 MiB and pieces below 64 KiB keep the plain copy; streaming stores are x86-only, so other targets gain only the threads. |
+| `LLAMA_STATE_COPY_THREADS` | `2` | tuning (`0` = kill-switch) | How the host side of the batched copy moves bytes: `0` = plain single-threaded `memcpy`; `1` = non-temporal (streaming) stores on one thread; `N` = the same stores split over `N` threads per copy group (since r523 the workers are a scoped pool reused across a flush's bands and groups, and strided 2-D slices are copied row-wise with the same streaming rule).  A plain store reads the destination line into cache first, which is the whole win where the checkpoint does not fit in LLC and about zero where it does.  States below 16 MiB and pieces below 64 KiB keep the plain copy; streaming stores are x86-only, so other targets gain only the threads. |
 | `LLAMA_STATE_STAGE_MIB` | `64` | tuning (`0` = kill-switch) | Band size of the **device-state** copy (`llama_state_seq_*` with `ON_DEVICE`): on a tensor split the copy between two meta buffers bounces through the host, so each band of pieces is queued async and synchronised once per band instead of a pageable `malloc` plus two synchronous copies per piece.  A single piece larger than the band gets a band of its own and grows the context's pinned stage (it is never cut).  `0` restores the per-piece path. |
 
 *The kill-switches, A/B arms and diagnostics for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §4.*
@@ -290,6 +290,7 @@ already the useful one.
 | variable | default | class | what it does |
 |---|---|---|---|
 | `GGML_CPU_MOE_OFFLOAD_THREADS` | derived | tuning | Overrides the thread cap for `-ncmoe` offloaded-MoE decode.  The cap only covers that case. |
+| `GGML_CPU_GATHER_THREADS` | derived = `min(4, max(1, hw/2))` (Windows only) | tuning | Caps the thread count for Windows pure-gather CPU splits (`GET_ROWS` / empty ops only, > 16 MiB) independently of `GGML_CPU_MOE_OFFLOAD_THREADS` (prevents all-core barrier preemption convoys on Windows/hybrid CPUs); `0` disables the cap.  Compiled out on non-Windows (`#ifdef _WIN32`). |
 
 Thread sizing is **not** a variable and is not optional: size `-t` (or `--cpu-mask` with `-t` inside it) to
 leave the GPU IRQ cores free (`AGENTS.md`).
@@ -516,6 +517,31 @@ to a build without the arm (same logit file sha256, `mean KLD -0.000000`).
 
 *The kill-switch order, the `GGML_CUDA_MMB_LOG=1` census, and the cost-record gate (`scripts/gate-mmb-i8.sh`)
 are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.5.*
+
+### 10.5 `GGML_CUDA_MMB_Q80_I8` — RDNA4 exact per-32 Q8_1 x Q8_0 INT8-WMMA dense prefill (default ON, exact)
+
+**On by default on RDNA4 (`gfx1200`/`gfx1201`), exact arithmetic.**  Routes `Q8_0` dense prefill GEMMs and the
+fused dense `gate+up+SwiGLU` lane through `v_wmma_i32_16x16x16_iu8` reading the native 68-byte `block_q8_0`
+pairs directly (zero rotation, zero weight-staging buffer), with MMQ's exact Q8_1 per-32 activation
+quantization cached per graph and the exact per-32 scale application.  It replaces stock MMQ on the same
+shapes: the only difference is the FP32 split-K reduction order, so the prefill-logit gate reads mean KLD
+`0.000000` / same-top-p `100.000 %` on the canonical 27B `Q8_0` point and one greedy hash spans the default,
+the kill switch and the master-off arm.  Decode and the verify band are untouched (`T < 128` never
+launches).  Admission: `Q8_0` dense weights, `K >= 64` and `K % 64 == 0`, `M >= 128`,
+`T >= GGML_CUDA_MMB_Q80_I8_MIN_T` (128), contiguous, non-compute weight buffer, 4-byte-aligned data; RDNA4
+only (inert on `gfx1100`/`gfx1151`).  Subordinate to `GGML_CUDA_MMB=0` and to the opt-in
+`GGML_CUDA_MMB_I8=1` / `GGML_CUDA_MMB_FP8=1` arms.  Measured on this box (`Qwen3.8-27B Q8_0`,
+`ROCBLAS_USE_HIPBLASLT=0`): pp2048/pp4096 `+7.7..+9.5 %` on 1-3 devices (`-sm tensor`), pp128/pp256
+`+28 %`/`+13 %`, decode flat.
+
+| variable | default | class | what it does |
+|---|---|---|---|
+| `GGML_CUDA_MMB_Q80_I8` | **`1` (on)** | kill-switch (default-on) | `=0` disables the exact Q8_0 dense path and restores stock MMQ; the census and every other decision stay unchanged. |
+| `GGML_CUDA_MMB_Q80_I8_GLU` | **`1`** | kill-switch / tuning | `=0` keeps the standalone dense Q8_0 GEMMs and disables only the fused dense `gate+up+SwiGLU` lane (the census then reads `glu=0 glu_pairs=0` with `dense` doubled). |
+| `GGML_CUDA_MMB_Q80_I8_MIN_T` | **`128`** | tuning | Minimum token rows `T` admitted to the arm.  Below it the prompt stays completely inert (no launch, no census line), which keeps the whole decode/verify band on the pre-existing kernels. |
+
+*The kill-switch order, the `GGML_CUDA_MMB_LOG=1` census, and the op/gate coverage are in
+[`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.6.*
 
 ---
 
@@ -1346,16 +1372,17 @@ exists only to disable it for an A/B, a bisect or a report.
 
 The RDNA4 routed-expert GEMMs for Q4_K / Q5_K experts are bit-identical to the MMQ dispatch they replace and are on
 by default.  The f16 variant that took over as the default at r494 is not bit-identical: its product is closer to f32 than
-the int8 one, which is why it is on.  Its **IQ / Q2_0 extension** (r505, blocks `0006` + `0012`, contributor PR #495)
-reaches `IQ2_S` / `IQ3_XXS` / `IQ3_S` / `IQ4_XS` / `IQ4_NL` / `Q2_0` routed experts and is **opt-in and off by
-default**: it is a measured prefill win (+12.9 % pp4096 at `-ub 2048` on `Qwen3.8-Flash-Next IQ3_S`, +25.4 % at the
-default ubatch) but it costs mean KLD **0.0229** / 96.2 % same-top-p against the int8 arm where the delivery's limit is
-0.005 / 98.0 %, and — unlike the r494 flip — the direction argument does **not** apply to these layouts (MMQ keeps the
-IQ codes exact and quantises only the activation; this kernel rounds both the dequantized weight and the activation to
-f16, and reads PPL 2.7355 against 2.7238, i.e. no closer to the reference).  A path over the KLD limits is never a
-default (`GGML_CUDA_MMB_FP8` is the same rule), so `GGML_CUDA_MOE_KQ_F16_IQ=1` opts in and the default tree is
-bit-identical to r504.  Their kill switches, the bit-for-bit checker and the census are documented in
-`DIAGNOSTIC.md` §53.  Nothing in this section is needed to run the delivery.
+the int8 one, which is why it is on.  The IQ / Q2_0 routed-expert layouts (`IQ2_S` / `IQ3_XXS` / `IQ3_S` / `IQ4_XS` /
+`IQ4_NL` / `Q2_0`) have **two** paths: since r516 (contributor PR #499) the default is an exact-integer Q8_1 x integer
+code INT8-WMMA path (`mmq-moe-kq-f16.cu`), bit-identical to stock MMQ on the prefill-logit gate and a measured
+prefill win (+24.6 % pp4096 at `-ub 512`, +9.7 % at `-ub 2048` on `Qwen3.8-Flash-Next IQ3_S`, decode flat), disabled
+only by `GGML_CUDA_MOE_KQ_I8_IQ=0`; the r505 opt-in f16 IQ arm (`GGML_CUDA_MOE_KQ_F16_IQ=1`, contributor PR #495) is
+still selectable and still off by default because it costs mean KLD **0.0229** / 96.2 % same-top-p against the int8
+arm, over the delivery's 0.005 / 98.0 % limit (MMQ keeps the IQ codes exact and quantises only the activation; that
+kernel rounds both the dequantized weight and the activation to f16).  With `GGML_CUDA_MOE_KQ_F16_IQ` unset the r505
+arm never runs, and `GGML_CUDA_MOE_KQ_F16=0` disables all routed-expert WMMA (f16 and the exact INT8-WMMA IQ path).
+Their kill switches, the bit-for-bit checker and the census are documented in `DIAGNOSTIC.md` §53.  Nothing in this
+section is needed to run the delivery.
 
 ## 54. (pointer) the RDNA4 dense K-quant large-batch route — a diagnostic, not an end-user variable
 
@@ -1425,3 +1452,9 @@ Both are read once, at the first GEMM of the process.  `ROCBLAS_DEVICE_MEMORY_SI
 documented here only because the delivery sets its default.  The verification is
 `scripts/gate-cublas-residency.sh` (gate 66); the kill switches and the before/after census are
 [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §58.
+
+## 59. (pointer) the Q6_K hc-up fused mixer and the RDNA3_0 Q6_K short-K mmvq block — diagnostics, not end-user variables
+
+`LLAMA_HC_MIX_Q6K`, `GGML_CUDA_MMVQ_RDNA3_Q6K_SHORT_K` and the `GGML_CUDA_HC_UP_CENSUS=1` `w_up=` field are
+kill-switches and a census, not end-user tuning.  The 3-arch KLD/tg128 matrix, the numeric-arm/re-baseline note for
+the ub <= 8 Q6_K-hc point, and the two switches are [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §59.
