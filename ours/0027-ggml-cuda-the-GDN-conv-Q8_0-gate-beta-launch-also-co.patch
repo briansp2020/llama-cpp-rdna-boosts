@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 08:51:54 -0800
-Subject: [PATCH 27/32] ggml-cuda: the GDN conv + Q8_0 gate / beta launch also
+Subject: [PATCH 27/34] ggml-cuda: the GDN conv + Q8_0 gate / beta launch also
  copies the pending-input gathers (MTP verify)
 
 At an MTP verify width the rs_replay GDN layer gathers its pending inputs (pk / pv / pgb on s_copy) with one

@@ -10,10 +10,10 @@ release as published; only `ours/` is added.
 ```
 git checkout 8e821c729
 bash <path-to-this-repo>/scripts/apply-all.sh .     # the r507 release, branch rdna-boosts
-git am <path-to-this-repo>/ours/*.patch              # 32 patches (0001-0032)
+git am <path-to-this-repo>/ours/*.patch              # 34 patches (0001-0034)
 ```
 
-Result: tree `fccff3e36e36`.
+Result: tree `b9f24f8b6b03`.
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/docker-compose.yaml` (our production
 compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
@@ -166,6 +166,8 @@ results for several engines on R9700 cards with its own runner.
 | 0030 | **the rs_replay GDN pending-input gathers ride the window-form conv + F32 gate / beta launch**<br>As 0027 for the F32 gate / beta chain (Flash-Next): the pending-input gathers are copied in trailing blocks of the conv launch when nothing in between touches them; otherwise they launch as before. Bit-identical; Flash-Next MTP-3 decode +0.3 % (short prompt) / +0.9 % (101K-token prompt) | `GGML_CUDA_GDN_FRONT_GB_ROWS=0` |
 | 0031 | **RDNA4 verify-width row concat for Q6_K (GDN qkv + z, attention q / k / v)**<br>At the MTP verify width (2..4 tokens) on RDNA4, same-activation Q6_K projections run as one ksplit launch: the GDN attn_qkv + attn_gate (z) pair and the attention q / k / v triple. Segments may differ in row count and keep their own column strides; a row's dot product does not depend on the launch's rows per block on RDNA4, so every segment only has to be a multiple of 4 rows. The graph moves z directly in front of attn_qkv at 2..4 tokens. Bit-identical; 59 fewer launches per verify step, Flash-Next MTP-3 decode +0.9..1.6 % on R9700 | `GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_RDNA4=0`, `GGML_CUDA_GDN_QKVZ_REORDER=0` |
 | 0032 | **RDNA4 shared-expert down projection co-launched with the router + topk launch**<br>At the verify width (4 tokens) of 512-expert MoE layers with an F32 router, the shared expert's Q8_0 down projection runs as extra blocks of the router + topk launch instead of its own launch. Neither half reads the other's output, and each block computes exactly what it computes in its own launch (check mode `GGML_CUDA_ROUTER_TOPK_SHEXP_CHECK=1`, graphs off, compares every output word). Default off. Flash-Next UD-IQ4_XS, 2 x R9700 `-sm tensor`, MTP-3: 48 fewer launches per verify step, decode at 101K context +2.3 %, 4.4K flat; bit-identical | `GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1` turns it on |
+| 0033 | **RDNA3_0 dense Q6_K with K <= 512 takes the 1-warp mmvq block**<br>At K <= 512 a Q6_K row is at most two super-blocks, so the 8-warp ksplit block leaves seven warps idle. Qwen4-35B-A3B UD-IQ4_XS stores hc_attn_up / hc_ffn_up as Q6_K 256 x 8192; the dense dispatch now selects the already-instantiated 1-warp variant for short K. Every row keeps the same lanes, items and warp reduction, so the output is bit-identical. RDNA3_0 only (no effect on R9700). gfx1100, UD-IQ4_XS: that launch 20.7 -> 3.9 us, server plain decode +10.5 % | `GGML_CUDA_MMVQ_RDNA3_Q6K_SHORT_K=0` |
+| 0034 | **fused hc mixer takes Q6_K up rows (Qwen4-35B-A3B UD-IQ4_XS)**<br>UD-IQ4_XS stores hc_attn_up / hc_ffn_up as Q6_K beside a Q8_0 down / inject, so the model ran the unfused hc chain for every mixer. The Q8_0 hc mixer now also takes a Q6_K up weight at low rank 256; the rest of the kernel is the Q8_0 path. Like the Q8_0 mixer it is its own arithmetic, not the chain: the text changes once (KLD vs the chain 0.0236 on gfx1100; the Q8_0 mixer vs its chain on UD-Q4_K_XL: 0.0226), and every token count 1..8 computes the same values. No effect on models whose hc weights are Q8_0 / BF16 (the production model, Qwen4 Q4_K_M). 2 x R9700 `-sm tensor`, UD-IQ4_XS: decode +31 % plain, +19 % MTP-3 | `LLAMA_HC_MIX_Q6K=0` |
 
 ## Settings that matter for this series
 
@@ -219,7 +221,19 @@ former 0017-0019 (PR #444). `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm
 tg128 124.6 (102.7 with the r420 release alone; `llama-bench -ub 2048`), 119.3 at 16K. Server with the MTP head (draft
 n-max 3): decode 228 t/s on the 512-token prompt set, prompt 5,380 t/s on 4K prompts, 6,200 t/s at 31.5K.
 
-## Validation (r507 + 32, 2026-12-13)
+## Validation (r507 + 34, 2026-12-14)
+
+- Adds 0033 and 0034 (also offered to the release as rdna-boosts PR #516). Production model, Qwen4-35B-A3B Q4_K_M:
+  greedy, 101K and 4.4K prompts, depth, co-launch check and the 256K needle (6,358) are identical to r507 + 32
+  (their hc weights are Q8_0 / BF16, which 0034 does not take; 0033 is RDNA3_0 only).
+- Qwen4-35B-A3B UD-IQ4_XS, 2 x R9700 `-sm tensor`: decode 103.2 -> 135.7 t/s plain, MTP-3 141.2 -> 167.6 (short prompt)
+  and 136.1 -> 161.7 (long prompt), tg128 103.4 -> 135.3; `LLAMA_HC_MIX_Q6K=0` reproduces r507 + 32 exactly; 0 faults.
+- Validation suites (7-model comparison against the stock release, one-GPU production configuration, `-sm layer`
+  and `-sm tensor`, Inkling-2-Mini): 0 problems, 0 faults.
+- Stress: 2 h 10 min (same four sessions as r507 + 32): 0 greedy mismatches, 0 faults, every session's greedy hash
+  equal to r507 + 32's; cold and heat-map-seeded starts match.
+
+### r507 + 32 (2026-12-13)
 
 - Rebased from r491 onto r507 (same upstream `8e821c729`) and added 0032. Our try-fuse hunk follows the release's
   RDNA4 FP8 dense GLU arm; the hc mixer kernel takes the release's NT-store flag; 0007 keeps the release's staged-slot

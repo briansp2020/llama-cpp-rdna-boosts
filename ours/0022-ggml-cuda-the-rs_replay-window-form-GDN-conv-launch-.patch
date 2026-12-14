@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 17:49:24 +0000
-Subject: [PATCH 22/32] ggml-cuda: the rs_replay window-form GDN conv launch
+Subject: [PATCH 22/34] ggml-cuda: the rs_replay window-form GDN conv launch
  also runs the F32 gate / beta rows and the beta SIGMOID
 
 On a GDN layer with separate F32 ssm_alpha / ssm_beta projections (Flash-Next UD-IQ4_XS), the window-form conv launch at
