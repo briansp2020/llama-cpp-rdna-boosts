@@ -95,6 +95,140 @@ Sizes are `git diff` line counts against the block's parent (what that one commi
 Block `0004`'s file count is `template-instances/*.cu` (the FA instantiations); `0008`'s `+14569` is the expert
 cache's engine core; `0012` is the seam layer, so it carries the largest file set after the instances.
 
+### 261214.025 amendment: native mixed K/V in QSA/QSA3, the compiled-pair context gate and the FLASH_ATTN_QSA op oracle (contributor PR #519, register @zhq445078388), block `0012` (+ `0300` error line)
+
+**What it carries.**  Contributor PR #519 (`@zhq445078388`, register in `CONTRIBUTORS.md`; the PR's `wip/`
+campaign archived at `archive/work/qsa-mixed-kv-r515/`) adds native mixed K=`q8_0` / V=`q4_0|q5_1` support to
+the qwen4exp sparse-attention path and an op-matrix oracle for it.  `flash_attn_qsa` is templated on
+`<D, type_K, type_V>` with a native K=Q8_0 / V=dequant staging arm; `fattn-qsa3.cu` adds
+`qsa3_pack_values_{q4_0,q5_1}_kernel` and the pack-view predicate serves V Q4_0/Q5_1 **only when K is Q8_0**
+(the mixed pair), so the diagonal q4_0/q4_0 and q5_1/q5_1 qwen4exp prefill paths keep their F16-cast V packs;
+`ggml_flash_attn_qsa_set_packed()` allows packed V Q4_0/Q5_1 only for K=Q8_0; `qwen4exp.cpp` separates
+`type_k`/`type_v` in the QSA/QSA3 predicates and pack builders; `llama_kv_mixed_pair_supported()` probes each
+KV layer's assigned device via `ggml_backend_dev_supports_op()` for FLASH_ATTN_EXT (and FLASH_ATTN_QSA on
+qwen4exp) so an uncompiled mixed pair is **refused at context creation** instead of accepted and silently
+placed on the CPU, lifting the QWEN4EXP exclusion while retaining MLA/DeepSeek32/DeepSeek4/DeepSeek41.
+`tests/test-backend-ops.cpp` extends `test_flash_attn_qsa` with independent `type_K`/`type_V` and adds 20
+mixed cases (VEC D=128/256/GQA 8/12 and QSA3 packed WMMA GQA 8/12, 53/53 both arms against the CPU reference).
+`scripts/gate-mixed-kv.sh` adds `FLASH_ATTN_QSA` to arm 1 and converts the qwen4exp arm to positive mixed-KV
+verification; its CPU-fallback check runs with `-lv 2` because the `resolve_fused_ops` device-mismatch line is
+a WARN that llama-cli's default ERROR threshold hides (found on review).  The default `GGML_CUDA_FA_QUANTS`
+list is unchanged: no mixed pair is compiled by default.
+
+**What the fold verified and adjusted.**  The submission was cut at r515 and applies cleanly to r525; the
+review folded two corrections: (1) the K=Q8_0 restriction on the V Q4_0/Q5_1 pack path (the submitted
+production code allowed it for any K, which silently changed the diagonal q4_0/q4_0 and q5_1/q5_1 paths and
+disagreed with its own test helper); (2) the `-lv 2` gate fix above.  On gfx1201/ROCm 10.2 the default build
+passes `FLASH_ATTN_QSA` 53/53 and refuses `q8_0/q4_0`/`q8_0/q5_1` on Qwen3.8-27B and Qwen4-35B-A3B with the
+same-K/V message; the mixed-pair build passes 53/53 and both models accept both mixed pairs with zero CPU
+fallback (`-lv 2`), while `GGML_CUDA_FA_KV_MIXED=0` is cleanly refused.  The contributor's Windows arms remain
+theirs.  The mixed real-model arms were submitted as tested together with PR #520; #519's QSA support is
+self-contained (verified without #520) and #520's alloc/host fixes remain a separate PR.
+
+**Where it landed.**  The QSA/QSA3 kernel templates, qwen4exp predicates/pack builders, context-gate probe
+and `test-backend-ops` cases sit in block `0012` (the block that already owns the templated QSA kernel and the
+QSA graph/context seams); the block `0300` error line carries the new mixed-form message.  No new block;
+closure 11, block syntax 76.  `DIAGNOSTIC.md` §8 (`GGML_CUDA_FA_KV_MIXED`), `ENVIRONMENT.md` and `MANIFESTS.md`
+gate 7 are corrected for the compiled-pair refusal; optional `0100` is re-cut on the new default tree.
+
+### 261214.027 amendment: mixed-KV FA host/scratch sizing and asymmetric K/V cell geometry in the KV window and attendance pool (contributor PR #520, register @zhq445078388), blocks `0004` + `0014` + `0016`
+
+**What it carries.**  Contributor PR #520 (`@zhq445078388`, register in `CONTRIBUTORS.md`; the PR's `wip/`
+campaign archived at `archive/work/mixed-kv-alloc-and-window-r515/`) closes the two functional gaps the r526
+mixed-KV fold left open.  (1) The FA host-stage query `ggml_cuda_fattn_kv_pair_native_host()` now answers true
+for a compiled mixed K=`q8_0` / V=`q4_0|q5_1` pair (so `--fit` / memory breakdown reserves no F16 staging arena
+for it); `ggml_cuda_flash_attn_ext_get_alloc_size()` skips the whole-cache F16 staging scratch when the TILE
+(non-indexed) or MMA instance reads both operands natively; `ggml_cuda_fattn_band_wmma_applies()` carries the
+same compiled-pair guard as `ggml_cuda_flash_attn_ext_supported()`.  (2) `kv_window_setup()` tracks uniform
+`cell_k` and `cell_v` separately and sums `ck + cv` per layer (`cell_all = cell_sum * n_stream`), so `--kv-window`
+composes natively with the asymmetric cache (the VMM region growth and the KV stage ring already tracked each
+tensor's own `nb1`); the attendance-pool geometry check does the same.
+
+**What the fold verified and adjusted.**  The submission applies cleanly at r526 and its `--kv-window` claim
+reproduced on gfx1201/ROCm 10.2: before the fold a mixed `q8_0/q4_0` cache logged `the windowed KV is unavailable
+for this cache (non-uniform K/V cell geometry across layers)`; after it Qwen3.8-27B Q4_K_M (`-ctk q8_0 -ctv q4_0
+-c 24576 --kv-window 4096`, long prompt) logged `WINDOWED KV ENABLED`, slid 64 mappings to host across the two
+different tensor strides (1088 B K / 576 B V per cell) with no `refusing to flip`, and read the same greedy text
+as the no-window arm (`52 chars sha=b3de97c70c88`); Qwen3.6-35B-A3B (`-sm layer`, 2 devices) and
+Qwen4-35B-A3B-UD-Q4_K_XL (`-sm layer`, 2 devices) both enabled the asymmetric window too.  **One correction was
+required**: the submitted attendance-pool geometry relaxation let a mixed pair reach the pool, whose
+`ggml_kv_pool()` and `ggml_cuda_kv_pool()` still asserted K and V share a type (`ggml.c:6008`), aborting at graph
+build (`GGML_ASSERT(mirror_k->type == mirror_v->type && pool_k->type == pool_v->type) failed`).  The pool copy and
+verify kernels already carried each operand's own row stride, so the fold replaces that assertion with per-operand
+`mirror == pool` type checks plus a shared cell-grid check (and adds the V-side `ne[1]`/layout asserts), and corrects
+the `kv_window_setup` comment.  Verified on Qwen4-35B-A3B-UD-Q4_K_XL (`-sm layer`, 2 devices, `-ctk q8_0 -ctv
+q4_0`, `LLAMA_QSA_DENSE_DECODE_UNTIL=0 LLAMA_QSA_DENSE_SHORTCUT=0 --kv-attendance-pool on`): `ATTENDANCE POOL
+ENABLED`, 675 claims / 62976 ids / 238 resolves, no `KVPOOL_BAD`, same greedy text as the pool-off arm (`128 chars
+sha=46abf3608b8f`).  The contributor's Windows arms (Windows 11 WDDM, gfx1201, `Qwen3.8-27B-Q4_K_M` and
+`Qwen4-35B-A3B-Q4_K_M`, `--kv-window 4096`, zero CPU fallback) remain theirs; the fold also confirms the default
+path is inert (the mixed pairs are not compiled by default).
+
+**Where it landed.**  `fattn-rdna-policy.cu`'s host query / band predicate in block `0004` (the FA family that
+owns the mixed dispatch); the `fattn.cu` scratch sizing in block `0016` (the rung that owns the current
+`tile_type_op`/`alloc_size` shape); the `llama-kv-region.cpp` window/pool geometry and the `ggml.c` /
+`kv-pool.cu` per-operand assert fix in block `0014` (the streamed-KV layer).  No new block; closure 11, block
+syntax 76.  `release.json` re-derived to `v19-8e821c729-r527` (deterministic tip `415f9eaf8`, tree
+`11718c9d8415fb70fe3b5f7be407e942ecc3f523`); optional `0100` re-cut on that tree (sha256
+`668eddf8132c770f04f46d0ad877d8d98828d5b63feb329f28dad54fc9872eac`, tree
+`dd42d89113418b0fa115fb10e028581934a1bbf7`).
+
+### 261214.023 amendment: the host-staged full-duplex N-GPU large-tensor all-reduce (contributor PR #514, register @zhq445078388), blocks `0002` + `0003` + `0007` + `0012` + `0016`
+
+**What it carries.**  Contributor PR #514 (`@zhq445078388`, register in `CONTRIBUTORS.md`; the PR's `wip/`
+campaign archived at `archive/work/ar-host-fullduplex-large-r513/`) adds `ggml_cuda_ar_large_kernel` for
+the internal pipeline's `>= copy_threshold`, `!p2p_large`, `!fused` path: one launch per up-to-16 MiB wire
+chunk over the existing `host_large` staging ring as two 16 MiB planes, with ~2 MiB full-duplex pipeline
+stages (lower half of the 256-thread block writes stage `s` D2H while the upper half reduces peers' stage
+`s-1`), 8 blocks `<= 6 MiB` wire / 16 above, 128-bit `float4` at 2 ranks and canonical rank order at 3+
+ranks (bit-identical across ranks).  It skips `dev_tmp` when it owns the large path (and on 3+ ranks where
+the pairwise copy-engine path is unreachable) and skips the `bf16_tmp` pre-conversion (the kernel casts
+inline); `GGML_CUDA_AR_LARGE_KERNEL=0` restores the fallback and `GGML_CUDA_AR_LARGE_BLOCKS` overrides the
+block count (clamped to 64, the arrival-ring width).  On Linux's default `auto` chain the large tensors go
+to the delivery's own copy-engine arm (`ggml_backend_cuda_comm_allreduce_ce`), so this kernel is reached on
+Windows' default internal chain, `GGML_CUDA_ALLREDUCE=internal`, and the collective module with
+`GGML_CUDA_AR_P2P_LARGE=0`; the init line and the `-lv 4` teardown census (`host-staged large-tensor kernel:
+N call(s), M chunk(s) served`) name the path and prove it fired.
+
+**What the fold verified and adjusted.**  The submission was cut at r513 and its init-log hunk context is
+moved by r521's PR #503 lines, so it is rebased onto r524; the file change is `+511/-3` after the fixes.
+Linux gfx1201/ROCm 10.2 (§`GGML_CUDA_ALLREDUCE=internal`): greedy text matches the pre-change build on 2
+and 3 devices (`71 chars sha=1de99b7e6ee6`), also with `LARGE_KERNEL=0`, `LARGE_BLOCKS=1`/`64` and
+`BF16_THRESHOLD=0`; prefill-logit points (Qwen3.5-9B-Q8_0, 8 chunks) read `0.000000 / 100.000 %` on 2
+devices and `0.000040 / 100.000 %` on 3 devices (canonical rank-order association change; ranks are
+bit-identical); `llama-bench pp512` on Qwen3.8-27B-Q4_K_M reads 1953 -> 2078 t/s (+5.1 %, 2 devices against
+the copy-engine fallback) and 1797 -> 1937 t/s (+7.8 %, 3 devices against the chunked fallback).  Four
+corrections were folded (`INVARIANTS.md` r525): (1) fence every thread before the block barrier, then
+publish the arrival token (the original `__syncthreads(); __threadfence_system(); signal` let tid 0 publish
+before the other threads' system fences); (2) use `ggml_cuda_get_physical_warp_size()` and
+`ggml_cuda_shfl` for the upper-half broadcast instead of bare `__shfl` with the 32-lane `WARP_SIZE` (not
+Wave64-safe); (3) add the teardown call/chunk census; (4) make the new `_WIN32` queueing branch honour
+`GGML_CUDA_AR_WIN32_FLUSH=0` and count AR calls, not chunks.  Wording corrected: `+487/-3` (490 changed
+lines), ~16 KiB (`POOL_SIZE * n * 64 * 64 B`) of pinned arrival ring rather than literally zero host RAM,
+and `LARGE_KERNEL=0` keeps the unused `dev_tmp` skipped on 3+ ranks.  The contributor's Windows WDDM
+`llama-bench`/KLD arms and 3/4-rank custom stress harness remain theirs.
+
+**Where it landed.**  Block `0002` (pipeline state, init/free, large-branch dispatch), block `0003` (the
+kernel body, at this rung's complete add-kernel anchor), block `0007` (the `dev_tmp` skip), block `0012`
+(the geometry constants and init reads) and block `0016` (the `bf16_tmp` skip) — no new block, closure 11,
+syntax 76, rung reconciliation 0 unexplained + 2 new envs.  `ENVIRONMENT.md` §6 (`GGML_CUDA_AR_LARGE_BLOCKS`)
+and `DIAGNOSTIC.md` §6 (`GGML_CUDA_AR_LARGE_KERNEL`) carry the knobs; the optional `0100` artifact is re-cut
+onto the new default tree.
+
+### 261214.021 amendment: host-expert MoE mid-size prompt stall with MTP draft -- gate-consistent gather decision and one-graph-late gather sample (GitHub issue #523, @DanoPTT), block `0012`
+
+**What it fixes.**  Two scheduler transport-selector defects in `ggml/src/ggml-backend.cpp` behind the issue's
+4-11 s prompt batches (25-67 tokens at a 150k cached prefix, MTP draft on, `--host-experts pool`):
+(1) `sched_input_gatherable`'s mode-1 branch consulted the exposure selector before the staging width gate that
+`sched_pipe_split_set` enforces, so a split below the gate was told "stage" yet refused by the pipeline and fell
+through both transports into the **serial whole-table host upload** (~46 GiB for a 30-token turn); it now returns
+GATHER below the gate.  (2) the issue #368 gather-read sample was taken at the end of the graph that issued the
+gather, before the async mirror event had fired, so `tr_gather_bpt` stayed 0 and every >=64-token prefill staged
+whole tables (83/124/331-token appends: 2042/2077/2129 ms); the sample is now taken at the next graph's start
+using the previous graph's widest token count, so the measured ratio chooses (9884-token prefill still stages at
+1.21x, 6273 ms; 41/83/124/125/331-token appends gather at 502/705/754/786/1006 ms).  No new env var; the optional
+`0100` artifact carries the same seam and was re-cut onto the new default tree.  `INVARIANTS.md` r524,
+`WORKLOG.md` 261214.021, gate evidence on tree `a0a279f91dc049d29bfe9e29d13a8cebee98b955`.
+
 ### 261214.019 amendment: bounded banded ping-pong state streaming, the compact 2-D host splice and the Windows VMM `ROCm_Host` / foreign-pinned fixes (contributor PR #522, register @zhq445078388), blocks `0012` + `0014`
 
 **What it carries.**  Contributor PR #522 (`@zhq445078388`, register in `CONTRIBUTORS.md`) lifts the
@@ -1844,6 +1978,8 @@ bit-identical greedy `sha256` against a copy-engine reference, neutrality on 1 G
 no Windows host exists in this repo's validation set.  `DIAGNOSTIC.md` §6; `INVARIANTS.md` r479; `WORKLOG.md`
 261211.004; the campaign moved whole to `archive/work/win32-wddm-ar-single-chunk-flush-r474/`.
 
+**r525 (contributor PR #514, @zhq445078388): the host-staged full-duplex large-tensor all-reduce.**  The pipeline now keeps a `large_arrival` ring and runs the large-tensor branch for `>= copy_threshold`, `!p2p_large`, `!fused`; `GGML_CUDA_AR_LARGE_KERNEL=0` restores the fallback, and the `-lv 4` teardown census names served calls/chunks.  The kernel body lives in block `0003`, the `dev_tmp` skip in `0007`, the constants/init reads in `0012` and the `bf16_tmp` skip in `0016`; docs in `DIAGNOSTIC.md` §6 / `ENVIRONMENT.md` §6, facts in `INVARIANTS.md` r525.
+
 ### `0003` — F2 · the quantize / dispatch API
 *+5684 / −665 · 51 files · absorbed r382 07 (88 %), 08 (37 %)*
 
@@ -1965,6 +2101,8 @@ probe maxdiff 0, identical same-seed greedy text on Qwen4 UD-IQ4_XS and Qwen3.6 
 dimension, so decode and verify take one arm.  `mmvq_rdna3_0_q6k_short_k()` is called from the dense dispatch's
 `small_m`; `GGML_CUDA_MMVQ_RDNA3_Q6K_SHORT_K=0` is the kill switch (the Q8_0/M small-M knob is unaffected).  Measured:
 the 256 x 8192 hc-up launch 20.7 -> 3.9 us on gfx1100, tg128 102.9 -> 112.8 (+9.6 %).  `DIAGNOSTIC.md` §59.
+
+**r525 (contributor PR #514, @zhq445078388): `ggml_cuda_ar_large_kernel` and its ring/wait/reduce helpers.**  The full-duplex large-tensor kernel body lands at this rung's complete add-kernel anchor; its dispatch is in block `0002`.  Fences precede the block barrier and the warp-leader broadcast uses the Wave64-safe `ggml_cuda_shfl`; `INVARIANTS.md` r525.
 
 ### `0004` — F3 · the FA family
 *+19902 / −730 · 1152 files · absorbed r382 05 (80 %), 03 (2 %)*
@@ -2105,6 +2243,8 @@ natural contiguous `[D, n_head_kv, n_kv, 1]` cache and passes it (and the `ggml_
 model uses) straight to `ggml_flash_attn_qsa_set_packed()` for F16, BF16 and Q8_0, and the case list gains packed Q8_0
 at GQA 12 and GQA 8 (`n_tps` 128 and 192) plus a GQA=8 Q8_0 VEC control.  `-o FLASH_ATTN_QSA` is **33/33** on gfx1201
 and **25/25** under `GGML_CUDA_QSA3=0`, so the eight packed cases really ran.  `INVARIANTS.md` r462.
+
+**r527 (contributor PR #520, @zhq445078388):** the mixed-K/V FA host-stage query and band predicate recognise a compiled mixed pair.  `ggml_cuda_fattn_kv_pair_native_host()` returns true for a compiled K=q8_0 / V=q4_0|q5_1 pair (no F16 staging arena reserved by `--fit`), and `ggml_cuda_fattn_band_wmma_applies()` carries the compiled-pair guard matching `ggml_cuda_flash_attn_ext_supported()`; the scratch-allocation half is in block `0016`.  `INVARIANTS.md` r527.
 
 ### `0005` — F3 · the GDN family
 *+4260 / −19 · 19 files · absorbed r382 03 (84 %), 12 (6 %)*
@@ -2382,6 +2522,8 @@ than 256 rows, which is the `rs_replay` conv tail at the verify width.  Kill swi
 `hipStreamQuery` per rank's compute stream, registered only under `_WIN32 && GGML_USE_HIP`, and a no-op when the comm
 context has no internal pipeline (`ar_pipeline == nullptr`, i.e. every mixed-architecture set).  261209.009
 amendment.
+
+**r525 (contributor PR #514, @zhq445078388): `dev_tmp` is skipped when the host-staged large kernel owns the large path (and on 3+ ranks).**  `GGML_CUDA_AR_LARGE_KERNEL=0` restores the 2-rank allocation; `INVARIANTS.md` r525.
 
 ### `0008` — F3 · the expert-cache engine
 *+14574 / −24 · 28 files · absorbed r382 09 (37 %), 12 (37 %), 15 (63 %)*
@@ -2793,6 +2935,8 @@ outside the spans is tokenized exactly as before and the characters are untouche
 byte-level-BPE vocab.  One call, one prefix decision, every vocab type.  Consumer: block `0016`'s tool-text path.
 Spans must not overlap; the call asserts they lie inside the text and are ordered.  `INVARIANTS.md` r499.
 
+**r524 amendment (issue #523, @DanoPTT) -- the pool-backed staging selector agrees with the pipeline width gate, and the gather-read ratio is sampled one graph late.**  `sched_input_gatherable`'s mode-1 branch now returns GATHER when `sched_stage_batch_tokens(split) < sched_stage_min_tokens(sched)` (the pipeline would refuse staging there, so the old path fell to the serial whole-table upload), and `tr_gather_bpt` is sampled from the previous graph at the next graph's start (`pipe_begin`/`pipe_end` in the optional re-cut) because the async mirror event has not completed when the gathering graph returns.  `INVARIANTS.md` r524; `patches/README.md` 261214.021 above.
+
 **r523 amendment (contributor PR #522, @zhq445078388) -- bounded banded state streaming and per-device ROCm_Host binding.**  States above `LLAMA_STATE_ASYNC_MAX_MIB` stream in bounded bands (2-slot ping-pong on the existing 8 events; `LLAMA_STATE_BANDED=0` restores the hard refusal), the host splice is a compact 2-D descriptor with a scoped worker pool and the streaming-copy rule preserved, the pin chunk and per-device `ROCm_Host` allocation bind their device, and the Win32 foreign-pinned bounce covers the setters/getter (the KV-region row half is in block `0014`).  `patches/README.md` 261214.019 above; `INVARIANTS.md` r523; gate `scripts/gate-state-pipe.sh` adds `banded`/`banded0`.
 
 **r490 amendment (`TODO` #455) -- an INTEGRATED device is refused as a SECONDARY rank of a row split.**
@@ -3152,6 +3296,10 @@ arithmetic (a documented numeric arm -- `GREEDY-PURITY.md` §123, `DIAGNOSTIC.md
 Q6_K-hc model is re-baselined while prefill at ub > 8 stays the exact chain.  The CPU op/reference and the op oracle
 are updated in blocks `0010`/`0012`'s shared files so every backend stays consistent.
 
+**r525 (contributor PR #514, @zhq445078388): the large-kernel geometry constants and `GGML_CUDA_AR_LARGE_KERNEL` / `GGML_CUDA_AR_LARGE_BLOCKS` init reads.**  The behaviour is in block `0002`, `DIAGNOSTIC.md` §6 and `ENVIRONMENT.md` §6; `INVARIANTS.md` r525.
+
+**r526 (contributor PR #519, @zhq445078388): native mixed K=q8_0 / V=q4_0|q5_1 in QSA/QSA3 and the compiled-pair context gate.**  `flash_attn_qsa` is templated on `<D,type_K,type_V>` (native K=Q8_0 / V=dequant arm); `qsa3_pack_values_{q4_0,q5_1}_kernel` and the pack-view predicate accept V Q4_0/Q5_1 only with K=Q8_0 (the mixed pair; diagonal V packs keep their F16 cast); `ggml_flash_attn_qsa_set_packed()` allows those V types only for K=Q8_0; `qwen4exp.cpp` separates `type_k`/`type_v` in the QSA/QSA3 predicates and pack builders; `llama_kv_mixed_pair_supported()` probes the assigned device(s) via `ggml_backend_dev_supports_op()` (FLASH_ATTN_EXT, and FLASH_ATTN_QSA on qwen4exp) so an uncompiled pair is refused at context creation instead of falling back to CPU, lifting the QWEN4EXP exclusion while retaining MLA/DeepSeek32/DeepSeek4/DeepSeek41; `test-backend-ops` adds 20 mixed `FLASH_ATTN_QSA` cases (53/53 default and mixed builds).  The mixed-form error text is block `0300`'s; `INVARIANTS.md` r526, `DIAGNOSTIC.md` §8, `MANIFESTS.md` gate 7.
+
 ### `0013` — F5/F6 · the MTP draft family
 *+2106 / −136 · 14 files · absorbed r382 02 (43 %), 13 (31 %)*
 
@@ -3363,6 +3511,8 @@ last block that touched each file); both stay, and the fit-path assignment
 (`cparams_dft.mtp_draft_vocab = params.speculative.draft.mtp_vocab`, so `--fit` charges the subset) is this block's
 `common/common.cpp` line.  A block that deletes a line another block adds is what the first cut of this re-cut read
 like — do not reintroduce it.
+
+**r527 (contributor PR #520, @zhq445078388):** the streamed KV's window and attendance pool accept asymmetric K/V cell geometry.  `kv_window_setup()` tracks uniform `cell_k` and `cell_v` separately (`cell_sum += ck + cv`), so `--kv-window` composes with a compiled mixed K=q8_0 / V=q4_0|q5_1 cache (the VMM region growth and KV stage ring already handled per-tensor `nb1`); the attendance-pool geometry check does the same.  `ggml_kv_pool()` / `ggml_cuda_kv_pool()` now assert per-operand mirror/pool type agreement plus the shared cell grid instead of requiring K and V to share a type (the fill/verify kernels already use each operand's own row stride).  `INVARIANTS.md` r527.
 
 ### `0015` — F6 · the UMA GTT expert store
 *+919 / −0 · 5 files · absorbed r382 15 (13 %), 09 (5 %)*
@@ -3636,6 +3786,10 @@ and the 3-device mixed set **11.14** against **10.16** (both iGPU-bound, so a co
 the size of the win).  Which transport ran is in the census at `-lv 4`
 (`transport=multi-ar (libggml-multi-ar.so, ABI 1)` / `transport=mixedce (…absent or refused)`).
 `INVARIANTS.md` r463, `DIAGNOSTIC.md` section 46, `CONTAINERS.md`, `BUILDING.md`, `archive/work/mixed-ce-allreduce/`.
+
+**r525 (contributor PR #514, @zhq445078388): the raw dispatcher skips `bf16_tmp` pre-conversion when the host-staged large kernel serves the call.**  The kernel converts inline from the F32 tensor; `INVARIANTS.md` r525.
+
+**r527 (contributor PR #520, @zhq445078388):** `ggml_cuda_flash_attn_ext_get_alloc_size()` no longer reserves the whole-cache F16 staging scratch for a compiled mixed K/V pair the TILE (non-indexed) or MMA instance reads natively, matching the launcher's own `need_f16_K/V`.  `INVARIANTS.md` r527.
 
 ### `0017` — F6/F7 · the CLI/args surface and the catalogues
 *+791 / −7 · 16 files · absorbed r382 12 (6 %), 03 (8 %)*

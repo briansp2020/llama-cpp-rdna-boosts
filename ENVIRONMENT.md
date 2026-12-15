@@ -312,6 +312,7 @@ leave the GPU IRQ cores free (`AGENTS.md`).
 | `GGML_CUDA_AR_SMALL_BYTES` | `65536` | tuning | The small-message threshold in bytes for the knob above. |
 | `GGML_CUDA_AR_P2P` | off | **opt-in** (`-of ar-p2p`) | 2-device, not-fused P2P push all-reduce: each device writes its wire data and arrival token into the peer's fine-grained VRAM and reads locally, replacing the host ring and three all-thread `__threadfence_system()` calls.  Falls back to the host ring if peer access or the allocation fails, or there are not exactly 2 devices.  Bit-identical. |
 | `GGML_CUDA_AR_P2P_LARGE` | off | **opt-in** | 2-device copy-engine path: each device pulls the peer's contribution straight into `dev_tmp` (one PCIe crossing) instead of bouncing both halves through pinned host memory (two).  Same add kernel on the same bytes, so bit-identical.  Unset/`0` keeps the host-bounce path. |
+| `GGML_CUDA_AR_LARGE_BLOCKS` | `0` = auto | tuning | Block count for the host-staged large-tensor all-reduce kernel (block `0002`; `GGML_CUDA_AR_LARGE_KERNEL`, `DIAGNOSTIC.md` §6): `0` picks `8` blocks for a wire chunk `<= 6 MiB` and `16` above, a positive value overrides it and is clamped to `64` (the arrival-ring width). |
 
 *The kill-switches, A/B arms and diagnostics for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §6.*
 
@@ -735,9 +736,13 @@ the artifact's arm as a diagnostic and `auto` is the shipped default.
 
 The mixed K/V cache types are **block `0004`'s code since r513** (optional block `0101` before that), and their
 one variable is `GGML_CUDA_FA_KV_MIXED`, catalogued in §8.  **A default build does not compile the pairs**, so
-the path is unreachable until a build lists `q8_0-q4_0` / `q8_0-q5_1` in `GGML_CUDA_FA_QUANTS`; the gate is
-`scripts/gate-mixed-kv.sh --build`, which makes that variant build (`benchmarks/` has no entry for it because it
-is not a default configuration -- read `MANIFESTS.md` gate 7).
+the path is unreachable until a build lists `q8_0-q4_0` / `q8_0-q5_1` in `GGML_CUDA_FA_QUANTS`; since r526 the
+context gate probes the assigned device's FlashAttention support and refuses an uncompiled mixed pair at
+context creation instead of accepting it and falling back to CPU.  Since r527 the asymmetric cache also composes with
+`--kv-window` (each operand keeps its own cell stride in the VMM region and the KV stage ring) and with
+`--kv-attendance-pool` (the pool's mirror/pool tensors and fill/verify kernels are per-operand typed).  The gate is
+`scripts/gate-mixed-kv.sh --build`, which makes that variant build (`benchmarks/` has no entry for it because it is not
+a default configuration -- read `MANIFESTS.md` gate 7).
 
 `optional/two-lane-prefill` (**block `0100`** — two consecutive prefill ubatches on two backend schedulers):
 

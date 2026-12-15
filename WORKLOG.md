@@ -16,6 +16,270 @@ index below.  That is the whole roll-over: one move, one row.
 A reference written `WORKLOG.md` 261124.012 means entry `261124.012` — it is in this file if it is today's,
 otherwise look its day up in the index.
 
+## 261214.027 (r527) -- PR #520 folded: mixed-KV FA host/scratch sizing and asymmetric K/V cell geometry in the KV window and attendance pool (blocks `0004` + `0014` + `0016`)
+
+**What landed.**  Contributor PR #520 (`@zhq445078388`, register form in `CONTRIBUTORS.md`, archived at
+`archive/work/mixed-kv-alloc-and-window-r515/`) adds the two fixes the r526 mixed-KV fold left open:
+`ggml_cuda_fattn_kv_pair_native_host()` answers true for a compiled mixed K=`q8_0` / V=`q4_0|q5_1` pair (no F16
+staging arena reserved by `--fit`/memory breakdown); `ggml_cuda_flash_attn_ext_get_alloc_size()` skips the
+whole-cache F16 scratch when the TILE (non-indexed) or MMA instance reads both operands natively;
+`ggml_cuda_fattn_band_wmma_applies()` carries the compiled-pair guard; and `kv_window_setup()` / the
+attendance-pool geometry check track uniform `cell_k` and `cell_v` separately (`cell_sum += ck + cv`), so
+`--kv-window` and the pool compose with an asymmetric mixed cache.  Default `GGML_CUDA_FA_QUANTS` unchanged.
+
+**Assessment and corrections.**  The submission applies cleanly at r526 and every checkable claim reproduced on
+gfx1201/ROCm 10.2; the contributor's Windows arms remain theirs.  One correction was required: the submitted
+attendance-pool geometry relaxation let a mixed pair reach `ggml_kv_pool()`/`ggml_cuda_kv_pool()`, which still
+asserted same-type K/V and aborted at graph build (`GGML_ASSERT(mirror_k->type == mirror_v->type && pool_k->type ==
+pool_v->type) failed` at `ggml.c:6008`).  The fill/verify kernels already used each operand's own row stride, so
+the fold replaces that assert with per-operand mirror/pool type checks plus the shared cell grid (and V-side
+`ne[1]`/layout asserts), and corrects the `kv_window_setup` comment.  Verified here: before the fold a mixed
+`q8_0/q4_0` cache declined `--kv-window` with the non-uniform geometry warning; after it Qwen3.8-27B Q4_K_M
+(`-c 24576 --kv-window 4096`, long prompt) enabled the window at 1088 B K / 576 B V per cell, made 64 host mapping
+flips with no `refusing to flip`, and matched the no-window greedy text (`52 chars sha=b3de97c70c88`); Qwen3.6-35B-A3B
+and Qwen4-35B-A3B-UD-Q4_K_XL on 2 devices `-sm layer` also enabled it.  The mixed-pair attendance pool on Qwen4
+(`-sm layer`, 2 devices, `LLAMA_QSA_DENSE_DECODE_UNTIL=0 LLAMA_QSA_DENSE_SHORTCUT=0 --kv-attendance-pool on`)
+enabled with 675 claims / 62976 ids / 238 resolves, no `KVPOOL_BAD`, and matched the pool-off greedy text (`128 chars
+sha=46abf3608b8f`).
+
+**Where it landed / trees.**  Block `0004` carries the `fattn-rdna-policy.cu` host query and band guard; block `0016`
+the `fattn.cu` scratch sizing (the rung owning its current `tile_type_op`/alloc-size shape); block `0014` the
+`llama-kv-region.cpp` geometry, the `ggml.c`/`kv-pool.cu` per-operand asserts and the comment fix.  No new block;
+closure 11, block syntax 76.  Optional `0100` re-cut on the new default tree: sha256
+`668eddf8132c770f04f46d0ad877d8d98828d5b63feb329f28dad54fc9872eac`, tree
+`dd42d89113418b0fa115fb10e028581934a1bbf7`.  `release.json` re-derived to `v19-8e821c729-r527` (deterministic tip
+`415f9eaf8`, tree `11718c9d8415fb70fe3b5f7be407e942ecc3f523`).
+
+**Gates on tree `11718c9d8415fb70fe3b5f7be407e942ecc3f523` / optional tree
+`dd42d89113418b0fa115fb10e028581934a1bbf7`, gfx1201, ROCm 10.2.**  `validate-set.sh` OK (strict apply/tree,
+optional strict apply/tree, rung reconciliation 0 unexplained / 0 new, closure 11 = baseline, block syntax 76 =
+baseline, credit 0 debt (140 rows), Windows portability/system-header/hygiene OK); whole-set `all` build clean;
+`check-shlib-symbols.sh` 16/16; `check-offline-tests.sh` PASS (4 environment-exempt); `check-gen-docs.sh` ok;
+`check-windows-paths.sh` safe (6285 paths); `gate-mixed-kv.sh` 13/13 (`FLASH_ATTN_EXT` 7750/7750 default,
+mixed0/native0 7734/7734, `FLASH_ATTN_QSA` 53/53, width purity, text, refusal, qwen4exp positive); coherence
+`111 chars sha=7e6229b260f6`; canonical `gate-prefill-logits.sh` 0.000000 / 100.000 %; `gate-kv-window-split.sh`
+PASS; `gate-kv-residency.sh --window-only` PASS 19/19 and `--pool-only` PASS (with
+`SELFTEST_HOLD_VACUOUS_ARCHS="gfx1151 gfx1201"`, the documented r518 gfx1201/ROCm 10.2 quarantine-control
+environment fact); `gate-optional-build.sh` gate 47 PASS on optional tree (`all`, 16/16 shlibs); GPU-fault scan
+clean.  Record: `patches/README.md` (261214.027 + blocks `0004`/`0014`/`0016`), `INVARIANTS.md` r527,
+`CONTRIBUTORS.md` (PR #520), `ENVIRONMENT.md`, `MANIFESTS.md` gate 7, `optional/two-lane-prefill/README.md`,
+`archive/work/mixed-kv-alloc-and-window-r515/`.
+
+## 261214.026 (r526) -- the release actions: tag `v19-8e821c729-r526`, delivery push, fork re-cut (tip `ac660891e`, tree `75fa909ec488`), images left to the worker
+
+**What was published.**  The annotated tag `v19-8e821c729-r526` (tag object `c3246bc05`, pointing at
+`0aa2138f`) on delivery `main`, pushed to `origin`; the fork's `rdna-boosts` branch force-pushed after
+`scripts/fork-refresh.sh --push --yes` re-cut it at `.base` and checked it against `release.json`:
+tree `75fa909ec48800e66180fd51a787c78a68a9b6f6`, tip `ac660891e382513b8224eebf74b655d9028466cb`
+(`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads the same).  The optional
+`0100` tree on the new default is `4ccb96c10f287abb0d9de31d50223dc79ad4ed28` (sha256
+`f90f4018dd21966a5b7f1ac4989ae65d42ad79bec1d234ac2860687c27577e34`).  The `radiance` watcher polls for
+the tag and builds the ROCm 10.2 images off-host; `scripts/build-containers.sh --verify-only` is owed once
+it reports.
+
+**Gates in the refresh.**  The release tree was already built and gated in 261214.025 on the same tree
+`75fa909ec48800e66180fd51a787c78a68a9b6f6` (whole-set `all` build clean, `validate-set` OK, `check-shlib-symbols`
+16/16, `check-offline-tests` PASS (4 env-exempt), `check-gen-docs`, `check-windows-paths` 6282 paths,
+`gate-mixed-kv` 14/14 on the mixed-quant build, `gate-prefill-logits` 0.000000 / 100.000 %,
+`gate-qsa-multiseq-purity` 15/15 checks, coherence 111 chars sha=`7e6229b260f6`, `gate-optional-build`
+gate 47 PASS on optional tree `4ccb96c1...`, GPU-fault scan clean), so the refresh owed the re-cut, the
+`.tree`/`.tip` equality and the push: the re-cut applied all 20 patches strictly at `8e821c729`, matched
+tree `75fa909ec48800e66180fd51a787c78a68a9b6f6` / tip `ac660891e`, and pushed to the personal fork only.
+Gate evidence recorded on that tree and optional tree in the ledger.  PR #519 was answered with the
+assessment and the two fold corrections (K=Q8_0 scope on the V pack path; `-lv 2` on the gate's CPU-fallback
+check), then closed as folded.
+
+## 261214.025 (r526) -- PR #519 folded: native mixed K/V in QSA/QSA3, the compiled-pair context gate and the FLASH_ATTN_QSA op oracle (block `0012` + `0300`)
+
+**What landed.**  Contributor PR #519 (`@zhq445078388`, register form in `CONTRIBUTORS.md`) adds native mixed
+K=`q8_0` / V=`q4_0|q5_1` support to qwen4exp's QSA/QSA3 path: `flash_attn_qsa` templated on
+`<D,type_K,type_V>` with a native K=Q8_0 / V=dequant staging arm, `qsa3_pack_values_{q4_0,q5_1}_kernel` and the
+pack-view predicate, `ggml_flash_attn_qsa_set_packed()`'s V-type allowance, separate `type_k`/`type_v` in the
+qwen4exp QSA/QSA3 predicates and pack builders, and `llama_kv_mixed_pair_supported()` in `src/llama-context.cpp`
+which probes each KV layer's assigned device via `ggml_backend_dev_supports_op()` for FLASH_ATTN_EXT (and
+FLASH_ATTN_QSA on qwen4exp) so an uncompiled mixed pair is refused at context creation instead of silently
+placed on the CPU (QWEN4EXP exclusion lifted; MLA/DEEPSEEK32/DEEPSEEK4/DEEPSEEK41 retained).
+`tests/test-backend-ops.cpp` adds 20 mixed `FLASH_ATTN_QSA` cases (VEC and QSA3 packed, GQA 8/12) — 53/53 on
+both default and mixed-quant builds.  `scripts/gate-mixed-kv.sh` adds `FLASH_ATTN_QSA` to arm 1 and turns the
+qwen4exp arm into a positive mixed-KV check.  Default `GGML_CUDA_FA_QUANTS` is unchanged (no mixed pair compiled).
+
+**Assessment and corrections.**  Every checkable claim reproduced on gfx1201/ROCm 10.2; the contributor's
+Windows arms remain theirs and the README's mixed-model arms were submitted as tested with #520 (QSA support
+is self-contained; verified without #520).  Two corrections folded: (1) the direct V `q4_0`/`q5_1` QSA3 pack
+is restricted to K=`q8_0` (the mixed pair) in `qwen4exp.cpp`/`fattn-qsa3.cu`/`ggml.c`, matching the test
+helper and keeping the diagonal `q4_0/q4_0`/`q5_1/q5_1` paths on their F16-cast V packs; (2) the new
+`qsa_mixed` gate arm runs `-lv 2` so its `assigned to device CPU` WARN check is non-vacuous (llama-cli's
+default ERROR threshold hides the WARN; confirmed on unpatched r525).  Docs corrected: `DIAGNOSTIC.md` §8's
+`GGML_CUDA_FA_KV_MIXED` row (a `=0` arm now makes the pair unsupported and the context refuses, not only an
+A/B staging arm), `MANIFESTS.md` gate 7 and `ENVIRONMENT.md`; contributor row, `INVARIANTS.md` r526,
+`patches/README.md` 261214.025 + block `0012`; the wip campaign archived at
+`archive/work/qsa-mixed-kv-r515/`.
+
+**Where it landed / tree.**  All six code files' current shapes live in block `0012` (the QSA template and
+QSA graph/context seams are there) and the mixed-form error line in block `0300`; no new block.  The r526
+default tree is `75fa909ec48800e66180fd51a787c78a68a9b6f6` (canonical tip `ac660891e`); optional `0100` was
+re-cut on it (`git am` STRICT): sha256 `f90f4018dd21966a5b7f1ac4989ae65d42ad79bec1d234ac2860687c27577e34`, tree
+`4ccb96c10f287abb0d9de31d50223dc79ad4ed28`.  Gates run on the tree: `validate-set.sh`, whole-set `all` build,
+`check-shlib-symbols.sh`, `check-offline-tests.sh`, `check-gen-docs.sh`, `check-windows-paths.sh`,
+`gate-mixed-kv.sh --build`, `gate-prefill-logits.sh`, coherence, optional gate 47 build, GPU-fault scan — see
+the release-actions entry for the verdicts.
+
+## 261214.024 (r525) -- the release actions: tag `v19-8e821c729-r525`, delivery push, fork re-cut (tip `4a377288c`, tree `8ad9bbc1a685`), images left to the worker
+
+**What was published.**  The annotated tag `v19-8e821c729-r525` (tag object `906901574`, pointing at
+`b488fed8`) on delivery `main`, pushed to `origin`; the fork's `rdna-boosts` branch force-pushed after
+`scripts/fork-refresh.sh --push --yes` re-cut it at `.base` and checked it against `release.json`: tree
+`8ad9bbc1a685d71567389c00d7500a07cadcf5c2`, tip `4a377288c7372b6ed4deab8a682a051d8b12c642`
+(`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads the same).  The optional `0100`
+tree on the new default is `a72d03fe3a89b2473856022722e2d2686b917e0f` (sha256
+`133b82ec656e68772a782c2bccb1c2fe1a4301c4f5a9aa654b75a23bf297c14f`).  The `radiance` watcher polls for the tag
+and builds the ROCm 10.2 images off-host; `scripts/build-containers.sh --verify-only` is owed once it reports.
+
+**Gates in the refresh.**  The release tree was already built and gated in 261214.023 on the same tree
+`8ad9bbc1a685d71567389c00d7500a07cadcf5c2` (whole-set `all` build clean, `validate-set` OK, `check-shlib-symbols`
+16/16, coherence `71 chars sha=1de99b7e6ee6` == r524 on 2 devices, pinned internal prefill-logit `0.000000`
+2 devices and `0.000040` 3 devices, canonical default prefill-logit `0.000000 / 100.000 %` on 1 and 3 devices,
+`gate-optional-build` gate 47 PASS on optional tree `a72d03fe...`, `check-gen-docs`, `check-windows-paths` 6279
+paths, `check-windows-portability`, `check-credit` 0 debt (139 rows), `build-containers --check-module --force`
+covering all 11 image arches, GPU-fault scan clean), so the refresh owed the re-cut, the `.tree`/`.tip` equality
+and the push: the re-cut applied all 20 patches strictly at `8e821c729`, matched tree
+`8ad9bbc1a685d71567389c00d7500a07cadcf5c2` / tip `4a377288c`, and pushed to the personal fork only.  Gate
+evidence recorded on that tree and optional tree in the ledger.  PR #514 was answered with the assessment and
+the five fold corrections, then closed as folded.
+
+## 261214.023 (r525) -- PR #514 folded: the host-staged full-duplex N-GPU large-tensor all-reduce (blocks `0002` + `0003` + `0007` + `0012` + `0016`)
+
+**What landed.**  Contributor PR #514 (`@zhq445078388`, register form in `CONTRIBUTORS.md`) adds
+`ggml_cuda_ar_large_kernel` for the internal pipeline's large-tensor path (`>= copy_threshold`, `!p2p_large`,
+`!fused`): one full-duplex direct-mapped kernel over the existing `host_large` staging ring split into two 16 MiB
+planes, ~2 MiB pipeline stages across the lower/upper halves of a 256-thread block, 8 blocks at `<= 6 MiB` wire /
+16 above, `float4` at 2 ranks and canonical rank order at 3+ ranks, `dev_tmp` and `bf16_tmp` skipped,
+`GGML_CUDA_AR_LARGE_KERNEL=0` kill switch and `GGML_CUDA_AR_LARGE_BLOCKS` override (clamp 64).  The Linux default
+`auto` chain routes large tensors to the delivery's own copy-engine arm in `ggml-cuda.cu`, so the kernel is
+reached on Windows' default internal chain, `GGML_CUDA_ALLREDUCE=internal`, and the collective module with
+`GGML_CUDA_AR_P2P_LARGE=0`.
+
+**Assessment and corrections.**  The submission was cut at r513 and its init-log hunk context is moved by r521's
+PR #503 lines (rebased; the scope note's "disjoint" is only file-positional); the rebased change is `+511/-3`
+and the final file matches the tested scratch tree.  Every checkable claim reproduced; the Windows WDDM
+`llama-bench`/KLD arms and the custom 3/4-rank stress harness remain the contributor's (no Windows host here;
+three GPUs cannot exercise 4 ranks).  Five corrections folded: (1) both stages now fence every thread **before**
+the block barrier, then publish the arrival token (the submission's `__syncthreads(); __threadfence_system();
+signal` let tid 0 publish before other threads' system fences); (2) the upper-half broadcast uses
+`ggml_cuda_get_physical_warp_size()` and `ggml_cuda_shfl` (bare `__shfl` with the 32-lane `WARP_SIZE` is not
+Wave64-safe); (3) a `-lv 4` teardown census `host-staged large-tensor kernel: N call(s), M chunk(s) served`
+gives the path a non-vacuity oracle; (4) the new `_WIN32` queueing branch honours `GGML_CUDA_AR_WIN32_FLUSH=0`
+and counts AR calls rather than chunks; (5) wording: `+487/-3` (490 changed lines), ~16 KiB pinned arrival ring
+(not literally zero), `LARGE_KERNEL=0` keeps the unused `dev_tmp` skipped on 3+ ranks, and 3+ rank KLD vs the
+old association is 0.000040 (bit-identical across ranks, not to the old order).
+
+**Verified here (gfx1201, ROCm 10.2, tree `8ad9bbc1a685d71567389c00d7500a07cadcf5c2` / optional tree
+`a72d03fe3a89b2473856022722e2d2686b917e0f`).**  Greedy text identical to the pre-change build on 2 devices in the
+default `auto` chain (`71 chars sha=1de99b7e6ee6`) and on 2/3 devices under `GGML_CUDA_ALLREDUCE=internal`
+(also with `LARGE_KERNEL=0`, `LARGE_BLOCKS=1`/`64`, `BF16_THRESHOLD=0`); pinned internal prefill-logit points
+0.000000 / 100.000 % (2 devices) and 0.000040 / 100.000 % (3 devices); canonical default 1-device and 3-device
+`-sm tensor` prefill-logit points 0.000000 / 100.000 %; `llama-bench pp512` Qwen3.8-27B-Q4_K_M under internal
+2 devices 1953 -> 2078 t/s (+5.1 % vs copy-engine fallback; 1967 with `COPY_THRESHOLD=0`), 3 devices 1797 ->
+1937 t/s (+7.8 % vs chunked fallback); no GPU faults.  `validate-set.sh` **OK** (strict apply/tree, optional
+strict apply/tree, rung reconciliation 0 unexplained / 1 new define, closure 11 = baseline, block syntax 76 =
+baseline, credit 0 debt (139 rows), Windows portability clean, system-header closure and tree hygiene OK);
+whole-set `all` build clean; `check-shlib-symbols.sh` 16/16; `gate-optional-build.sh` (gate 47) PASS on optional
+tree `a72d03fe...` (`all` target, 16/16 shlibs); `check-gen-docs.sh` ok; `check-windows-paths.sh` safe (6279
+paths); `build-containers.sh --check-module --force` covers all 11 image arches; gate evidence recorded on both
+trees.
+
+**Where it landed.**  Blocks `0002` (pipeline state, init/free, large branch), `0003` (kernel body at this rung's
+complete add-kernel anchor), `0007` (`dev_tmp` skip), `0012` (geometry constants + init reads), `0016` (`bf16_tmp`
+skip); no new block.  Docs `ENVIRONMENT.md` §6 (`GGML_CUDA_AR_LARGE_BLOCKS`), `DIAGNOSTIC.md` §6
+(`GGML_CUDA_AR_LARGE_KERNEL`, plus the `WIN32_FLUSH` note), `CONTRIBUTORS.md` (PR #514), `INVARIANTS.md` r525,
+`patches/README.md` 261214.023 + block notes; optional `0100` re-cut (sha256
+`133b82ec656e68772a782c2bccb1c2fe1a4301c4f5a9aa654b75a23bf297c14f`, tree `a72d03fe...`, strict `git am`);
+campaign archived whole at `archive/work/ar-host-fullduplex-large-r513/` (PR closed as folded).
+
+## 261214.022 (r524) -- the release actions: tag `v19-8e821c729-r524`, delivery push, fork re-cut (tip `2a69f89b6`, tree `a0a279f91dc0`), images left to the worker
+
+**What was published.**  The annotated tag `v19-8e821c729-r524` (tag object `4816e0ae1`, pointing at
+`5b6aeb2d`) on delivery `main`, pushed to `origin`; the fork's `rdna-boosts` branch force-pushed after
+`scripts/fork-refresh.sh --push --yes` re-cut it at `.base` and checked it against `release.json`: tree
+`a0a279f91dc049d29bfe9e29d13a8cebee98b955`, tip `2a69f89b63d3a6f3a4af15f7db7a5ce95fa19fec`
+(`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads the same).  The optional `0100`
+tree on the new default is `9c81ec319b8cec299f11b00de4d7f4507a89133b` (sha256
+`4dd489f489e79f43eb90dfda4ed23533cef56efac091718835cc8ae25d78305b`).  The `radiance` watcher polls for the
+tag and builds the ROCm 10.2 images off-host; `scripts/build-containers.sh --verify-only` is owed once it
+reports.
+
+**Gates in the refresh.**  The release tree was already built and gated in 261214.021 on the same tree
+`a0a279f91dc049d29bfe9e29d13a8cebee98b955` (whole-set `all` build, `validate-set`, `check-shlib-symbols` 16/16,
+coherence, canonical prefill-logit `0.000000 / 100.000 %`, `gate-stage-keepup` PASS A-G, `gate-host-pool`
+61/61, `gate-optional-build` gate 47 PASS on tree `9c81ec319b8c`, `check-gen-docs`, `check-windows-paths`,
+check-credit 0 debt, GPU-fault scan clean), so the refresh owed the re-cut, the `.tree`/`.tip` equality and the
+push: the re-cut applied all 20 patches strictly at `8e821c729`, matched tree
+`a0a279f91dc049d29bfe9e29d13a8cebee98b955` / tip `2a69f89b6`, and pushed to the personal fork only.  Gate
+evidence recorded on that tree and optional tree in the ledger.  Issue #523 was answered and closed.
+
+## 261214.021 (r524) -- host-expert MoE mid-size prompt stall with MTP draft: staging/gather gate mismatch and the never-measured gather ratio (GitHub issue #523, block `0012`)
+
+**The defect (reproduced on the reporter's model, gfx1201 single card, 150k cached prefix, MTP draft on).**
+Two independent bugs in the scheduler's pool-backed staged-transport selector (both in `ggml/src/ggml-backend.cpp`,
+block `0012`).  (1) `sched_input_gatherable`'s mode-1 branch asked the exposure selector before applying the
+staging width gate that `sched_pipe_split_set` enforces: a prompt above the cache band (16 tokens) and below the
+gate (64 tokens here) was told "do not gather, stage it", then refused by the pipeline width gate, so the split
+fell through BOTH transports into the **serial whole-table host upload** (about 46 GiB for a 25-67-token turn;
+the server splits a prompt as `prompt_n-4` tokens plus a 4-token tail, so 67 tokens was a 63-token first ubatch).
+(2) The issue #368 gather-read sample was taken at the END of the graph that issued the gather, while the async
+mirror event behind `moe_cache_gather_read` had not fired, so `tr_gather_bpt` stayed 0 for the whole run and every
+>=64-token prefill chose STAGE on the unmeasured per-token exposure fallback regardless of width: a 83/124/331
+token append after the big prefill staged whole tables and read 2042/2077/2129 ms.
+
+**The fix.**  Mode 1 now returns GATHER below the staging width gate (matching the pipeline's own refusal), and
+the gather sample is taken at the start of the NEXT graph (one-graph delay, when the mirror event is complete)
+using the previous graph's widest hosted-set token count; the existing wider-sample/minimum rule is unchanged.
+With the measured ratio active (fill 5.93 MB/tok vs measured gather 4.91 MB/tok = 1.21x at 8188 tokens), the
+9884-token prefill still stages (6273 ms) while a 150k-prefix 41/83/124/125/331-token append now gathers at
+502/705/754/786/1006 ms (was 2042-2129 ms for the >=64 band; <=63 was the serial-upload stall).
+
+**No new env var, no block change.**  Block `0012` amended (message gains r524), blocks `0013`-`0300` replayed
+strictly; optional `0100` re-applied onto the new default tree (`git am -3`, conflict in the moved
+`compute_splits`/`pipe_begin`/`pipe_end` sample lines resolved to the same delayed-sample design) and re-exported:
+sha256 `4dd489f489e79f43eb90dfda4ed23533cef56efac091718835cc8ae25d78305b`, tree
+`9c81ec319b8cec299f11b00de4d7f4507a89133b`.  `release.json` re-derived to `v19-8e821c729-r524`: default tree
+`a0a279f91dc049d29bfe9e29d13a8cebee98b955`, deterministic tip `2a69f89b6`.
+
+**Gates (tree `a0a279f91dc0` / optional tree `9c81ec319b8c`).**  `validate-set.sh` OK (strict apply/tree, optional
+strict apply/tree, rung reconciliation 0 unexplained / 0 new, closure 11, syntax 76, credit 0 debt, Windows
+portability clean, system headers clean, hygiene OK); whole-set `all` build clean; `check-shlib-symbols.sh` 16/16;
+coherence (same-seed greedy text) unchanged; `gate-prefill-logits.sh` canonical **0.000000 / 100.000 %**;
+`gate-stage-keepup.sh` PASS (sections A-G, including the 2-device depth-3 event ownership, the per-device floor and
+the in-place consume); `gate-host-pool.sh` **61/61** (every pool arm text `83d058e8af9c`, tsplit
+`e8e834bc572a`, GPU faults clean); `gate-optional-build.sh` (gate 47) PASS on optional tree `9c81ec319b8c` (all
+target, 16/16 shlibs); `check-gen-docs.sh` ok; `check-windows-paths.sh` safe (6279 paths); GPU-fault scan clean.
+Docs: `INVARIANTS.md` r524, `patches/README.md` 261214.021 + block `0012`, `CONTRIBUTORS.md` issue #523
+(@DanoPTT), optional `0100` README.
+
+## 261214.020 (r523) -- the release actions: tag `v19-8e821c729-r523`, delivery push, fork re-cut (tip `ab96cba76`, tree `7bf277680f20`), images left to the worker
+
+**What was published.**  The annotated tag `v19-8e821c729-r523` (tag object `8262895f4`, pointing at
+`1fb592e1`) on delivery `main`, pushed to `origin`; the fork's `rdna-boosts` branch force-pushed after
+`scripts/fork-refresh.sh --push --yes` re-cut it at `.base` and checked it against `release.json`: tree
+`7bf277680f20441042d037f3d9d12f1ab67ddf64`, tip `ab96cba764241269c073599bf04990b188a2a4b1`
+(`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads the same).  The optional
+`0100` tree on the new default is `86992f564d0013f81ad6d87a6e4d7af7251564e2` (sha256
+`54b08fa012e338dcfedd4080b6003d1dffbd6fbf1a5020d7368425e6a75c4db0`).  The `radiance` watcher polls for
+the tag and builds the ROCm 10.2 images off-host; `scripts/build-containers.sh --verify-only` is owed
+once it reports.
+
+**Gates in the refresh.**  The release tree was already built and gated in 261214.019 on the same tree
+`7bf277680f20441042d037f3d9d12f1ab67ddf64` (whole-set `all` build, `validate-set`, `check-shlib-symbols`
+16/16, coherence `111 chars sha=7e6229b260f6`, canonical prefill-logit `0.000000 / 100.000 %`,
+`gate-state-pipe` PASS canonical and `KV_WINDOW=4096` including the new `banded`/`banded0` arms,
+`gate-ckpt-reuse` PASS, `gate-optional-build` gate 47 on tree `86992f56`, `check-gen-docs`,
+`check-windows-paths` safe 6276 paths, `build-containers.sh --check-module --force` covering all 11
+arches, GPU-fault scan clean), so the refresh owed the re-cut, the `.tree`/`.tip` equality and the push
+(release cycle rule 3): the re-cut applied all 20 patches strictly at `8e821c729`, matched tree
+`7bf277680f20441042d037f3d9d12f1ab67ddf64` / tip `ab96cba76`, and pushed to the personal fork only.
+Gate evidence remains recorded on that tree and optional tree in the ledger.  PR #522 was answered with
+the assessment and the three fold corrections, then closed as folded.
+
 ## 261214.019 (r523) -- PR #522 folded: bounded banded ping-pong state streaming, compact 2-D host splice and per-device `ROCm_Host` / Win32 VMM fixes (blocks `0012` + `0014`)
 
 **What landed.**  Contributor PR #522 (`@zhq445078388`, register form in `CONTRIBUTORS.md`) is the
