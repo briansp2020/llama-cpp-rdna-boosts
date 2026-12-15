@@ -1629,7 +1629,7 @@ index 356d83030e..94dc1f71fa 100644
  // FILL and the independent PAD after it as one launch (Inkling attention sinks + the padded relative-bias table)
  void ggml_cuda_op_fill_pad(ggml_backend_cuda_context & ctx, const ggml_tensor * fill, const ggml_tensor * pad);
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index ab853f9146..bd13ae9700 100644
+index 1db373e9ba..9bb31a6e76 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
 @@ -44,6 +44,10 @@ typedef short mmb_f16_frag_t  __attribute__((ext_vector_type(16)));
@@ -2190,7 +2190,7 @@ index ab853f9146..bd13ae9700 100644
      for (int k0 = 0; k0 < K; k0 += BKs) {
          for (int idx = tid; idx < A_CH; idx += MMB_NT) { const int row = idx >> 3, c4 = (idx & 7) * 4; const int m = m0 + row;
              float4 v = make_float4(0.f,0.f,0.f,0.f); if (m < M) v = *(const float4 *)(W + (size_t) m * K + k0 + c4);
-@@ -4954,6 +5415,20 @@ void ggml_cuda_mul_mat_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -6501,6 +6962,20 @@ void ggml_cuda_mul_mat_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor *
              return;
          }
          static const bool two = [] { const char * e = getenv("LLAMA_MMB_F32SPLIT"); return e && atoi(e) >= 2; }();
@@ -2211,7 +2211,7 @@ index ab853f9146..bd13ae9700 100644
          // On RDNA3/4 HIP, multiProcessorCount (nsm) reports WGPs (2 CUs each), so nsm*2 is the CU count (e.g. 32 WGPs = 64 CUs on R9700).
          const int nsm   = ggml_cuda_info().devices[ctx.device].nsm;
          const int gx128 = (M + 127) / 128;
-@@ -5164,7 +5639,39 @@ bool ggml_cuda_hc_gate_mix(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -6711,7 +7186,39 @@ bool ggml_cuda_hc_gate_mix(ggml_backend_cuda_context & ctx, const ggml_tensor *
  static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gsmall, cudaStream_t stream,
          const uint8_t * W, const size_t eb, const uint16_t * xhp, float * D, uint16_t * Dh, const bool store_f32,
          const int32_t * ids_src, const int32_t * ids_dst, const int32_t * bounds,
@@ -2252,7 +2252,7 @@ index ab853f9146..bd13ae9700 100644
      if (w->type == GGML_TYPE_Q4_K) {
          mmb_routed_kernel<128, 128, 32, 64, 3><<<gbig,   MMB_NT, 0, stream>>>(W, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_big,   M, K);
          mmb_routed_kernel<128,  32, 32, 16, 3><<<gsmall, MMB_NT, 0, stream>>>(W, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_small, M, K);
-@@ -5222,7 +5729,78 @@ static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gs
+@@ -6769,7 +7276,78 @@ static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gs
      }
  }
  
@@ -2331,7 +2331,7 @@ index ab853f9146..bd13ae9700 100644
      cudaStream_t stream = ctx.stream();
      const int K = (int) src0->ne[0], M = (int) src0->ne[1], E = (int) src0->ne[2];
      const int ne11 = (int) src1->ne[1], T = (int) src1->ne[2], n_used = (int) ids->ne[0];
-@@ -5231,23 +5809,37 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -6778,23 +7356,37 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
  
      const uint16_t * xhp = mmb_bf16_activation(ctx, src1, (size_t) n_rows_x * K, stream);
  
@@ -2375,7 +2375,7 @@ index ab853f9146..bd13ae9700 100644
      ggml_cuda_pool_alloc<uint32_t> desc_big(ctx.pool(), nbig_max);
      ggml_cuda_pool_alloc<uint32_t> desc_small(ctx.pool(), nsmall_max);
      mmb_build_desc2<<<1, 1024, 0, stream>>>(bounds.get(), desc_big.get(), desc_small.get(), E, nbig_max, nsmall_max, BN, BN_SMALL, THRESH);
-@@ -5257,7 +5849,7 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -6804,7 +7396,7 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
      const bool store_f32 = Dh == nullptr;
      if (Dh) { static unsigned hits = 0; if (mmb_dbg() && hits++ < 2) fprintf(stderr, "MMB_DOWN16 routed down BF16 in place: M=%d K=%d rows=%d\n", M, K, n_rows); }
      dim3 gbig((M + 127) / 128, nbig_max), gsmall((M + 127) / 128, nsmall_max);

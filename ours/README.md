@@ -1,19 +1,19 @@
-# ours: our production stack on top of the current rdna-boosts release (r527)
+# ours: our production stack on top of the current rdna-boosts release (r534)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v19-8e821c729-r527` (upstream llama.cpp `8e821c729` + this repo's release).
+**Base:** `v19-8e821c729-r534` (upstream llama.cpp `8e821c729` + this repo's release).
 
 ```
 git checkout 8e821c729
-bash <path-to-this-repo>/scripts/apply-all.sh .     # the r527 release, branch rdna-boosts
+bash <path-to-this-repo>/scripts/apply-all.sh .     # the r534 release, branch rdna-boosts
 git am <path-to-this-repo>/ours/*.patch              # 32 patches (0001-0032)
 ```
 
-Result: tree `e7fd2be0e320`.
+Result: tree `47e9c9b09530`.
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/docker-compose.yaml` (our production
 compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
@@ -223,7 +223,19 @@ former 0017-0019 (PR #444). `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm
 tg128 124.6 (102.7 with the r420 release alone; `llama-bench -ub 2048`), 119.3 at 16K. Server with the MTP head (draft
 n-max 3): decode 228 t/s on the 512-token prompt set, prompt 5,380 t/s on 4K prompts, 6,200 t/s at 31.5K.
 
-## Validation (r527 + 32, 2026-12-15)
+## Validation (r534 + 32, 2026-12-15)
+
+- Rebased from r527 onto r534 (same upstream `8e821c729`). Only 0006 changed: the release took Q5_0 and IQ3_S out of
+  the RDNA4 MMB weight-type and dense sets (their exact INT8 dense prefill, r532 / r533); 0006 keeps those sets and adds
+  its NVFP4 term to them as before.
+- Production model: greedy, 101K and 4.4K prompts, mid-prompt prefill, depth, co-launch check and the 256K needle
+  (6,358) are identical to r527 + 32; full-logit KLD against r527 + 32 is 0.000000 (also with `GGML_CUDA_MMB_Q50_I8=0`);
+  Qwen4-35B-A3B Q4_K_M texts identical; 0 faults. Decode on 4.4K-token prompts reads 1.5 % lower than r527 + 32, the
+  rest is unchanged.
+- Validation suites (7-model comparison against the stock release, one-GPU production configuration, `-sm layer`
+  and `-sm tensor`, Inkling-2-Mini): 0 problems, 0 faults. No stress run for this rebase.
+
+### r527 + 32 (2026-12-15)
 
 - Rebased from r523 onto r527 (same upstream `8e821c729`); all 32 patches unchanged except 0018: the window form is now
   declined where the release's prefill wave conv runs (steps over 16 tokens with the norm fold), since that form reads
