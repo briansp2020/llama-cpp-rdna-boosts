@@ -42,7 +42,7 @@ ssm_gate_beta_fused_q8_0<8, T> on the same inputs after each fused launch and co
  create mode 100644 ggml/src/ggml-cuda/ssm-gate-beta-q8.cuh
 
 diff --git a/ggml/src/ggml-cuda/gdn-conv.cu b/ggml/src/ggml-cuda/gdn-conv.cu
-index 09e0d499d2..ef4c8d1f2b 100644
+index 9f9528e434..14e5dca2a1 100644
 --- a/ggml/src/ggml-cuda/gdn-conv.cu
 +++ b/ggml/src/ggml-cuda/gdn-conv.cu
 @@ -4,6 +4,7 @@
@@ -53,7 +53,7 @@ index 09e0d499d2..ef4c8d1f2b 100644
  #include "ggml-cuda-try-fuse.cuh"  // ggml_cuda_gdn_gather_index (the replay-row decision)
  #include <cstdlib>
  #include <algorithm>
-@@ -969,6 +970,30 @@ int ggml_cuda_gdn_conv_front_gb_chain(const ggml_cgraph * cgraph, const ggml_cud
+@@ -970,6 +971,30 @@ int ggml_cuda_gdn_conv_front_gb_chain(const ggml_cgraph * cgraph, const ggml_cud
      return m.T > 1 ? gdn_front_gb_next(cgraph, m.conv_idx + 1) : -1;
  }
  
@@ -84,7 +84,7 @@ index 09e0d499d2..ef4c8d1f2b 100644
  // The window-form conv (gdn_conv_direct_kernel<true, TT, fuse_norm, true, from_row>'s body, the same source) and the F32
  // gate / beta rows of the chain after it in ONE launch.  Blocks [0, nconv) are the conv, blocks [nconv, nconv + 2*nrows) the
  // rows exactly as mul_mat_vec_f<float, float, NC, 256, false, false, true> computes them (the same K loop and unrolls, the
-@@ -1360,6 +1385,36 @@ bool ggml_cuda_gdn_conv_row_decide(ggml_backend_cuda_context & ctx, const ggml_c
+@@ -1364,6 +1389,36 @@ bool ggml_cuda_gdn_conv_row_decide(ggml_backend_cuda_context & ctx, const ggml_c
      return true;
  }
  
@@ -121,7 +121,7 @@ index 09e0d499d2..ef4c8d1f2b 100644
  // The window-form conv launch at CONT node i (match gm, norm fold na or nullptr, fused through node i + last) together with
  // the F32 gate / beta chain after it and its beta SIGMOID: returns the SIGMOID's index, or 0 with *why set (nothing
  // launched; the caller launches the conv alone and the chain runs as before).  Called after the tail store and the
-@@ -1513,6 +1568,136 @@ static int gdn_conv_front_gb_try(ggml_backend_cuda_context & ctx, const ggml_cgr
+@@ -1517,6 +1572,136 @@ static int gdn_conv_front_gb_try(ggml_backend_cuda_context & ctx, const ggml_cgr
      return a + 8;
  }
  
@@ -258,7 +258,7 @@ index 09e0d499d2..ef4c8d1f2b 100644
  // Depthwise causal conv1d fusion entry point (GDN).  Returns the number of graph nodes to skip
  // when fused, 0 otherwise.  A/B / bisect kill switch: GGML_CUDA_DISABLE_CONV_FUSION=1.
  int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
-@@ -1560,6 +1745,18 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -1564,6 +1749,18 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
              ctx.gdn_fgb_fold++;
              return sg - i;
          }

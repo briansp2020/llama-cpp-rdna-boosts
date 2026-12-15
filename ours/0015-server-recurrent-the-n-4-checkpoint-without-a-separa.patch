@@ -266,10 +266,10 @@ index bc40535245..b937fc43f1 100644
              ggml_cuda_gdn_mma_launch(ctx.device, args, stream);
              return;
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index ce1488e2f8..138999c73e 100644
+index ddce31f1c5..9ea525ae01 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -7220,6 +7220,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
+@@ -7224,6 +7224,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
      return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, 1, keep);
  }
  
@@ -314,7 +314,7 @@ index e2ef95f195..fd53dd5484 100644
  
      LLAMA_API size_t llama_state_seq_get_size_ext(
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index a6b1d8509f..ca997888bb 100644
+index 875e7fcf7a..7c4de6f360 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -14,6 +14,7 @@
@@ -325,7 +325,7 @@ index a6b1d8509f..ca997888bb 100644
  #include "llama-kv-cache-iswa.h"
  #include "llama-mmap.h"
  #include "llama-model.h"
-@@ -7853,6 +7854,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
+@@ -7914,6 +7915,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
      return ctx->get_memory();
  }
  

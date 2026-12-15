@@ -73,7 +73,7 @@ index 38929874ff..6a0e9d4ed6 100644
      // (ggml_cuda_get_rows_batch_try_fuse) can ask the same questions for a later node it would take:
      // the per-graph index (ggml_cuda_gdn_gather_index *), its mode, -1 when the deferral is off
 diff --git a/ggml/src/ggml-cuda/gdn-conv.cu b/ggml/src/ggml-cuda/gdn-conv.cu
-index 7ef5a7b296..d1d981ddcc 100644
+index 7f2e2eccbe..fef689f51c 100644
 --- a/ggml/src/ggml-cuda/gdn-conv.cu
 +++ b/ggml/src/ggml-cuda/gdn-conv.cu
 @@ -3,6 +3,7 @@
@@ -116,7 +116,7 @@ index 7ef5a7b296..d1d981ddcc 100644
  #include "gdn-conv-body.inc"
  #undef GDN_CONV_BX
  #undef GDN_CONV_BY
-@@ -513,6 +521,25 @@ void ggml_cuda_gdn_conv_direct(ggml_backend_cuda_context & ctx, const ggml_cuda_
+@@ -514,6 +522,25 @@ void ggml_cuda_gdn_conv_direct(ggml_backend_cuda_context & ctx, const ggml_cuda_
              GGML_ASSERT(m.T <= TT); // one token tile: blockIdx.y == 0 covers every channel once
              snap.tail_dst = (float *) m.tail_dst->data; snap.tail_col0 = m.tail_col0; snap.tail_n = m.tail_n;
          }
@@ -142,7 +142,7 @@ index 7ef5a7b296..d1d981ddcc 100644
          if (norm) {
              gdn_conv_direct_kernel<true, TT, true, true><<<grid, 256, 0, ctx.stream()>>>(state, (const float *) m.x->data,
                  (const float *) m.w->data, (float *) m.conv_out->data, (int) m.C, (int) m.T, snap, *norm, nullptr, 0, m.xs);
-@@ -796,7 +823,8 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
+@@ -797,7 +824,8 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
      // (state_ids), so the dead GET_ROWS output may legitimately hold the SCALE outputs, and the cache tensor is then the
      // buffer that must not be aliased.  This is the CPY-snapshot verify shape (2..16 tokens, one sequence); the rollback
      // SET_ROWS store takes its own path (gdn-conv-store.cu) and never reaches this matcher.
@@ -152,7 +152,7 @@ index 7ef5a7b296..d1d981ddcc 100644
      if (ctx != nullptr && !m.from_win) {
          const ggml_tensor * root = m.state;
          while (root->view_src != nullptr) root = root->view_src;
-@@ -809,6 +837,7 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
+@@ -810,6 +838,7 @@ static int gdn_conv_norm_match(const ggml_cgraph * cgraph, const ggml_cuda_gdn_c
          for (const ggml_tensor * src : { m.x, m.state, m.w, (const ggml_tensor *) m.conv_out }) {
              if (overlap(d, src == m.state ? state_read : src)) return -1;
          }
@@ -160,7 +160,7 @@ index 7ef5a7b296..d1d981ddcc 100644
      }
      na.dst0 = (float *) cgraph->nodes[j + 1]->data;
      na.dst1 = (float *) cgraph->nodes[j2 + 1]->data;
-@@ -875,8 +904,9 @@ int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last) {
+@@ -876,8 +905,9 @@ int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last) {
  // The window-form decision at CONT node i (a pure function of the graph and its data pointers, so the tail store's CPY
  // earlier in the graph and the CONT itself decide the same way): gm matched, gm.from_win set, and `last` = the number of
  // nodes to skip after i (through the q / k norm pair when it folds into na, else through the SILU).
@@ -171,7 +171,7 @@ index 7ef5a7b296..d1d981ddcc 100644
      with_norm = false;
      if (i < 0 || i >= cgraph->n_nodes || cgraph->nodes[i]->op != GGML_OP_CONT) return false;
      int j = i + 1;
-@@ -885,6 +915,10 @@ static bool gdn_conv_win_decide(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -886,6 +916,10 @@ static bool gdn_conv_win_decide(ggml_backend_cuda_context & ctx, const ggml_cgra
              gm.cont_idx != i || gm.conv_idx != j + 1) {
          return false;
      }
@@ -181,8 +181,8 @@ index 7ef5a7b296..d1d981ddcc 100644
 +    }
      gm.from_win = true;
      const int nl = gdn_conv_norm_match(cgraph, gm, na, &ctx);
-     if (nl > 0) {
-@@ -899,6 +933,13 @@ static bool gdn_conv_win_decide(ggml_backend_cuda_context & ctx, const ggml_cgra
+     if (nl > 0 && gdn_conv_norm_wave_ok(gm)) {
+@@ -903,6 +937,13 @@ static bool gdn_conv_win_decide(ggml_backend_cuda_context & ctx, const ggml_cgra
      return true;
  }
  
@@ -196,7 +196,7 @@ index 7ef5a7b296..d1d981ddcc 100644
  static bool gdn_conv_tail_on() {
      static const bool on = [] { const char * e = getenv("GGML_CUDA_GDN_CONV_REPLAY_TAIL"); return e == nullptr || atoi(e) != 0; }();
      return on;
-@@ -969,15 +1010,22 @@ static bool gdn_conv_tail_match(const ggml_cgraph * cgraph, ggml_cuda_gdn_conv_m
+@@ -973,15 +1014,22 @@ static bool gdn_conv_tail_match(const ggml_cgraph * cgraph, ggml_cuda_gdn_conv_m
  int ggml_cuda_gdn_conv_tail_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
      static const bool disable_conv_fusion = [] { const char * e = getenv("GGML_CUDA_DISABLE_CONV_FUSION"); return e != nullptr && std::atoi(e); }();
      const ggml_tensor * cc = cgraph->nodes[i];
@@ -220,7 +220,7 @@ index 7ef5a7b296..d1d981ddcc 100644
      for (int k = i + 1; k < cgraph->n_nodes && k <= i + 64; ++k) {
          if (cgraph->nodes[k]->op != GGML_OP_CONT || cgraph->nodes[k]->src[0] == nullptr ||
                  cgraph->nodes[k]->src[0]->view_src != cc->src[0]->view_src) continue;
-@@ -985,18 +1033,153 @@ int ggml_cuda_gdn_conv_tail_try_fuse(ggml_backend_cuda_context & ctx, const ggml
+@@ -989,18 +1037,153 @@ int ggml_cuda_gdn_conv_tail_try_fuse(ggml_backend_cuda_context & ctx, const ggml
          gdn_conv_norm_args na;
          int last = 0, cc_idx = -1, cpy_idx = -1;
          bool with_norm = false;
@@ -375,7 +375,7 @@ index 7ef5a7b296..d1d981ddcc 100644
  // Depthwise causal conv1d fusion entry point (GDN).  Returns the number of graph nodes to skip
  // when fused, 0 otherwise.  A/B / bisect kill switch: GGML_CUDA_DISABLE_CONV_FUSION=1.
  int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
-@@ -1016,7 +1199,11 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -1020,7 +1203,11 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
          gdn_conv_norm_args na;
          int last = 0;
          bool with_norm = false;
@@ -388,7 +388,7 @@ index 7ef5a7b296..d1d981ddcc 100644
              GGML_ASSERT(ctx.gdn_tail_pending == nullptr && "a skipped GDN conv tail store needs its window-form conv launch");
              return 0;
          }
-@@ -1026,9 +1213,14 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -1030,9 +1217,14 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
          if (gdn_conv_tail_on() && gdn_conv_tail_match(cgraph, gm, cc_idx, cpy_idx) && ctx.gdn_tail_pending == cgraph->nodes[cpy_idx]) {
              ctx.gdn_tail_pending = nullptr;
          } else {

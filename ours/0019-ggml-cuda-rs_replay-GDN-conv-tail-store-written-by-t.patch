@@ -20,11 +20,11 @@ GGML_CUDA_GDN_CONV_REPLAY_TAIL=0: off.
 ---
  ggml/src/ggml-cuda/common.cuh            |   3 +
  ggml/src/ggml-cuda/gdn-conv-body.inc     |   5 +
- ggml/src/ggml-cuda/gdn-conv.cu           | 163 ++++++++++++++++++++---
+ ggml/src/ggml-cuda/gdn-conv.cu           | 169 ++++++++++++++++++++---
  ggml/src/ggml-cuda/gdn-conv.cuh          |   5 +
  ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu |   5 +
  ggml/src/ggml-cuda/ggml-cuda.cu          |   2 +
- 6 files changed, 168 insertions(+), 15 deletions(-)
+ 6 files changed, 171 insertions(+), 18 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
 index c246673ce2..38929874ff 100644
@@ -57,7 +57,7 @@ index a22843f854..68e59af21f 100644
      float wr[4];
  #pragma unroll
 diff --git a/ggml/src/ggml-cuda/gdn-conv.cu b/ggml/src/ggml-cuda/gdn-conv.cu
-index fe1b642b7f..7ef5a7b296 100644
+index 4ac75e00df..7f2e2eccbe 100644
 --- a/ggml/src/ggml-cuda/gdn-conv.cu
 +++ b/ggml/src/ggml-cuda/gdn-conv.cu
 @@ -52,6 +52,10 @@ struct gdn_conv_snap_args {
@@ -71,7 +71,7 @@ index fe1b642b7f..7ef5a7b296 100644
  };
  
  // The GDN q / k l2 norms (RMS_NORM + SCALE over 128-wide heads, rms_norm_scale_pair_f32<256>) folded into the conv: channels
-@@ -505,6 +509,10 @@ void ggml_cuda_gdn_conv_direct(ggml_backend_cuda_context & ctx, const ggml_cuda_
+@@ -506,6 +510,10 @@ void ggml_cuda_gdn_conv_direct(ggml_backend_cuda_context & ctx, const ggml_cuda_
      if (m.from_win) {
          // the window form: no snapshot, so never a deferred gather (that one needs m.snap)
          GGML_ASSERT(!m.snap && m.state_win != nullptr);
@@ -82,7 +82,7 @@ index fe1b642b7f..7ef5a7b296 100644
          if (norm) {
              gdn_conv_direct_kernel<true, TT, true, true><<<grid, 256, 0, ctx.stream()>>>(state, (const float *) m.x->data,
                  (const float *) m.w->data, (float *) m.conv_out->data, (int) m.C, (int) m.T, snap, *norm, nullptr, 0, m.xs);
-@@ -864,6 +872,131 @@ int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last) {
+@@ -865,6 +873,134 @@ int ggml_cuda_gdn_conv_gate_beta_next(const ggml_cgraph * cgraph, int last) {
      return j < cgraph->n_nodes && ggml_cuda_gate_beta_merged_pattern(cgraph, j) ? j : -1;
  }
  
@@ -101,6 +101,9 @@ index fe1b642b7f..7ef5a7b296 100644
 +    }
 +    gm.from_win = true;
 +    const int nl = gdn_conv_norm_match(cgraph, gm, na, &ctx);
++    if (nl > 0 && gdn_conv_norm_wave_ok(gm)) {
++        return false; // the prefill wave form reads the transposed state (m.state): the CONT runs and the CONCAT takes it
++    }
 +    if (nl > 0) {
 +        last = nl - i;
 +        with_norm = true;
@@ -214,7 +217,7 @@ index fe1b642b7f..7ef5a7b296 100644
  // Depthwise causal conv1d fusion entry point (GDN).  Returns the number of graph nodes to skip
  // when fused, 0 otherwise.  A/B / bisect kill switch: GGML_CUDA_DISABLE_CONV_FUSION=1.
  int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
-@@ -880,24 +1013,24 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
+@@ -881,27 +1017,24 @@ int ggml_cuda_gdn_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgra
          // the rs_replay window form (gdn_conv_check): the direct conv runs HERE, reading the window the CONT would transpose,
          // and the CONT, the no-op nodes after it, the CONCAT, SSM_CONV and SILU launch nothing.  Deciding at the CONT keeps it
          // one decision: if this declines, the CONT runs and the CONCAT takes its usual path over the materialized state.
@@ -227,6 +230,9 @@ index fe1b642b7f..7ef5a7b296 100644
 -        gm.from_win = true;
          gdn_conv_norm_args na;
 -        const int last = gdn_conv_norm_match(cgraph, gm, na, &ctx);
+-        if (last > 0 && gdn_conv_norm_wave_ok(gm)) {
+-            return 0; // the prefill wave form reads the transposed state (m.state): the CONT runs and the CONCAT takes it
+-        }
 -        if (last > 0) {
 -            ggml_cuda_gdn_conv_direct(ctx, gm, &na);
 -            return last - i;

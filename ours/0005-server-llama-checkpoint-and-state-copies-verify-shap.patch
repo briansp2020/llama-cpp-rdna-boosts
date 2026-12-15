@@ -240,7 +240,7 @@ index f39f7275e8..29978c99dc 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 0afc92339a..a6b1d8509f 100644
+index d1de385e6d..875e7fcf7a 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1351,6 +1351,7 @@ llama_context::llama_context(
@@ -361,7 +361,7 @@ index 0afc92339a..a6b1d8509f 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -8039,6 +8129,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+@@ -8100,6 +8190,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
      return ctx->state_seq_set_data(seq_id, src, size, flags);
  }
  

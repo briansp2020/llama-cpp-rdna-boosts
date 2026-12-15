@@ -1,19 +1,19 @@
-# ours: our production stack on top of the current rdna-boosts release (r523)
+# ours: our production stack on top of the current rdna-boosts release (r527)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v19-8e821c729-r523` (upstream llama.cpp `8e821c729` + this repo's release).
+**Base:** `v19-8e821c729-r527` (upstream llama.cpp `8e821c729` + this repo's release).
 
 ```
 git checkout 8e821c729
-bash <path-to-this-repo>/scripts/apply-all.sh .     # the r523 release, branch rdna-boosts
+bash <path-to-this-repo>/scripts/apply-all.sh .     # the r527 release, branch rdna-boosts
 git am <path-to-this-repo>/ours/*.patch              # 32 patches (0001-0032)
 ```
 
-Result: tree `2ca6eac2909f`.
+Result: tree `e7fd2be0e320`.
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/docker-compose.yaml` (our production
 compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
@@ -151,7 +151,7 @@ results for several engines on R9700 cards with its own runner.
 | 0015 | **server: the n - 4 checkpoint without a separate pass**<br>- server: short prompt remainders take no separate checkpoint pass: The server runs the last 4 tokens of a prompt as a pass of their own, so it can checkpoint the recurrent state 4 tokens before the end (prefix reuse when a chat template re-renders the tail). That extra pass plus the state copy costs a whole forward pass per request (Qwen4-35B-A3B with MTP on 2x R9700: ~30 ms). When a batch starts with at most 64 prompt tokens left, it is now one pass: the checkpoint taken before the batch serves the restore, and the next turn recomputes at most 64 more tokens. Applies to every checkpointed model. Short prompts: Qwen4-35B-A3B -30 ms, Flash-Next -41..-47 ms per request; their output equals `--ctx-checkpoints 0`<br>- keep-tail: the n - 4 checkpoint without a separate pass (replay memory): For longer prompts on a replay memory (qwen4exp), the prompt's final pass keeps its last 4 tokens pending, the way a short ubatch is kept, so the committed state is the one 4 tokens before the end and the checkpoint is taken right after that pass (a new state flag writes the committed state). The GDN op gets a keep-tail parameter (CUDA commits inside its sequential tail, CPU likewise); the graph reads the kept count from the memory. 2x R9700 with MTP: prompt time -22 ms per request (Qwen4-35B-A3B) and -38..-42 ms (Flash-Next) from 64 words up; decode cost per step unchanged. A restore resumes from the committed state; its continuation logits differ from a state computed in a separate pass only at the rounding level that a different batch split gives. Output changes like any batch-split change | `LLAMA_CKPT_SHORT_TAIL=0`; `LLAMA_CKPT_KEEP_TAIL=0` |
 | 0016 | **topk-moe: the fused router + topk launch pads past the gfx1201 grid stall**<br>The router + topk launch is n_experts blocks of 256 threads; at 256 experts that is the gfx1201 dispatch-stall shape, which the unfused router already pads. The fused launch now pads too (the padding block returns before its logit and the counter), and RDNA4 takes the fused launch with 256 experts (it declined above 128 experts) wherever the launch pads. Qwen4-35B-A3B Q4_K_M, 2x R9700 `-sm tensor`: tg128 +0.5-1.0 %; Qwen3.6-35B-A3B +1.0-2.5 % (`-sm tensor` and one GPU); bit-identical | `GGML_CUDA_ROUTER_TOPK=0` (`=2`: on regardless of the RDNA4 gate) |
 | 0017 | **concat_non_cont: the few-rows row split steps off the gfx1201 dispatch-stall grid sizes**<br>The release's few-rows concat split (r465, from PR #444) can land a split grid on a gfx1201 dispatch-stall size; it now takes one block less per row instead (the kernel's row index is blockIdx.x / nsplit, so it cannot take a padding block). A copy, so bit-identical | `GGML_CUDA_GRID_STALL_PAD=0` |
-| 0018 | **rs_replay GDN conv: the window read in place**<br>The replay graph builds the conv state as a transposing copy per GDN layer and step; the direct conv now reads that window as its transpose and runs at the copy's node, so the copy, the concat, the SSM_CONV and the SILU launch nothing; bit-identical | `GGML_CUDA_GDN_CONV_REPLAY_WIN=0` |
+| 0018 | **rs_replay GDN conv: the window read in place**<br>The replay graph builds the conv state as a transposing copy per GDN layer and step; the direct conv now reads that window as its transpose and runs at the copy's node, so the copy, the concat, the SSM_CONV and the SILU launch nothing. Steps wider than 16 tokens that the release's prefill wave conv takes keep the copy, because that form reads the transposed state (before r527 they took the window form and read a state that was never written: MTP output on long prompts changed); bit-identical | `GGML_CUDA_GDN_CONV_REPLAY_WIN=0` |
 | 0019 | **rs_replay GDN conv: the tail store written by the window-form conv**<br>The committed conv tail was a concat plus a copy into the cache row per GDN layer and step; the window-form conv launch now writes those columns straight into the cache row, after the same graph and pointer checks at both nodes (a store that was never written aborts). Pure copies, bit-identical | `GGML_CUDA_GDN_CONV_REPLAY_TAIL=0` |
 | 0020 | **gfx1100: Q8_0 GEMV rows per block at the verify width**<br>RDNA3_0 (gfx1100) Q8_0 mmvq at 2-8 token columns: two rows per 8-warp block from 256 blocks on, one-warp blocks keep one row. Only the row-to-block map changes: bit-identical. Qwen4 MTP-3 decode +1.0 % on a 7900 XTX; gfx1201 does not take this path | build: `GGML_MMVQ_RDNA3_Q8_0_RPB_WIDE=1` |
 | 0021 | **rs_replay GDN conv: the window read from the cache row**<br>The replay graph gathered each GDN layer's history row and then its 3-column window (two get_rows launches per layer per verify step, 72 per step on Flash-Next over 2 GPUs). With the window form and its tail store both taken, the conv launch now reads the window straight from the cache row; it loads its channel's values before writing that channel's tail columns, which may be the same row. The same floats, bit-identical; Flash-Next decode +1.0-1.3 % | `GGML_CUDA_GDN_CONV_REPLAY_ROW=0` |
@@ -223,7 +223,19 @@ former 0017-0019 (PR #444). `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm
 tg128 124.6 (102.7 with the r420 release alone; `llama-bench -ub 2048`), 119.3 at 16K. Server with the MTP head (draft
 n-max 3): decode 228 t/s on the 512-token prompt set, prompt 5,380 t/s on 4K prompts, 6,200 t/s at 31.5K.
 
-## Validation (r523 + 32, 2026-12-14)
+## Validation (r527 + 32, 2026-12-15)
+
+- Rebased from r523 onto r527 (same upstream `8e821c729`); all 32 patches unchanged except 0018: the window form is now
+  declined where the release's prefill wave conv runs (steps over 16 tokens with the norm fold), since that form reads
+  the transposed copy the window form skips. Before, MTP prompts that took it read an unwritten state; plain decode was
+  never affected. With the fix the outputs equal `GGML_CUDA_GDN_CONV_REPLAY_WIN=0` on the production model, and
+  Qwen4-35B-A3B MTP texts equal its plain texts.
+- Production model: greedy, 256K needle (6,358), no-MTP texts and full-logit KLD (0.000000) identical to r523 + 32;
+  the long-prompt MTP texts change as above. Without the 0018 change r527 + 32 was identical to r523 + 32 in every
+  text, and the validation suites (7-model comparison against the stock release, one-GPU production configuration,
+  `-sm layer` and `-sm tensor`, Inkling-2-Mini) gave 0 problems, 0 faults. No stress run for this rebase.
+
+### r523 + 32 (2026-12-14)
 
 - Rebased from r513 onto r523 (same upstream `8e821c729`). 0033 and 0034 were dropped: the release took them in r514
   (PR #516). 0005 keeps its state-copy rounds as the fallback behind the release's banded state streaming (r523, PR #522),
