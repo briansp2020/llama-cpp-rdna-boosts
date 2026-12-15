@@ -89,11 +89,318 @@ Sizes are `git diff` line counts against the block's parent (what that one commi
 | `0015` | F6 | the UMA GTT expert store and the `-lme` host-expert budget | +962 | 4 | old 15 13 %, 09 5 % |
 | `0016` | F6 | the server: prompt admission, the KV full stop, fair share/duty, idle-slot parking, the Meta backend's per-context view slot, and **`/embedding` sizing its row by the filled width (r486, `TODO` #394)** | +12815 / −837 | 56 | old 16 91 %, 00 2 % |
 | `0017` | F6/F7 | the CLI/args surface (the preset-only `env` included), the two catalogues and the three generated docs | +795 / −51 | 16 | old 12 6 %, 03 8 % |
-| `0018` | F7 | the load-time model scan: data a GGUF loader never reads (tail, padding, metadata) and a chat template that injects commands; **opt-in since r472, one switch per half, the template half graded** | +1767 / −24 | 28 | new in r469 (PR #419), amended r472 (issue #468) and r481 (issue #478) |
+| `0018` | F7 | the load-time model scan: data a GGUF loader never reads (tail, padding, metadata) and a chat template that injects commands; **opt-in since r472, one switch per half, the template half graded**, and since r534 **the CPU multimodal-projector file mapping (`MTMD_MMAP`)** | +1767 / −24 | 28 | new in r469 (PR #419), amended r472 (issue #468) and r481 (issue #478) |
 | `0300` | F0/F1 | **TEMPORARY**: `-sm relaxed-tensor` (a local relaxation of upstream #31081); not an official block | +175 / −41 | 12 | old 0300 100 % |
 
 Block `0004`'s file count is `template-instances/*.cu` (the FA instantiations); `0008`'s `+14569` is the expert
 cache's engine core; `0012` is the seam layer, so it carries the largest file set after the instances.
+
+### 261215.013 amendment: the CPU multimodal-projector file mapping (`MTMD_MMAP`, contributor PR #511, register @ioctlLR), block `0018`
+
+**What it carries.**  Contributor PR #511 (`@ioctlLR`, merged to record their commits; archived at
+`archive/work/mmproj-mmap/`) maps a CPU-resident mmproj (`--no-mmproj-offload`) from its file instead of reading it
+into anonymous memory.  `mtmd_map_cpu_weights()` in `tools/mtmd/mtmd-model.cpp` (called from `load_tensors` before the
+allocation) applies when the projector's buffer type is the CPU device's default buffer type and that device can wrap
+a host pointer (`buffer_from_host_ptr`), Linux/macOS only: it computes the span of every tensor, `mmap`s the file
+(`PROT_READ | PROT_WRITE, MAP_PRIVATE`), points a CPU host-pointer buffer (`CPU_Mapped`) at `base + lo`, allocates
+every tensor into it, and holds the mapping in `std::shared_ptr<void> mtmd_model::data_map` (declared before
+`ctx_data` and `buf`, so `munmap` is last).  Every tensor needs a file offset and an offset on the buffer type's
+alignment; anything else — a GPU-offloaded projector, another OS, a tensor with no offset, a misaligned GGUF —
+falls back to the read path.  `MTMD_MMAP=0` is the kill switch; the mapping is logged by an mtmd INFO line
+(`mtmd_map_cpu_weights: <file>: <N> MiB of CPU weights mapped from the file`), visible at `-lv 4`.
+
+**Assessment and corrections.**  The submitted patch applies cleanly (r513 cut; also on r533 and on unadulterated
+`8e821c729`), its README sha256 matches, and the claim reproduces on gfx1201/ROCm 10.2: on Qwen3.5-4B Q8_0 + a
+642 MiB `mmproj-F16` the mapping line reads 641.26 MiB, the server's peak RssAnon drops 1 525 168 -> 868 512 kB
+(-641.3 MiB = the mapped size), RssFile rises 927 668 -> 1 584 268 kB, the greedy reply is identical and the encode
+time unchanged (8.59 vs 8.57 s).  **One real defect, in the path the submission marked "Not run": the misalignment
+fallback aborted.**  `ggml_backend_dev_buffer_from_host_ptr(dev, base + lo, ...)` was called before any alignment
+check, and `ggml_backend_cpu_buffer_from_ptr()` asserts `(uintptr_t) ptr % TENSOR_ALIGNMENT == 0` (32); a legal GGUF
+with `general.alignment=16` and its data section 16 mod 32 (built here from the mmproj, data offset 18032) died in
+`ggml_backend_cpu_buffer_from_ptr` <- `load_tensors` with exit 134 instead of falling back.  The fold checks
+`it->second % align != 0` for every tensor and `(uintptr_t)(base + lo) % align != 0` before creating the buffer, so
+the file falls back to the read path.  Two smaller fold corrections: the mapped path completes `progress_callback`
+at 1.0 (the read loop drives it to 1.0; the mapped path left the server's mmproj load progress at 0), and the
+mapped arm logs its own DBG line instead of the "no_alloc is set" one.
+
+**Where it landed.**  Block `0018` only (blocks `0000`-`0017` unchanged; `0300` replayed strictly; the diff is
+`tools/mtmd/mtmd-model.{cpp,h}` only, which is block `0018`'s last-toucher territory; closure 11, block syntax 76
+unchanged; rung reconciliation 0 lost / 1 new env `MTMD_MMAP`).
+
+**Gates.**  `scripts/gate-mtmd-mmap.sh` (gate 69, new): the default arm must print the mapping line, `MTMD_MMAP=0`
+must not, the greedy text is identical across the arms, the default arm's peak RssAnon is lower by >= 80 % of the
+mapped MiB (>= 64 MiB) with RssFile higher by the same, and a generated misaligned GGUF (alignment 16, data
+section 16 mod 32) must load through the read path with the same text.  A build with no mapping line fails; the
+submitted pre-correction build fails the fallback arm (exit 134).  Result on the release tree: see `WORKLOG.md`
+261215.013 and `benchmarks/2026-12-15-pr511-mmproj-mmap.md`.
+
+**Credit** @ioctlLR (Andrew Ward): the mapping, the CPU host-pointer buffer use, the `data_map` lifetime and the
+`MTMD_MMAP` kill switch (PR #511); the fold corrections are the delivery's.  `CONTRIBUTORS.md` row, `register`
+form; the upstream candidate is `upstream/mmproj-mmap/`.
+
+### 261215.011 amendment: exact per-32 Q8_1 x IQ3_S INT8-WMMA dense prefill and fused SwiGLU, RDNA4-scoped (contributor PR #530, register @zhq445078388), block `0006`
+
+**What it carries.**  Contributor PR #530 (`@zhq445078388`, register in `CONTRIBUTORS.md`; archived at
+`archive/work/fix-mmb-bf16-iq3s-exact-i8-r527/`) adds the default-on RDNA4 exact per-32 `Q8_1 x IQ3_S`
+INT8-WMMA dense path: `mmb_iq3s_exact_gemm_kernel<128,128>` / `<64,64>` and `mmb_iq3s_exact_glu_kernel`.  A
+`block_iq3_s` super-block (110 B = 256 values, 8 x 32-element sub-blocks) is read a 64-element quarter at a
+time: `iq3s_grid[512]` is staged once per workgroup into 2 KiB of LDS, the 16 `qs` + 2 `qh` bytes select the
+exact integer grid magnitudes, the 8 `signs` bytes are applied as branchless two's-complement
+(`(grid ^ (lsb * 0xFF)) + lsb`), and one `scales` nibble pair gives the per-32 `d * (1 + 2*ls)`; it runs
+`v_wmma_i32_16x16x16_iu8` against the exact per-32 `Q8_1` activation quantizer/cache PR #501 added, with the
+same `fmaf((float) iacc * dA, dB, acc)` accumulation.  It replaces RDNA4's 7-bit BF16 IQ3_S dense path, which
+on a 27B IQ3_S GDN requant (`-c 2048 --chunks 8 -ub 2048`, corpus `prompts/kld-corpus-35b-in-domain.txt`) read
+**mean KLD 0.031992 / same-top-p 96.579 %** against stock MMQ (limit 0.005 / 98.0 %; base PPL 3.1250).
+Admission: IQ3_S dense weights, `M >= 16`, `K >= 256` and `K % 256 == 0`, `T >= GGML_CUDA_MMB_IQ3S_I8_MIN_T`
+(128), contiguous, non-compute weight buffer, 2-byte-aligned weight data and 4-byte-aligned src1/dst; RDNA4
+only, subordinate to `GGML_CUDA_MMB=0` and to the opt-in `MMB_I8=1` / `MMB_FP8=1` arms.  Knobs:
+`GGML_CUDA_MMB_IQ3S_I8` (default `1`), `_IQ3S_I8_GLU` (default `1`), `_IQ3S_I8_MIN_T` (default `128`); census
+`MMB_IQ3S_CENSUS` under `GGML_CUDA_MMB_LOG=1`.  The fold also removes `IQ3_S` from the RDNA4
+`mmb_dense_tmask()` and adds a `mmb_dense_type_ok()` RDNA4 guard, so every IQ3_S dense shape the exact path
+declines goes to stock MMQ, never the BF16 tile; `GGML_CUDA_MMB_IQ3S_I8=0` therefore restores stock MMQ on
+RDNA4.  `mmb_wtype_mask()` is not changed (the routed IQ3_S path is separate and already exact).
+
+**Assessment.**  The submitted code needed no functional correction; core claims reproduce on gfx1201 /
+ROCm 10.2, with the numbers and point matched exactly: premise and fix at ctx 2048 / chunks 8 / ub 2048 on a
+12 008.30 MiB IQ3_S requant (440 IQ3_S + 65 Q4_K + `output.weight` Q6_K + 360 F32, sha256 `f104c1aa...`) read
+r532 default vs `MMB=0` **0.031992 / 96.579 %** (base PPL 3.1250, base sha256 `c510fea7...`); r533 default vs
+the same base **-0.000000 / 99.988 %** (submitted: 99.988 ± 0.012 %), `IQ3S_I8=0` (now MMQ) **-0.000000 /
+100.000 %**, fused-vs-unfused (`IQ3S_I8_GLU=0`, chunks 4) **-0.000000 / 100.000 %**; the local 27B UD-IQ3_S
+reads **-0.000000 / 100.000 %** (premise 0.011106 there).  `llama-bench` pp512/pp2048/pp4096 (2 interleaved
+rounds, `-ub 2048`, `ROCBLAS_USE_HIPBLASLT=0`) read **+27.9 % / +21.1 % / +21.2 %** vs r532's BF16 path and
+**+3.4 % / +5.5 % / +5.8 %** vs stock MMQ on one R9700 — the vs-BF16 claim reproduces (the contributor's
++24..32 %), while the vs-MMQ row is smaller here than their +5.4..7.3 % (their MMQ baseline was slower on
+ROCm 10.0).  `test-backend-ops` `MUL_MAT type_a=iq3_s` **60/60** default (`gemms=4 dense_128=1 dense_64=3`)
+and **60/60** at `MIN_T=16` (`gemms=10 dense_128=1 dense_64=9`), `MUL_MAT_FUSION iq3_s` 1/1 (`glu_pairs=1`).
+The submission's 56/56 `MUL_MAT type_a=iq3_s` default run never reached the new dense kernels (its cases are
+below the floor); the fold adds four `MUL_MAT type_a=iq3_s` cases with `K = 256` reaching both tile geometries
+at `min_t=128`.
+
+**RDNA3/RDNA3_5 scope finding (unchanged, RDNA4-scoped).**  The exact path is RDNA4-only; on gfx1100 (`fingon`)
+and gfx1151 (`halo`) the change compiles and `MUL_MAT type_a=iq3_s` reads 60/60 with the arm inert (`gemms=0
+non_rdna4=3`).  The generic BF16 dense IQ3_S path there is the same deferred precision debt as r532's Q5_0
+finding, carried in `wip/rdna3-mmb-bf16-precision/`.
+
+**Where it landed / verified.**  Block `0006` only (blocks `0007`-`0300` replayed strictly; closure 11, block
+syntax 76); release `v19-8e821c729-r533` derived tip `e243ee075`, default tree
+`c50a7e49690ba89bce74975834285ee070f22d6b`, optional `0100` tree
+`5845786d11ceff059f1657e3100587c448826628` (sha256
+`e2b66f4e4b4b5c846e04ceaf186e0c34b77334ea37f96d40b05c457ff85000a0`).  `validate-set.sh` OK (strict
+apply/tree, optional strict apply/tree, rung 0 unexplained / 3 new env vars, closure 11, syntax 76, credit 0
+debt, Windows portability/system headers/hygiene OK); whole-set `all` build clean; `check-shlib-symbols.sh`
+16/16; `check-offline-tests.sh` PASS; `check-gen-docs.sh` ok; `check-windows-paths.sh` safe;
+`gate-optional-build.sh` PASS (all, 16/16 shlibs); coherence `111 chars sha=7e6229b260f6`; canonical
+`gate-prefill-logits.sh` 0.000000 / 100.000 %; IQ3_S point -0.000000 / 99.988 % default and -0.000000 /
+100.000 % under `IQ3S_I8=0`; `gate-mmb-fp8.sh --skip-kld` PASS; `gate-mmb-i8.sh --skip-kld` PASS; GPU-fault
+scan clean.  The contributor's Windows/gfx1201 arms remain theirs.
+
+### 261215.009 amendment: exact per-32 Q8_1 x Q5_0 INT8-WMMA dense prefill and fused SwiGLU, RDNA4-scoped (contributor PR #529, register @zhq445078388), block `0006`
+
+
+**What it carries.**  Contributor PR #529 (`@zhq445078388`, register in `CONTRIBUTORS.md`; archived at
+`archive/work/fix-mmb-bf16-q50-exact-i8-r527/`) adds the default-on RDNA4 exact per-32 `Q8_1 x Q5_0`
+INT8-WMMA dense path: `mmb_q50_exact_gemm_kernel<128,128>` / `<64,64>` and `mmb_q50_exact_glu_kernel`, reading
+two native 22-byte `block_q5_0` blocks (44 B = 11 `uint32_t`, 4B-aligned for `K % 64 == 0`), unpacking the
+exact signed 5-bit integers in `[-16, +15]` with the `qh` high bits in registers, and running
+`v_wmma_i32_16x16x16_iu8` against the exact per-32 `Q8_1` activation quantizer/cache PR #501 added, with the
+same `fmaf((float) iacc * dA, dB, acc)` accumulation.  It replaces RDNA4's 7-bit BF16 Q5_0 dense path, which
+on a 27B Q5_0 GDN requant (`-c 2048 --chunks 8 -ub 2048`, corpus `prompts/kld-corpus-35b-in-domain.txt`) read
+**mean KLD 0.016190 / same-top-p 97.654 %** against stock MMQ (limit 0.005 / 98.0 %; base PPL 2.4852).
+Admission: Q5_0 dense weights, `M >= 16`, `K >= 64` and `K % 64 == 0`, `T >= GGML_CUDA_MMB_Q50_I8_MIN_T` (128),
+contiguous, non-compute weight buffer, 4-byte-aligned data; RDNA4 only, subordinate to `GGML_CUDA_MMB=0` and
+to the opt-in `MMB_I8=1` / `MMB_FP8=1` arms.  Knobs: `GGML_CUDA_MMB_Q50_I8` (default `1`), `_Q50_I8_GLU`
+(default `1`), `_Q50_I8_MIN_T` (default `128`); census `MMB_Q50_CENSUS` under `GGML_CUDA_MMB_LOG=1`.  The fold
+also removes `Q5_0` from the RDNA4 `mmb_wtype_mask()` / `mmb_dense_tmask()` sets and adds a `mmb_dense_type_ok()`
+RDNA4 guard, so every Q5_0 shape the exact path declines goes to stock MMQ, never the BF16 tile;
+`GGML_CUDA_MMB_Q50_I8=0` therefore restores stock MMQ on RDNA4.
+
+**Assessment.**  The submitted code needed no functional correction; core claims reproduce on gfx1201 /
+ROCm 10.2, with the numbers and point matched exactly: premise and fix at ctx 2048 / chunks 8 / ub 2048 on an
+18.08 GiB Q5_0 requant (505 tensors Q5_0, `output.weight` Q6_K) read r531 default vs `MMB=0` **0.016190 /
+97.654 %**; r532 default vs the same base **-0.000000 / 100.000 %**, `Q50_I8=0` (now MMQ) **-0.000000 /
+100.000 %**, fused-vs-unfused (**`Q50_I8_GLU=0`**, chunks 4) **-0.000000 / 100.000 %**.  `llama-bench`
+pp512/pp2048/pp4096 (2 interleaved rounds, `ROCBLAS_USE_HIPBLASLT=0`) read **+36.7 % / +28.3 % / +27.1 %** vs
+r531's BF16 path and **+8.2 % / +8.5 % / +7.4 %** vs stock MMQ on one R9700 — the vs-BF16 claim reproduces
+(the contributor's +28-39 %), while the vs-MMQ row is smaller here than their +30 % (their MMQ baseline was
+1290-1330 t/s; local ROCm 10.2 reads 1449-1460).  `test-backend-ops` `MUL_MAT type_a=q5_0` **67/67** default
+(census `gemms=4 dense_128=1 dense_64=3`) and **67/67** at `MIN_T=16` (`gemms=9`), `MUL_MAT_FUSION q5_0` 1/1
+(`glu_pairs=1`), `MUL_MAT q8_0` 127/127, `iq4_nl` 97/97, `MUL_MAT_ID` 1527/1527.  The submission's 63/63
+`MUL_MAT type_a=q5_0` default run was below the floor and never reached the new kernels; the fold adds four
+`MUL_MAT type_a=q5_0` cases (the IQ4_NL four) reaching both tile geometries at `min_t=128`.
+
+**RDNA3/RDNA3_5 scope finding (measured, deferred by the maintainer).**  The same BF16 Q5_0 dense defect
+reproduces on gfx1100 (`fingon`) and gfx1151 (`halo`): r531 default vs `MMB=0` reads **mean KLD 0.015982 /
+same-top-p 96.848 %** (FAIL) on both (base PPL 2.5097, base sha256 `1a152bba...`, identical across the two).
+The generic BF16 dense path there also covers every other quantized type, and on this mixed file the `Q6_K
+output.weight` alone leaves a separate 0.002015 / 97.923 % residual against MMQ (Q5_0 and Q6_K excluded gives
+`-0.000005 / 100.000 %`).  Routing Q5_0 to MMQ on those boxes fixes Q5_0 but costs prefill: gfx1100
+-0.9 / -3.5 / -3.4 % at pp512/2048/4096 and gfx1151 -19.8 / -8.7 / -8.9 %.  The maintainer's decision
+(2026-12-15): keep r532 **RDNA4-scoped** (non-RDNA4 behaviour unchanged) and carry the gfx11 findings in the new
+campaign `wip/rdna3-mmb-bf16-precision/` for a follow-up session on those architectures directly.
+
+**Where it landed / verified.**  Block `0006` only (blocks `0007`-`0300` replayed strictly; closure 11, block
+syntax 76); release `v19-8e821c729-r532` derived tip `c22670445`, default tree
+`32f296b87f2671b52f68353abeb079e78be9d174`, optional `0100` tree
+`489c4b3de768a7cf6b3e89e176f426342736cb05` (sha256
+`f218fa26175b4c37cb5f05703ca5f717b41544bb35cfe8108a9da7f6abd91d98`).  `validate-set.sh` OK (strict
+apply/tree, optional strict apply/tree, rung 0 unexplained/0 new, closure 11, syntax 76, credit 0 debt 145
+rows, Windows portability/system headers/hygiene OK); whole-set `all` build clean; `check-shlib-symbols.sh`
+16/16; `check-offline-tests.sh` PASS (4 environment-exempt); `check-gen-docs.sh` ok;
+`check-windows-paths.sh` safe (6301 paths); `gate-optional-build.sh` PASS (all, 16/16 shlibs);
+coherence `111 chars sha=7e6229b260f6`; canonical `gate-prefill-logits.sh` 0.000000 / 100.000 %; Q5_0 point
+-0.000000 / 100.000 % default and under `Q50_I8=0`; `gate-mmb-fp8.sh --skip-kld` PASS; `gate-mmb-i8.sh
+--skip-kld` PASS (14/0/4); GPU-fault scan clean.  The contributor's Windows/gfx1201 arms remain theirs.
+
+### 261215.007 amendment: the RDNA3_5 few-row MMQ WMMA exception is removed and the RDNA WMMA arm is deleted (no tombstone), block `0007`
+
+**What it removes.**  D112's RDNA3_5-only few-row MMQ WMMA arm (`mmq_few_use_wmma()` default-on there) was the one
+remaining live `GREEDY-PURITY.md` invariant-1 exception: its per-type column windows (3/6/7 start) split the W=1..8
+band between MMVQ decode and WMMA verify.  On the r530 tree the **unpinned** width probe fails on gfx1151
+(`Qwen3.6-27B-Q6_K` FAIL 0.172496 flat / 0.262796 boundary; `Qwen3.8-27B-UD-Q4_K_XL` under the old default FAIL
+0.621185), and it escaped the routine gates because the canonical probe model is `Q8_0` (the arm only serves
+Q4_K/Q5_K/Q6_K/IQ4_NL) and the r514 K-quant arm pinned `GGML_CUDA_MMQ_FEW_WMMA=0`.
+
+The uniform alternative was measured and rejected: lowering the RDNA3_5 minima to 1 gives PASS maxdiff 0 on both
+K-quant models, but the WMMA tile computes eight columns even at W=1 — `test-backend-ops perf MUL_MAT` q4_K n=1 goes
+~52 -> ~103 µs and `llama-bench` tg64 on 27B `UD-Q4_K_XL` falls **7.25 -> 5.39 t/s** (~25 %).  So the arm is
+deleted instead of shipped default-off: `mmq-few.cu`'s `AMD_WMMA_AVAILABLE` body, kernel, launchers, column range,
+policy and three dispatch branches; `quantize.cu`/`quantize.cuh`'s `wmma` template arms,
+`quantize_mmq_few_wmma_q8_1_cuda` and the `MMQ_FEW_WMMA_*` constants/layout; and the `GGML_CUDA_MMQ_FEW_WMMA`
+variable.  NVIDIA's non-WMMA few-row path and the MUSA stub are untouched; on AMD `ggml_cuda_mmq_few_min_ncols()`
+returns 0 at the `ampere_mma_available` gate.
+
+**Validated on all three arches (on the applied r531 tree; remote builds restored clean after testing).**  gfx1151:
+both K-quant probes **PASS maxdiff 0**; `MUL_MAT` q4_K/q5_K/q6_K/iq4_nl **449/449**; MTP `draft-mtp n_max 7` on 27B
+`UD-Q4_K_XL` **24.3 -> 26.8-26.9 t/s** arm-on -> arm-off (Q6_K MTP neutral).  gfx1100 (`fingon`, RX 7900 XTX):
+`Qwen3.8-27B-UD-Q4_K_M` probe PASS maxdiff 0 and `MUL_MAT` **449/449**; gfx1201 (`radix`, R9700):
+`Qwen3.8-27B-Q6_K` probe PASS maxdiff 0 and `MUL_MAT` **449/449**.  A leftover `GGML_CUDA_MMQ_FEW_WMMA=1` is
+ignored and the probe stays PASS.  RDNA3_0/RDNA4 default behaviour was already off and is unchanged.
+
+**Where it landed.**  Block `0007` only (the block that owns `mmq-few.cu` and the policy comment); its added-line
+count in `mmq-few.cu` falls 32 -> 1 because it now deletes upstream's arm rather than adding the policy comment, and
+the env var retires — both are decision rows in `FILE-SET-RETIREMENTS.tsv` for the r530 transition.  Optional `0100`
+was re-cut on the new default tree.  Facts: `INVARIANTS.md` r531; `DIAGNOSTIC.md` §34.2;
+`ENVIRONMENT.md` §34; `benchmarks/2026-12-15-few-row-wmma-removed.md`.
+
+### 261215.005 amendment: exact per-32 Q8_1 x IQ4_NL INT8-WMMA dense prefill and fused SwiGLU becomes the default (contributor PR #528, register @zhq445078388), block `0006`
+
+**What it carries.**  Contributor PR #528 (`@zhq445078388`, register in `CONTRIBUTORS.md`; archived at
+`archive/work/fix-pr492-pr497-iq4nl-exact-i8-r527/`) adds the default-on RDNA4 exact per-32 `Q8_1 x IQ4_NL`
+INT8-WMMA dense path: `mmb_iq4nl_exact_gemm_kernel<128,128>` / `<64,64>` and
+`mmb_iq4nl_exact_glu_kernel`, reading the native 18-byte `block_iq4_nl` (d + 16 packed nibbles) directly,
+unpacking the `kvalues_iq4nl` codebook through 3x `v_perm_b32` into signed int8, and running
+`v_wmma_i32_16x16x16_iu8` against the exact per-32 `Q8_1` activation quantizer/cache PR #501 added, with the
+same `fmaf((float) iacc * dA, dB, acc)` accumulation.  It intercepts ahead of the RDNA4 `mmb_tall_shape`
+7-bit BF16 path (an IQ4_NL GDN recurrent gate projection M=48 K=5120 T>=2048 read mean KLD 0.016157 / max KLD
+19.05 against stock MMQ on the contributor's 15.01 GiB all-IQ4_NL requant).  Admission: IQ4_NL dense weights,
+`M >= 16`, `K >= 64` and `K % 64 == 0`, `T >= GGML_CUDA_MMB_IQ4NL_I8_MIN_T` (128), contiguous, non-compute
+weight buffer, 4-byte-aligned data; RDNA4 only, subordinate to `GGML_CUDA_MMB=0` and to the opt-in
+`MMB_I8=1` / `MMB_FP8=1` arms.  Knobs: `GGML_CUDA_MMB_IQ4NL_I8` (default `1`), `_IQ4NL_I8_GLU` (default `1`),
+`_IQ4NL_I8_MIN_T` (default `128`); census `MMB_IQ4NL_CENSUS` under `GGML_CUDA_MMB_LOG=1`.  The submission's
+test change was one `MUL_MAT_FUSION` IQ4_NL case; the fold adds four `MUL_MAT type_a=iq4_nl` cases (`m=48` and
+`m=193`, both `n=257,k=320` for the `<64,64>` tile and partial tiles; `m=128,n=128,k=64` aligned minimum; and
+`m=1024,n=1024,k=64` for the `<128,128>` tile past the `nsm*2` workgroup threshold), because at the default
+`min_t` the pre-existing eval cases never reached the dense kernels (`gemms=0` before the fold).
+
+**Assessment notes (claims measured, not assumed).**  The submitted code needed no functional correction:
+exactness, text identity, census and speed all reproduce here on gfx1201 / ROCm 10.2.  Two claims are stated
+narrower in this record: (1) the tall-shape BF16 regression requires an IQ4_NL `ssm_alpha`/`ssm_beta` -- the
+local 16.24 GiB `Qwen3.8-27B-IQ4_NL` keeps those weights F32, so its default-vs-`MMB=0` KLD at -c 2048/chunks 4
+reads 0.000000 and the regression is the contributor's 15.01 GiB requant's; (2) `MMB_IQ4NL_CENSUS` is silent on
+a long prompt on gfx1100/gfx1151 (where the generic non-RDNA4 MMB dense path handles the long prompt), but a
+prompt in `[128, mmb_min_t)` prints the `non_rdna4` fallback line, exactly as `MMB_Q80_CENSUS` already does.
+The `M >= 16` floor also leaves the M=4 HC-inject shape (Qwen3.8-Flash-Next IQ4_NL) on its pre-existing path,
+matching `tall_min_m=16`; it is documented, not a defect.
+
+**Where it landed / verified.**  Block `0006` only (blocks `0007`-`0300` replayed strictly, closure 11, block
+syntax 76); on tree `f3f4a34bb6d65ea3b6379dc5de8171b336e8f00f` (optional `0100` tree
+`b4bf0a2971eb7b142d77b93cf9e5db76368a021d`, sha256
+`9bba6661966a41c89005eb8c742ff3e033e2bd05f2940a1b3a731b3fdc2bb56e`): `validate-set.sh` OK (strict apply/tree,
+optional strict apply/tree, rung 0 unexplained/0 new, closure 11, syntax 76, credit 0 debt, Windows
+portability/system headers/hygiene OK), whole-set `all` build clean, `check-shlib-symbols` 16/16,
+`check-offline-tests` PASS (4 environment-exempt), `check-gen-docs` ok, `check-windows-paths` 6296,
+`gate-optional-build` PASS (all, 16/16 shlibs), coherence `111 chars sha=7e6229b260f6`, canonical
+`gate-prefill-logits` 0.000000 / 100.000 %, IQ4_NL point (`ctx 512 / chunks 10 / ub 512`, `Qwen3.8-27B-IQ4_NL`)
+**0.000000 / 100.000 %** against `GGML_CUDA_MMB_IQ4NL_I8=0` (base PPL 7.4023, base sha256 `109c7b14...`),
+fused-vs-unfused chain **0.000001 / 100.000 %** (chunks 4, against `_GLU=0`), one greedy hash (`171 chars
+sha=c04477909872`) across default / `_IQ4NL_I8=0` / `_GLU=0` / `MMB=0`, `test-backend-ops MUL_MAT IQ4_NL`
+**97/97** default (census `gemms=4 dense_128=1 dense_64=3`) and **97/97** at `MIN_T=16` (`gemms=13 dense_128=3
+dense_64=10`, `fallback=2` includes `m_lt_16=1`), `MUL_MAT_FUSION iq4_nl` 1/1, `MUL_MAT Q8_0` 127/127,
+`MUL_MAT_ID` 1527/1527, `gate-mmb-fp8.sh --skip-kld` PASS (default `108 chars sha=97799798a6b1`, `FP8=1`
+`gemms=1191 glu_pairs=189`), `gate-mmb-i8.sh --skip-kld` PASS (14 passed/0 failed/4 skipped, default
+`sha=f89b858b7fbd`, `I8=1` `gemms=397 glu_pairs=63`), `llama-bench` pp512/pp2048/pp4096 **+4.5 %** 1 device
+with `ROCBLAS_USE_HIPBLASLT=0` on the standard 27B IQ4_NL file (its 257 IQ4_NL layers are mixed with Q6_K/Q8_0),
+gfx1100/gfx1151 `mmb.cu` compiles clean (0 warnings) and runtime inert (default text == `_IQ4NL_I8=0` on both
+boxes; long-prompt census silent; short-prompt `non_rdna4` fallback noted above), GPU-fault scan clean.  The
+contributor's Windows/gfx1201 arms remain theirs.
+
+### 261215.003 amendment: activation-cache key, root and capacity fixes for the RDNA4 quantized dense arms (contributor PR #527, register @zhq445078388), block `0006`
+
+**What it carries.**  Contributor PR #527 (`@zhq445078388`, register in `CONTRIBUTORS.md`; archived at
+`archive/work/fix-pr488-pr497-pr501-act-cache-r527/`) fixes the per-context activation cache shared by the
+RDNA4 quantized dense arms (`mmb_fp8_activation`, `mmb_i8_activation`, `mmb_q80_i8_activation`).
+`mmb_fp8_act_entry` now carries `K`, `T`, `kind` (`MMB_ACT_FP8`, `MMB_ACT_I8_FWHT256`, `MMB_ACT_Q8_1_PER32`) and
+`cap_bytes`, and the lookup matches `(root, data, K, T, kind)` instead of `(root, data, total_bytes)`.  That
+closes a collision class where a reshaped view with the same `T*K` product (the same `total_bytes` and
+`scale_off`) or the shared list's other converter could hit a stale conversion; the separate `cap_bytes` keeps a
+reused pool buffer's original recorded capacity instead of shrinking it to the reused tensor size, so a larger
+activation later does not needlessly evict it.  `mmb_fp8_act_root()` walks a `view_src` chain to the root
+(defensive: `ggml_new_tensor_impl()` flattens nested views at creation; the other MMB/GDN sites use the same
+while-loop form).  No arithmetic change and no new knob.
+
+**Where it landed / verified.**  Block `0006` only (blocks `0007`-`0300` replayed strictly, closure 11, block
+syntax 76); on tree `089a3b37dc5301bdb0f72b0defb4d48b3962ce9d` (optional `0100` tree
+`d10796193322d81b78de5fb61830f72b0af49cdd`, sha256
+`9af08b9c51c8efe6d8452b4f4cec1d182ff5a30c34b798ced97218c57c363457`): `validate-set.sh` OK (strict apply/tree,
+optional strict apply/tree, rung 0 unexplained/0 new, closure 11, syntax 76, credit 0 debt 142 rows, Windows
+portability/system headers/hygiene OK), whole-set `all` build clean, `check-shlib-symbols` 16/16,
+`check-offline-tests` PASS (4 environment-exempt), `check-gen-docs` ok, `check-windows-paths` 6293,
+`gate-optional-build` PASS (all, 16/16 shlibs), coherence `111 chars sha=7e6229b260f6`, canonical
+`gate-prefill-logits` 0.000000 / 100.000 %, `test-backend-ops MUL_MAT_ID` 1527/1527, `MUL_MAT Q8_0` 127/127,
+`MUL_MAT Q4_K` `MMB_I8=1` 159/159 and `MMB_FP8=1` 158/159 (expected E4M3 NMSE 0.001336 > 0.0005),
+`gate-mmb-fp8.sh --skip-kld` PASS (default `108 chars sha=97799798a6b1`, `FP8=1` `gemms=1191 glu_pairs=189
+act_cvt=762 act_hit=240`), `gate-mmb-i8.sh --skip-kld` PASS 14/0/4 (default `sha=f89b858b7fbd`, `I8=1`
+`gemms=397 glu_pairs=63 act_cvt=254 act_hit=80`), gfx1100/gfx1151 single-TU compiles of `mmb.cu` clean, GPU-fault
+scan clean.  The contributor's Windows/gfx1201 arms remain theirs; the non-RDNA4 runtime gate arms are skipped on
+this gfx1201 box.
+
+### 261215.001 amendment: explicit pointer-alignment guards for the RDNA4 MoE and MMB predicates (contributor PR #526, register @zhq445078388), block `0006`
+
+**What it carries.**  Contributor PR #526 (`@zhq445078388`, register in `CONTRIBUTORS.md`; archived at
+`archive/work/rdna4-align-guards-r527/`) adds base-pointer alignment checks to the delivery's RDNA4 MMB and
+routed-expert predicates so a misaligned view falls back to MMQ instead of issuing an unaligned vector load:
+`mmb_fp8_supported_mm()` / `mmb_i8_supported_mm()` check `src0->data` against the layout's vector width
+(16 B Q4_K/Q5_K, 4 B IQ4_XS/Q8_0/IQ4_NL, 2 B Q6_K for FP8; 8 B Q4_K/Q5_K/IQ4_XS, 2 B Q6_K/Q8_0/IQ4_NL for I8),
+`src1->data` 16 B (the float4 activation conversion) and `dst->data` 4 B; `mmb_q80_i8_supported_mm()` makes its
+4 B `src0->data` check null-safe and adds the 4 B `src1`/`dst` checks.  `mkqf_glu_shape_ok()` /
+`mkqf_mul_mat_id()` check `src1->data` 16 B (float4), the weight base/row/expert strides (16 B Q4_K/Q5_K
+`const int4 *`, 2 B Q6_K/IQ/Q2_0 `__builtin_assume_aligned(b, 2)`) and `dst`/`glu_dst` 16 B (the float4
+write-back).  Normal aligned GGUF weights and pool activations are unchanged; a misaligned view is declined and
+MMQ serves the op.
+
+**Corrections folded.**  Two guard widths in the submission were narrower than the kernels they guard:
+(1) `mmb_fp8_supported_mm()` checked `src1->data` 4 B, while `mmb_cvt_f32_fp8_row_{1,2}pass_kernel` dereferences
+it as `const float4 *` (16 B); the fold checks 16 B.  (2) `mkqf_mul_mat_id()` / `mkqf_glu_shape_ok()` checked
+`dst`/`glu_dst` 4 B, while the kernels' write-back takes a `float4` store whenever `(stride_col_dst | i0) & 3 ==
+0` — a condition that does not include the base pointer — so a 4-aligned base would still take the misaligned
+vector store; the fold checks 16 B.  The submission's prose kernel names (`mmb_i8_fwht_act_kernel`,
+`mkqf_f32_to_f16_*`) are the tree's `mmb_i8_cvt_f32_fwht256_kernel`, `mmb_cvt_f32_fp8_row_*`,
+`mkqf_rows_to_f16` / `mkqf_flat_to_f16`.
+
+**Where it landed / verified.**  Both files' code lives in block `0006` (no later block's hunk moved); the block
+`0006` commit carries the guards, blocks `0007`-`0300` replayed strictly, and closure stayed 11.  On this box
+(gfx1201, ROCm 10.2): whole-set `all` build clean; `check-shlib-symbols` 16/16; `test-backend-ops` `MUL_MAT_ID`
+**1527/1527**, `MUL_MAT -p type_a=q8_0` **127/127**, `MUL_MAT -p type_a=q4_K` `MMB_I8=1` **159/159** (census
+`gemms=1 dense=1(q4k=1)`) and `MMB_FP8=1` **158/159** (the expected E4M3 NMSE `0.001336 > 0.0005` case, census
+`gemms=1`); `gate-mmb-fp8.sh --skip-kld` PASS (default `108 chars sha=97799798a6b1`, `FP8=1` `gemms=1191
+glu_pairs=189`, `MMB=0` restore, 2/2 and 3/3-rank census, short prompt inert); `gate-mmb-i8.sh --skip-kld` PASS
+14/0/4 (default `sha=f89b858b7fbd`, `I8=1` `gemms=397 glu_pairs=63`, multi-GPU text identity, short prompt
+inert); coherence `111 chars sha=7e6229b260f6`; canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; a
+Qwen3.6-35B-A3B-UD-Q4_K_M prefill arm reads `73 chars sha=86b7f9b5aa80` twice with `MOE_KQ_CENSUS int8=0 ...
+f16=156 f16_declined=0 f16_glu=78`; gfx1100 and gfx1151 single-TU compiles of both changed TUs clean; GPU-fault
+scan clean.  Optional `0100` re-cut on the new default tree: sha256
+`305a2ea50b1009a9c72bd1846e98f3d930b43e7b4d2cfc81937f2829dd006cfa`, tree
+`0006c9ceef9f24698e34a8a147822120b3f898c8`.
 
 ### 261214.025 amendment: native mixed K/V in QSA/QSA3, the compiled-pair context gate and the FLASH_ATTN_QSA op oracle (contributor PR #519, register @zhq445078388), block `0012` (+ `0300` error line)
 
@@ -432,8 +739,8 @@ Two independent halves, and only one changes any number:
   `GGML_CUDA_HC_MIX_PIPE=0`).  Measured on UD-IQ4_XS at ub = 8 against stock r513: mean KLD **0.022543 / 93.817 %**
   (gfx1201), **0.023572 / 93.836 %** (gfx1100), **0.023945 / 93.824 %** (gfx1151), PPL 7.1738 -> 7.2054 / 7.2054 ->
   7.1888 / 7.1932 -> 7.1863; 0001-only reads **-0.000000 / 100.000 %** on all three.  Width probe maxdiff 0 on
-  gfx1201/gfx1100/gfx1151 (the last with the D112 `GGML_CUDA_MMQ_FEW_WMMA=0` pin, `DIAGNOSTIC.md` §34 -- the stock
-  build needs it too).  Prefill at ub > 8 stays the exact chain and the canonical dense-27B prefill point is
+  gfx1201/gfx1100/gfx1151 (the r514 gfx1151 run used the D112 `GGML_CUDA_MMQ_FEW_WMMA=0` pin, `DIAGNOSTIC.md` §34;
+  r531 deleted the exception and the arm, so the stock build is pure unpinned -- §34.2).  Prefill at ub > 8 stays the exact chain and the canonical dense-27B prefill point is
   unchanged.  `tg128`: gfx1100 102.9 -> 146.3 (+42 %), gfx1201 94.2 -> 119.1 (+27 %), gfx1151 55.3 -> 61.0 (+10 %).
   The ub <= 8 Q6_K-hc point is **re-baselined**, not gate-passing: `DIAGNOSTIC.md` §59, `GREEDY-PURITY.md` §123,
   `INVARIANTS.md` r514.  `scripts/gate-hc-fusions.sh` learns the Q6_K-up class too: the census arm requires a
@@ -1826,7 +2133,8 @@ So on a shape the few-row window takes (upstream's `8d19519d4`) it answered "MMQ
 elided the dense SWIGLU output, and the few-row kernel then read a tensor nobody wrote -- the RDNA4 corruption that
 `r386-wip`/D112 blamed on the kernel itself (`INVARIANTS.md` r416, `benchmarks/2026-12-03-r406-few-row-wmma.md`).  One
 `ggml_cuda_should_use_mmq_few()` term, placed where the dispatch computes it (after `mmf`, before the MMVQ dense-band
-promotion); default-neutral unless a `03xx`/env arm turns the few-row path on.
+promotion); default-neutral on AMD.  r531 deleted the RDNA WMMA arm and its env; the predicate still models
+NVIDIA's few-row path (and r416's model-shape `MUL_MAT` cases remain).
 
 **r430 (PR #429, co-author @briansp2020): the gfx1100 wave-band pad.**  A *second* pad helper beside
 `ggml_cuda_grid_stall_pad`, not a change to it: `ggml_cuda_rdna3_wave_stall_pad()` detects the narrow band of launch
@@ -2200,7 +2508,8 @@ the verify band's **pre-filled Q8_1** chain (`ggml_cuda_should_fuse_mul_q8_1()` 
 folded: the fold elides the src1 producer, `mmq_few_wmma`/`mul_mat_q_few` load that tensor from memory, and the run
 degenerates while every op case passes.  The guard is now evaluated for both ops (`src[2]` only when the op is
 `MUL_MAT_ID`).  It can only *decline* a fold, and it is inert unless the few-row arm is live -- which is why gfx1151,
-outside the verify-band arch list, never saw the defect (`INVARIANTS.md` r416).
+outside the verify-band arch list, never saw the defect at r416 (`INVARIANTS.md` r416); r531 deleted the RDNA WMMA
+arm, leaving the guard covering NVIDIA's few-row path.
 
 **Gate** `gate-gqa6-fold.sh`, `gate-mixed-kv.sh` (`--build`, its own variant arm -- the mixed K/V dispatch is this
 block's code since r513, compiled only when a build lists the pair), `gate-prefill-logits.sh`,
@@ -2329,8 +2638,52 @@ cases cover the partial M/T/K tiles (127/127).  Speed: pp2048/pp4096 **+7.7..+9.
 flat.  Record: `benchmarks/2026-12-14-pr501-q80-i8-dense.md`; `INVARIANTS.md` r517; `DIAGNOSTIC.md` §10.6 /
 `ENVIRONMENT.md` §10.5; `CONTRIBUTORS.md` (PR #501).
 
+**r530 (contributor PR #528, @zhq445078388): the RDNA4 exact per-32 Q8_1 x IQ4_NL INT8-WMMA dense prefill is
+the DEFAULT.**  `mmb.cu` gains an exact-arithmetic dense GEMM and fused dense `gate+up+SwiGLU` for `IQ4_NL`
+(native `block_iq4_nl` nibble codebook unpacked through 3x `v_perm_b32` to signed int8, the exact per-32 Q8_1
+activations from PR #501, `<128,128>` / `<64,64>` tiles).  `GGML_CUDA_MMB_IQ4NL_I8=0` restores stock MMQ,
+`GGML_CUDA_MMB_IQ4NL_I8_GLU=0` stops the fused lane, `GGML_CUDA_MMB_IQ4NL_I8_MIN_T` (128) is the admission
+width; subordinate to `GGML_CUDA_MMB=0` and to the opt-in `MMB_I8=1` / `MMB_FP8=1` arms.  The IQ4_NL point reads
+**0.000000 / 100.000 %** against the kill switch and the fused chain 0.000001 / 100.000 %; one greedy hash spans
+four arms; the fold adds four `MUL_MAT` IQ4_NL cases that reach both tile geometries at the default `min_t`
+(97/97).  Speed: **+4.5 %** pp512..pp4096 on the standard 27B IQ4_NL file (the contributor's all-IQ4_NL requant
+measured +9.7..11.2 %).  Record: `benchmarks/2026-12-15-pr528-iq4nl-i8-dense.md`; `INVARIANTS.md` r530;
+`DIAGNOSTIC.md` §10.7 / `ENVIRONMENT.md` §10.6; `CONTRIBUTORS.md` (PR #528).
+
+**r532 (contributor PR #529, @zhq445078388): the RDNA4 exact per-32 Q8_1 x Q5_0 INT8-WMMA dense prefill is
+the DEFAULT, and Q5_0 is removed from the RDNA4 generic MMB sets.**  `mmb.cu` gains an exact-arithmetic dense
+GEMM and fused dense `gate+up+SwiGLU` for `Q5_0` (native `block_q5_0` pairs, signed 5-bit unpack with `qh`, the
+exact per-32 Q8_1 activations from PR #501, `<128,128>` / `<64,64>` tiles), replacing RDNA4's 7-bit BF16 Q5_0
+path (mean KLD 0.016190 / 97.654 % vs MMQ at `-c 2048 --chunks 8 -ub 2048`).  `GGML_CUDA_MMB_Q50_I8=0` restores
+stock MMQ on RDNA4 (Q5_0 is dropped from RDNA4 `mmb_wtype_mask`/`mmb_dense_tmask` plus a
+`mmb_dense_type_ok` RDNA4 guard), `GGML_CUDA_MMB_Q50_I8_GLU=0` stops the fused lane,
+`GGML_CUDA_MMB_Q50_I8_MIN_T` (128) is the admission width; subordinate to `GGML_CUDA_MMB=0` and the opt-in
+`MMB_I8=1`/`MMB_FP8=1` arms.  The Q5_0 point reads **-0.000000 / 100.000 %** against the MMQ base and the
+fused chain the same; the fold adds four `MUL_MAT` Q5_0 cases that reach both tile geometries at the default
+`min_t` (67/67).  Speed: **+36.7 % / +28.3 % / +27.1 %** pp512/2048/4096 vs r531's BF16 path (**+8.2 / +8.5 /
++7.4 %** vs stock MMQ).  RDNA3/RDNA3_5 are unchanged; their Q5_0 (and generic BF16 dense) precision debt is
+recorded in `wip/rdna3-mmb-bf16-precision/`.  Record: `benchmarks/2026-12-15-pr529-q50-i8-dense.md`;
+`INVARIANTS.md` r532; `DIAGNOSTIC.md` §10.8 / `ENVIRONMENT.md` §10.7; `CONTRIBUTORS.md` (PR #529).
+
+**r533 (contributor PR #530, @zhq445078388): the RDNA4 exact per-32 Q8_1 x IQ3_S INT8-WMMA dense prefill is
+the DEFAULT, and IQ3_S leaves the RDNA4 generic MMB dense set.**  `mmb.cu` gains an exact-arithmetic dense GEMM
+and fused dense `gate+up+SwiGLU` for `IQ3_S`: `iq3s_grid[512]` staged in 2 KiB of LDS, each 64-element quarter
+read from the 2B-aligned `block_iq3_s` fields (`qs`/`qh`/`signs`/`scales`), the sign bits applied as branchless
+two's-complement `(grid ^ (lsb * 0xFF)) + lsb`, the exact per-32 Q8_1 activations from PR #501, `<128,128>` /
+`<64,64>` tiles.  It replaces RDNA4's 7-bit BF16 IQ3_S dense path (mean KLD 0.031992 / 96.579 % vs MMQ at
+`-c 2048 --chunks 8 -ub 2048`).  `GGML_CUDA_MMB_IQ3S_I8=0` restores stock MMQ on RDNA4 (IQ3_S is dropped from
+the RDNA4 dense set plus a `mmb_dense_type_ok` RDNA4 guard; `mmb_wtype_mask` is untouched because the routed
+IQ3_S path is already exact), `GGML_CUDA_MMB_IQ3S_I8_GLU=0` stops the fused lane, `GGML_CUDA_MMB_IQ3S_I8_MIN_T`
+(128) is the admission width; subordinate to `GGML_CUDA_MMB=0` and the opt-in `MMB_I8=1`/`MMB_FP8=1` arms.
+The IQ3_S point reads **-0.000000 / 99.988 %** default and **-0.000000 / 100.000 %** under `IQ3S_I8=0` and the
+fused chain; the fold adds four `MUL_MAT` IQ3_S cases (K = 256) that reach both tile geometries at the default
+`min_t` (60/60).  Speed: **+27.9 % / +21.1 % / +21.2 %** pp512/2048/4096 vs r532's BF16 path (**+3.4 / +5.5 /
++5.8 %** vs stock MMQ).  RDNA3/RDNA3_5 are unchanged (generic BF16 dense IQ3_S is the same debt in
+`wip/rdna3-mmb-bf16-precision/`).  Record: `benchmarks/2026-12-15-pr530-iq3s-i8-dense.md`; `INVARIANTS.md`
+r533; `DIAGNOSTIC.md` §10.9 / `ENVIRONMENT.md` §10.8; `CONTRIBUTORS.md` (PR #530).
+
 **Knobs** `GGML_CUDA_MMB[_CFG|_DENSE|_ROUTED|_BF16*|_FP4_PERM|_TINY_TT|_HC16|_LOG]`, `GGML_CUDA_MMB_MIN_T`,
-`GGML_CUDA_MMB_Q80_I8`/`_GLU`/`_MIN_T`, `GGML_CUDA_MMB_I8`/`_GLU`/`_MIN_T`, `GGML_CUDA_MMB_FP8`/`_GLU`/`_MIN_T`,
+`GGML_CUDA_MMB_Q80_I8`/`_GLU`/`_MIN_T`, `GGML_CUDA_MMB_IQ4NL_I8`/`_GLU`/`_MIN_T`, `GGML_CUDA_MMB_Q50_I8`/`_GLU`/`_MIN_T`, `GGML_CUDA_MMB_IQ3S_I8`/`_GLU`/`_MIN_T`, `GGML_CUDA_MMB_I8`/`_GLU`/`_MIN_T`, `GGML_CUDA_MMB_FP8`/`_GLU`/`_MIN_T`,
 `GGML_CUDA_MOE_GLU_Q8`/`_SHARED_GLU_Q8`, `GGML_CUDA_MWR_EXACT`/`_FOLD_FIRST`, `GGML_CUDA_DISABLE_WEIGHTED_DOWN`,
 `GGML_Q6_COMPACT_J`; the routed-expert k-quant GEMMs' `GGML_CUDA_DISABLE_MOE_KQ_GEMM`, `GGML_CUDA_MOE_KQ_GEMM_CHECK`,
 `GGML_CUDA_MOE_KQ_CENSUS`, `GGML_CUDA_MOE_KQ_F16` (now a kill switch, `=0`), `GGML_CUDA_MOE_KQ_F16_GLU`,
@@ -2425,6 +2778,13 @@ description.
 
 ### `0007` — F3 · the small kernels
 *+7081 / −594 · 137 files · absorbed r382 08 (42 %), 10 (12 %)*
+
+**r531: the RDNA few-row MMQ WMMA arm is deleted (no tombstone).**  The block owns `mmq-few.cu` and carried D112's
+RDNA3_5-only default-on policy override; r531 reproduced the unpinned gfx1151 width-probe failure, measured that the
+uniform W=1 extension costs ~25 % decode, and deleted the arm, its quantizer WMMA layouts/helpers and the
+`GGML_CUDA_MMQ_FEW_WMMA` variable (retirement row in `FILE-SET-RETIREMENTS.tsv`).  NVIDIA's non-WMMA few-row path is
+untouched.  Details and the all-arch gate table: 261215.007 amendment above; `DIAGNOSTIC.md` §34.2; `INVARIANTS.md`
+r531.
 
 **r442 (contributor PR #438, @briansp2020): a pipeline fill waits on its OWN backend's slot, not on the
 buffer's previous filler.**  This block owns the scheduler's fill helper (`sched_pipe_issue`, where the ring slot
@@ -2564,7 +2924,9 @@ policy comment in `mmq-few.cu` claimed the kernel was **wrong on RDNA4**; that v
 RDNA4 fragment layout are correct: `MUL_MAT` **2936/2936** with the arm forced on for all four types on gfx1201 and
 gfx1100, coherent text) and the comment now records the two real reasons the arm ships on RDNA3_5 only: the band-purity
 exception D112 accepted for that arch, and the measured window (1.07-1.54x slower at n = 3..4 against this delivery's
-MMVQ, 0.43-0.80x at n = 8, level at n = 9..16).  `tests/test-backend-ops.cpp` gains the **60 model-shape `MUL_MAT`
+MMVQ, 0.43-0.80x at n = 8, level at n = 9..16).  **r531 supersedes the "ships on RDNA3_5 only" decision**: it
+removed the exception and deleted the RDNA WMMA arm/quantizer layouts/env outright (no tombstone; the 60 model-shape
+cases stay as generic `MUL_MAT` coverage).  `tests/test-backend-ops.cpp` gains the **60 model-shape `MUL_MAT`
 cases** the row owed (4 types x n = 3/4/8/9/16 x the 27B `m`/`k`, the ffn transposes included; eval **and** perf list),
 so a wrong few-row launch is visible without a model run.  Also here: `test_flash_attn_ext`'s constructor now
 initialises its members in DECLARATION order (`mask_heads`/`mask_padded` before `derived`/`derived_hole`/`mask_hole`),
@@ -3853,7 +4215,7 @@ that `LLAMA_MTP_VOCAB_FALLBACK=0` stands it down; the three generated docs are r
 
 ### `0018` — F7 · the load-time model scan
 *+1767 / −24 · 28 files · new in r469 (contributor PR #419, @overdoingism; author), amended r472 (issue #468),
-amended r481 (issue #478)*
+amended r481 (issue #478), amended r534 (contributor PR #511, @ioctlLR: the CPU multimodal-projector file mapping)*
 
 A load-time **policy** layer: two scans that refuse what no other gate can see, because the payload lives where the
 loader never looks and the template renders text the user never sees.  **Both are opt-in since r472, with a switch
@@ -3873,6 +4235,7 @@ feature to turn on for everyone (a consumer who wants it opts in; a consumer who
 | 2+6 | `tools/tts/tts.cpp`, `examples/diffusion/diffusion-cli.cpp` | the two call sites that used the function's default and so would not have scanned under the default flip |
 | 569+0 | `tests/test-model-scan.cpp`, `tests/CMakeLists.txt` | the fixtures: GGUF (tail/padding/metadata incl. this block's four added rules) and templates (the wild forms, the shapes) |
 | 3+3+3 | `tools/cli/README.md`, `tools/completion/README.md`, `tools/server/README.md` | **generated** from `common/arg.cpp` (the three scan rows) |
+| +109 / +2 | `tools/mtmd/mtmd-model.cpp`, `tools/mtmd/mtmd-model.h` | the CPU multimodal-projector file mapping (r534, PR #511): `mtmd_map_cpu_weights()`, the alignment check before the host-pointer buffer, the `data_map` member, the mapped-path progress completion; `MTMD_MMAP=0` off (`DIAGNOSTIC.md` §60) |
 
 **The file rules.**  `gguf_init_from_file` already requires contiguous tensors, so unread data has three places.
 `gguf_init_from_file_scan()` / `gguf_init_from_file_ptr_scan()` parse and scan on the parser's **own reader**, before
@@ -3948,6 +4311,23 @@ graded finding split, the two switches, `--chat-template-trust` and the server c
 @DanoPTT's report (issue #468); the per-template probe of the r481 amendment is @overdoingism's own report and
 proposed fix (issue #478).  See `CONTRIBUTORS.md`.  `utilities/model-scan/` keeps the pre-flight form (Python,
 whole-tree scanning) and the same rules.
+
+**r534 amendment (contributor PR #511, @ioctlLR) — the CPU multimodal-projector file mapping (`MTMD_MMAP`).**  With
+the projector on the CPU (`--no-mmproj-offload`), `load_tensors()` maps the mmproj file (`mmap(PROT_READ|PROT_WRITE,
+MAP_PRIVATE)`) and points a CPU host-pointer buffer (`CPU_Mapped`) at the tensor span instead of reading the weights
+into anonymous memory: the pages are file-backed and reclaimable.  It applies only when the buffer type is the CPU
+device's default one, the device can wrap a host pointer, and every tensor has a file offset on the buffer type's
+alignment (32); anything else falls back to the read path, and non-Linux/macOS builds keep it.  The alignment check
+runs **before** `ggml_backend_dev_buffer_from_host_ptr()` (which asserts a 32-byte-aligned pointer in
+`ggml_backend_cpu_buffer_from_ptr()`): a legal GGUF with `general.alignment=16` and its data section off the 32-byte
+boundary must fall back, not abort (the submission marked that path "Not run"; it aborted, exit 134, and the fold
+corrects it).  `mtmd_model::data_map` (declared before `ctx_data` and `buf`) unmaps last; the mapped path completes
+`progress_callback` at 1.0.  `MTMD_MMAP=0` restores the read path; the INFO line `mtmd_map_cpu_weights: <file>: <N>
+MiB of CPU weights mapped from the file` is `-lv 4` (`DIAGNOSTIC.md` §60, `ENVIRONMENT.md` §60).  Measured on
+gfx1201/ROCm 10.2: 641.26 MiB mapped for a 642 MiB `mmproj-F16`, peak RssAnon -641.3 MiB and RssFile +641.3 MiB,
+identical greedy text, encode time unchanged.  **Gate** `scripts/gate-mtmd-mmap.sh` (gate 69): mapping line presence
+vs `MTMD_MMAP=0`, one greedy text, RssAnon/RssFile deltas, and the misaligned-GGUF fallback.  **Credit** @ioctlLR
+(Andrew Ward, PR #511, `register`); the upstream candidate is `upstream/mmproj-mmap/`.
 
 ### `0301` — RETIRED at r444, the Qwen4 model family
 *was +462 / −17 in 9 files · upstream PR #33626 (squashed upstream as `74e7f4465`)*
