@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 11 Dec 2026 15:30:59 +0000
-Subject: [PATCH 31/32] ggml-cuda: RDNA4 verify-width row concat for Q6_K (GDN
+Subject: [PATCH 23/24] ggml-cuda: RDNA4 verify-width row concat for Q6_K (GDN
  qkv + z, attention q/k/v)
 
 At the MTP verify width (2..4 tokens) on RDNA4, run same-activation Q6_K
@@ -39,10 +39,10 @@ index 282bf3bb6e..e683ea9901 100644
      // (blocks); its row blocks run that type's kernel body (-1: every segment has the launch's type)
      int       cat2_k          = -1;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index a6a4f5f441..d0648ffda6 100644
+index 496dedb5c1..30b6fd9313 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -15310,6 +15310,48 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -15469,6 +15469,48 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                  }
                  i = pos - 1;
              }
@@ -92,7 +92,7 @@ index a6a4f5f441..d0648ffda6 100644
  
          // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
 diff --git a/ggml/src/ggml-cuda/mmvq-ksplit-body.inc b/ggml/src/ggml-cuda/mmvq-ksplit-body.inc
-index dec26813e2..3509bba6e7 100644
+index f2a7082091..5538934f45 100644
 --- a/ggml/src/ggml-cuda/mmvq-ksplit-body.inc
 +++ b/ggml/src/ggml-cuda/mmvq-ksplit-body.inc
 @@ -44,11 +44,17 @@

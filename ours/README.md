@@ -1,19 +1,19 @@
-# ours: our production stack on top of the current rdna-boosts release (r534)
+# ours: our production stack on top of the current rdna-boosts release (r542)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v19-8e821c729-r534` (upstream llama.cpp `8e821c729` + this repo's release).
+**Base:** `v20-8e821c729-r542` (upstream llama.cpp `8e821c729` + this repo's release).
 
 ```
 git checkout 8e821c729
-bash <path-to-this-repo>/scripts/apply-all.sh .     # the r534 release, branch rdna-boosts
-git am <path-to-this-repo>/ours/*.patch              # 32 patches (0001-0032)
+bash <path-to-this-repo>/scripts/apply-all.sh .     # the r542 release, branch rdna-boosts
+git am <path-to-this-repo>/ours/*.patch              # 24 patches (0001-0024)
 ```
 
-Result: tree `47e9c9b09530`.
+Result: tree `718e0c78765c`.
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/docker-compose.yaml` (our production
 compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
@@ -125,7 +125,7 @@ results for several engines on R9700 cards with its own runner.
 - **0001** is everything outside `moe-expert-cache.cu` that predates the 2026-12-01 cleanup; **0007** is our
   `--host-experts mmap` expert-cache tier. The release's `moe-expert-cache.cu` stays as released: our code lives in
   `moe-expert-tier.inc` and `moe-expert-tier-state.inc` and runs only for sparse (mmap) tables.
-- **0002-0031** each cover one area; a patch lists its changes in the order they were added.
+- **0002-0024** each cover one area; a patch lists its changes in the order they were added.
 - A fix to one of our patches goes into that patch, not into a new one.
 - Every behaviour change has an environment switch. The table gives the value that turns it off (or the opt-in).
   Changes marked bit-identical give the same output on or off.
@@ -151,21 +151,13 @@ results for several engines on R9700 cards with its own runner.
 | 0015 | **server: the n - 4 checkpoint without a separate pass**<br>- server: short prompt remainders take no separate checkpoint pass: The server runs the last 4 tokens of a prompt as a pass of their own, so it can checkpoint the recurrent state 4 tokens before the end (prefix reuse when a chat template re-renders the tail). That extra pass plus the state copy costs a whole forward pass per request (Qwen4-35B-A3B with MTP on 2x R9700: ~30 ms). When a batch starts with at most 64 prompt tokens left, it is now one pass: the checkpoint taken before the batch serves the restore, and the next turn recomputes at most 64 more tokens. Applies to every checkpointed model. Short prompts: Qwen4-35B-A3B -30 ms, Flash-Next -41..-47 ms per request; their output equals `--ctx-checkpoints 0`<br>- keep-tail: the n - 4 checkpoint without a separate pass (replay memory): For longer prompts on a replay memory (qwen4exp), the prompt's final pass keeps its last 4 tokens pending, the way a short ubatch is kept, so the committed state is the one 4 tokens before the end and the checkpoint is taken right after that pass (a new state flag writes the committed state). The GDN op gets a keep-tail parameter (CUDA commits inside its sequential tail, CPU likewise); the graph reads the kept count from the memory. 2x R9700 with MTP: prompt time -22 ms per request (Qwen4-35B-A3B) and -38..-42 ms (Flash-Next) from 64 words up; decode cost per step unchanged. A restore resumes from the committed state; its continuation logits differ from a state computed in a separate pass only at the rounding level that a different batch split gives. Output changes like any batch-split change | `LLAMA_CKPT_SHORT_TAIL=0`; `LLAMA_CKPT_KEEP_TAIL=0` |
 | 0016 | **topk-moe: the fused router + topk launch pads past the gfx1201 grid stall**<br>The router + topk launch is n_experts blocks of 256 threads; at 256 experts that is the gfx1201 dispatch-stall shape, which the unfused router already pads. The fused launch now pads too (the padding block returns before its logit and the counter), and RDNA4 takes the fused launch with 256 experts (it declined above 128 experts) wherever the launch pads. Qwen4-35B-A3B Q4_K_M, 2x R9700 `-sm tensor`: tg128 +0.5-1.0 %; Qwen3.6-35B-A3B +1.0-2.5 % (`-sm tensor` and one GPU); bit-identical | `GGML_CUDA_ROUTER_TOPK=0` (`=2`: on regardless of the RDNA4 gate) |
 | 0017 | **concat_non_cont: the few-rows row split steps off the gfx1201 dispatch-stall grid sizes**<br>The release's few-rows concat split (r465, from PR #444) can land a split grid on a gfx1201 dispatch-stall size; it now takes one block less per row instead (the kernel's row index is blockIdx.x / nsplit, so it cannot take a padding block). A copy, so bit-identical | `GGML_CUDA_GRID_STALL_PAD=0` |
-| 0018 | **rs_replay GDN conv: the window read in place**<br>The replay graph builds the conv state as a transposing copy per GDN layer and step; the direct conv now reads that window as its transpose and runs at the copy's node, so the copy, the concat, the SSM_CONV and the SILU launch nothing. Steps wider than 16 tokens that the release's prefill wave conv takes keep the copy, because that form reads the transposed state (before r527 they took the window form and read a state that was never written: MTP output on long prompts changed); bit-identical | `GGML_CUDA_GDN_CONV_REPLAY_WIN=0` |
-| 0019 | **rs_replay GDN conv: the tail store written by the window-form conv**<br>The committed conv tail was a concat plus a copy into the cache row per GDN layer and step; the window-form conv launch now writes those columns straight into the cache row, after the same graph and pointer checks at both nodes (a store that was never written aborts). Pure copies, bit-identical | `GGML_CUDA_GDN_CONV_REPLAY_TAIL=0` |
-| 0020 | **gfx1100: Q8_0 GEMV rows per block at the verify width**<br>RDNA3_0 (gfx1100) Q8_0 mmvq at 2-8 token columns: two rows per 8-warp block from 256 blocks on, one-warp blocks keep one row. Only the row-to-block map changes: bit-identical. Qwen4 MTP-3 decode +1.0 % on a 7900 XTX; gfx1201 does not take this path | build: `GGML_MMVQ_RDNA3_Q8_0_RPB_WIDE=1` |
-| 0021 | **rs_replay GDN conv: the window read from the cache row**<br>The replay graph gathered each GDN layer's history row and then its 3-column window (two get_rows launches per layer per verify step, 72 per step on Flash-Next over 2 GPUs). With the window form and its tail store both taken, the conv launch now reads the window straight from the cache row; it loads its channel's values before writing that channel's tail columns, which may be the same row. The same floats, bit-identical; Flash-Next decode +1.0-1.3 % | `GGML_CUDA_GDN_CONV_REPLAY_ROW=0` |
-| 0022 | **rs_replay GDN conv: the F32 gate / beta rows and the beta SIGMOID in the conv launch**<br>On a GDN layer with separate F32 ssm_alpha / ssm_beta projections (Flash-Next UD-IQ4_XS) the window-form conv launch was followed by the gate / beta mul_mat_vec_f launch and a SIGMOID launch, neither reading what the conv writes. One launch now runs all three, with mul_mat_vec_f's loops and reductions for T = 1..4 and op_sigmoid's expression: bit-identical, two launches fewer per GDN layer per step; Flash-Next MTP-3 decode +0.9 % | `GGML_CUDA_GDN_FRONT_GB=0` |
-| 0023 | **router + topk-moe fold: 512 experts, BF16 router weights and the 2..4-token verify columns**<br>The one-launch router MUL_MAT + topk-moe fold took only F32 routers with up to 256 experts and one token. It now also takes 512 experts, BF16 router weights and T = 2..4 token columns (RDNA4; on RDNA3_0 the verify columns, `GGML_CUDA_ROUTER_TOPK_RDNA3_VERIFY=0` off). mul_mat_vec_f's dot and multi-warp reduction move into two shared device helpers that both kernels run, so the logits keep their bits. Flash-Next MTP-3 decode +0.5-1.5 % | `GGML_CUDA_ROUTER_TOPK=0` |
-| 0024 | **the QK rotate reorder takes a VIEW Q and the 2-8 token verify graphs (gated attention)**<br>Gated attention (Flash-Next, Qwen4-35B-A3B) reads Q as a strided VIEW of the merged Q + gate projection, and under MTP its attention runs at 2-8 tokens, so the QK pair fold with the V-FWHT never matched there: the Q chain, V's rotation and the K chain were three launches per attention layer and verify step. The reorder now also takes a VIEW at the projection (graphs of at most 8 tokens) and defers the rotation at 2-8 tokens. Bit-identical; Flash-Next MTP-3 decode +0.25..0.4 % | `GGML_CUDA_QK_ROTATE_VERIFY=0` |
-| 0025 | **the GDN output gated norm fold takes the MTP verify width**<br>At a verify width the rs_replay pending-row stores sit between the GDN node and its RMS_NORM, past the arm's 8-node search, so the last-CTA norm finisher never ran at T > 1. Past the first 8 nodes the arm now steps over those stores only (up to 32 nodes, RDNA3_0 / RDNA4). Every arm first checks that the evaluation has a merged gate / beta chain, so other models pay no matching cost. Bit-identical; -30 launches per Qwen4 verify step | `GGML_CUDA_GDN_NG_REPLAY=0` |
-| 0026 | **the GDN window-form conv launch also runs the Q8_0 merged gate / beta rows (MTP verify)**<br>Qwen4-35B-A3B's merged Q8_0 ssm_beta_alpha gate / beta chain ran as its own launch right after the window-form conv at a verify width; one launch (gdn_conv_front_q8gb_kernel) now runs both, the conv body in the first blocks and the gate / beta rows in the rest. Bit-identical (bitwise checked over 7.3M values), RDNA3_0 / RDNA4 | `GGML_CUDA_GDN_FRONT_Q8GB=0` |
-| 0027 | **the GDN conv + Q8_0 gate / beta launch also copies the pending-input gathers (MTP verify)**<br>The rs_replay pending-input gather (one k_get_rows_batch_f32 launch per GDN layer) is recorded instead of launched and copied in trailing blocks of the conv launch above, when nothing in between reads or writes what it touches; otherwise it launches as before. Bit-identical; Qwen4 MTP-2 decode +1.1..1.7 % on gfx1100 | `GGML_CUDA_GDN_FRONT_Q8GB_ROWS=0` |
-| 0028 | **dense row concat at the MTP verify width (RDNA3_0, Q8_0)**<br>The shared-expert gate / up GEMVs and the attention K / V GEMVs ran as two back-to-back ksplit launches at a verify width. The dense row concat now takes 2..4 tokens on RDNA3_0 for Q8_0 when every segment would take the concatenated launch's configuration: one launch, each block one segment's rows, every row its unchanged dot product. Bit-identical; Qwen4 MTP-2 decode +1.1..2.3 % on gfx1100 | `GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY=0` |
-| 0029 | **qwen4exp: `LLAMA_QWEN4EXP_DFLASH_TAP_MIX` taps the post-mix attention input for DFlash drafters**<br>A DFlash drafter trained on the hc model's per-layer attention input (the output of the hc mix) reads the stream mean instead in the release. `LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1` makes the layer-input tap the post-mix tensor for the layers the drafter reads. Default off; output of the target model unchanged | `LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1`: on |
-| 0030 | **the rs_replay GDN pending-input gathers ride the window-form conv + F32 gate / beta launch**<br>As 0027 for the F32 gate / beta chain (Flash-Next): the pending-input gathers are copied in trailing blocks of the conv launch when nothing in between touches them; otherwise they launch as before. Bit-identical; Flash-Next MTP-3 decode +0.3 % (short prompt) / +0.9 % (101K-token prompt) | `GGML_CUDA_GDN_FRONT_GB_ROWS=0` |
-| 0031 | **RDNA4 verify-width row concat for Q6_K (GDN qkv + z, attention q / k / v)**<br>At the MTP verify width (2..4 tokens) on RDNA4, same-activation Q6_K projections run as one ksplit launch: the GDN attn_qkv + attn_gate (z) pair and the attention q / k / v triple. Segments may differ in row count and keep their own column strides; a row's dot product does not depend on the launch's rows per block on RDNA4, so every segment only has to be a multiple of 4 rows. The graph moves z directly in front of attn_qkv at 2..4 tokens. Bit-identical; 59 fewer launches per verify step, Flash-Next MTP-3 decode +0.9..1.6 % on R9700 | `GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_RDNA4=0`, `GGML_CUDA_GDN_QKVZ_REORDER=0` |
-| 0032 | **RDNA4 shared-expert down projection co-launched with the router + topk launch**<br>At the verify width (4 tokens) of 512-expert MoE layers with an F32 router, the shared expert's Q8_0 down projection runs as extra blocks of the router + topk launch instead of its own launch. Neither half reads the other's output, and each block computes exactly what it computes in its own launch (check mode `GGML_CUDA_ROUTER_TOPK_SHEXP_CHECK=1`, graphs off, compares every output word). Default off. Flash-Next UD-IQ4_XS, 2 x R9700 `-sm tensor`, MTP-3: 48 fewer launches per verify step, decode at 101K context +2.3 %, 4.4K flat; bit-identical | `GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1` turns it on |
+| 0018 | **gfx1100: Q8_0 GEMV rows per block at the verify width**<br>RDNA3_0 (gfx1100) Q8_0 mmvq at 2-8 token columns: two rows per 8-warp block from 256 blocks on, one-warp blocks keep one row. Only the row-to-block map changes: bit-identical. Qwen4 MTP-3 decode +1.0 % on a 7900 XTX; gfx1201 does not take this path | build: `GGML_MMVQ_RDNA3_Q8_0_RPB_WIDE=1` |
+| 0019 | **router + topk-moe fold: 512 experts, BF16 router weights and the 2..4-token verify columns**<br>The one-launch router MUL_MAT + topk-moe fold took only F32 routers with up to 256 experts and one token. It now also takes 512 experts, BF16 router weights and T = 2..4 token columns (RDNA4; on RDNA3_0 the verify columns, `GGML_CUDA_ROUTER_TOPK_RDNA3_VERIFY=0` off). mul_mat_vec_f's dot and multi-warp reduction move into two shared device helpers that both kernels run, so the logits keep their bits. Flash-Next MTP-3 decode +0.5-1.5 % | `GGML_CUDA_ROUTER_TOPK=0` |
+| 0020 | **the QK rotate reorder takes a VIEW Q and the 2-8 token verify graphs (gated attention)**<br>Gated attention (Flash-Next, Qwen4-35B-A3B) reads Q as a strided VIEW of the merged Q + gate projection, and under MTP its attention runs at 2-8 tokens, so the QK pair fold with the V-FWHT never matched there: the Q chain, V's rotation and the K chain were three launches per attention layer and verify step. The reorder now also takes a VIEW at the projection (graphs of at most 8 tokens) and defers the rotation at 2-8 tokens. Bit-identical; Flash-Next MTP-3 decode +0.25..0.4 % | `GGML_CUDA_QK_ROTATE_VERIFY=0` |
+| 0021 | **dense row concat at the MTP verify width (RDNA3_0, Q8_0)**<br>The shared-expert gate / up GEMVs and the attention K / V GEMVs ran as two back-to-back ksplit launches at a verify width. The dense row concat now takes 2..4 tokens on RDNA3_0 for Q8_0 when every segment would take the concatenated launch's configuration: one launch, each block one segment's rows, every row its unchanged dot product. Bit-identical; Qwen4 MTP-2 decode +1.1..2.3 % on gfx1100 | `GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY=0` |
+| 0022 | **qwen4exp: `LLAMA_QWEN4EXP_DFLASH_TAP_MIX` taps the post-mix attention input for DFlash drafters**<br>A DFlash drafter trained on the hc model's per-layer attention input (the output of the hc mix) reads the stream mean instead in the release. `LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1` makes the layer-input tap the post-mix tensor for the layers the drafter reads. Default off; output of the target model unchanged | `LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1`: on |
+| 0023 | **RDNA4 verify-width row concat for Q6_K (GDN qkv + z, attention q / k / v)**<br>At the MTP verify width (2..4 tokens) on RDNA4, same-activation Q6_K projections run as one ksplit launch: the GDN attn_qkv + attn_gate (z) pair and the attention q / k / v triple. Segments may differ in row count and keep their own column strides; a row's dot product does not depend on the launch's rows per block on RDNA4, so every segment only has to be a multiple of 4 rows. The graph moves z directly in front of attn_qkv at 2..4 tokens. Bit-identical; 59 fewer launches per verify step, Flash-Next MTP-3 decode +0.9..1.6 % on R9700 | `GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_RDNA4=0`, `GGML_CUDA_GDN_QKVZ_REORDER=0` |
+| 0024 | **RDNA4 shared-expert down projection co-launched with the router + topk launch**<br>At the verify width (4 tokens) of 512-expert MoE layers with an F32 router, the shared expert's Q8_0 down projection runs as extra blocks of the router + topk launch instead of its own launch. Neither half reads the other's output, and each block computes exactly what it computes in its own launch (check mode `GGML_CUDA_ROUTER_TOPK_SHEXP_CHECK=1`, graphs off, compares every output word). Default off. Flash-Next UD-IQ4_XS, 2 x R9700 `-sm tensor`, MTP-3: 48 fewer launches per verify step, decode at 101K context +2.3 %, 4.4K flat; bit-identical | `GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1` turns it on |
 
 ## Settings that matter for this series
 
@@ -179,7 +171,7 @@ results for several engines on R9700 cards with its own runner.
 - `LLAMA_SERVER_KV_ADMIT_RESERVE=16384`: the reply reserve per request of the release's KV admission (its default is
   n_ctx / slots = 64K at 256K and 4 slots), so two long prompts still fit side by side.
 - `LLAMA_TP_FFN_EVEN=1`: the release's opt-in even FFN / shared-expert split.
-- `GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1`: the shared-expert down / router + topk co-launch (0032).
+- `GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1`: the shared-expert down / router + topk co-launch (0024).
 - `GGML_CUDA_MOE_KQ_I8_IQ=0`, `GGML_CUDA_MMB_Q80_I8=0`: the release's exact INT8 prefill paths for routed IQ experts
   (r516) and dense Q8_0 (r517) off. Same output here, but on this configuration (`-ub 4096`, host experts) the routed one
   fills the whole expert table instead of reading the routed experts in place (0007), and the dense one is slower than
@@ -217,13 +209,32 @@ tile (KLD 0.0020 on gfx1100, 0.0031 on gfx1201); everything else in 0010 and 001
 
 ## Qwen4-35B-A3B
 
-Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0017-0020 are Qwen4 decode work
-(0016 helps it too), 0015 its checkpoint cost; r441 took the former 0015 / 0016 (rdna-boosts PR #437) and r465 the
-former 0017-0019 (PR #444). `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm tensor`:
+Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0017 and 0018 are Qwen4 decode work
+(0016 helps it too), 0015 its checkpoint cost; r441 took the former 0015 / 0016 (rdna-boosts PR #437), r465 the
+former 0017-0019 (PR #444) and r538 the GDN verify-step folds (former 0018, 0019, 0021, 0022, 0025-0027, 0030;
+PR #534). `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm tensor`:
 tg128 124.6 (102.7 with the r420 release alone; `llama-bench -ub 2048`), 119.3 at 16K. Server with the MTP head (draft
 n-max 3): decode 228 t/s on the 512-token prompt set, prompt 5,380 t/s on 4K prompts, 6,200 t/s at 31.5K.
 
-## Validation (r534 + 32, 2026-12-15)
+## Validation (r542 + 24, 2026-12-15)
+
+- Rebased from r534 onto r542 (same upstream `8e821c729`). The release took our eight GDN verify-step folds (rdna-boosts
+  PR #534, r538: former 0018, 0019, 0021, 0022, 0025-0027, 0030), so the series is 24 patches; former 0020, 0023, 0024,
+  0028, 0029, 0031, 0032 are now 0018-0024.
+- r537 (PR #513) stores the Q8_1 block sum as d * sum(q); 0008's non-exact (verify-width) GLU -> Q8_1 arm now stores it
+  the same way. This moves decode output on every Q8_1 path: production greedy and prompt-set texts change, full-logit
+  KLD against r534 + 32 on the production model is 0.000000 with the same perplexity.
+- 0001: r540 (issue #538) gives a continuing hybrid prompt no room next to another slot's decode tokens when `-b` equals
+  `-ub` (whole-ubatch rule), which stalled a 35K-token prompt until the decoding slot finished; it now takes the room
+  left, as before r540 (`LLAMA_SERVER_WHOLE_UBATCH_ONLY=1` keeps the release rule). The release's seq_compact scratch
+  cell is checked against the KV lending line.
+- Production model: 256K needle 6,358, 0 faults; decode +4.8 % on 4.4K-token prompts and +2.8 % on 101K, prompt
+  processing +2.6 %, against r534 + 32 in the same session.
+- Validation suites (7-model comparison against the stock release, one-GPU production configuration, `-sm layer`
+  and `-sm tensor`, Inkling-2-Mini): 0 faults; hashes moved only on the Q8_1 paths r537 changed, and depth / multi-turn
+  comparisons match the stock release. No stress run for this rebase.
+
+### r534 + 32 (2026-12-15)
 
 - Rebased from r527 onto r534 (same upstream `8e821c729`). Only 0006 changed: the release took Q5_0 and IQ3_S out of
   the RDNA4 MMB weight-type and dense sets (their exact INT8 dense prefill, r532 / r533); 0006 keeps those sets and adds
