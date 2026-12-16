@@ -378,6 +378,15 @@ unset n sw arm
 #     `-sm layer` : true chain 453 f242246a382b | the four hard arms all 453 (identical)
 #                   dsv4_pre_op 453 f242246a382b | dsv4_post_op 444 7ea23f309705
 #                   all_ops 459 9f8819c4c2c5 | ops_no_post 453 f242246a382b
+# RE-ANCHORED 2026-12-15 (r537): the Q8_1 block-sum correction (`ds.y = d * sum(q)`, upstream #31247)
+# repair restored every delivery Q8_1 writer to quantize_q8_1's arithmetic, which moves the fused-mixer
+# class's text (the Q8_1 consumers read the corrected sum).  Both states were re-derived together from a
+# full `SOFT_EXPECT=""` run per state on the r537 tree:
+#   `-sm tensor`: chain/mix/comb/both_ops/cuda_fuse_off 438 f346d80be400 | dsv4_pre 435 24065b62aaa1
+#                 dsv4_post 443 613e8584cff1 | all_ops 436 01e567764365 | ops_no_post 447 67c702f37641
+#   `-sm layer` : chain/comb_op/cuda_fuse_off 436 01e567764365 | mix_op/both_ops 438 f346d80be400
+#                 dsv4_pre 443 d9198ab910b6 | dsv4_post 443 613e8584cff1 | all_ops 436 5fa243ee997e
+#                 ops_no_post 438 f346d80be400
 # RE-ANCHORED 2026-12-01 (after r400) for the `fusedmixer` rows: the default MODEL moved to the STEW675-IQ4_NL file
 # (`TODO` #369), and an anchor set is per (class, split state), not per file -- so the class's rows had to be
 # re-derived for the file the gate now runs.  Both states were re-derived TOGETHER from a full `SOFT_EXPECT=""` run
@@ -422,8 +431,8 @@ anchors_for() { # $1 = hc class, $2 = split state (meta|local)
     case "$1/$2" in
         # re-derived 2026-11-21 (r328) from the RELEASED r327 binaries, which read these values byte for
         # byte -- see the "RE-ANCHORED" note in the header.  `chain_chain` is anchored as well now.
-        fusedmixer/meta)  echo "chain_chain=01e567764365 mix_op=ea0ee188bd5e dsv4_pre_op=24065b62aaa1 dsv4_post_op=01e567764365 all_ops=24065b62aaa1 ops_no_post=24065b62aaa1" ;;
-        fusedmixer/local) echo "chain_chain=01e567764365 mix_op=01e567764365 dsv4_pre_op=24065b62aaa1 dsv4_post_op=5fa243ee997e all_ops=f346d80be400 ops_no_post=01e567764365" ;;
+        fusedmixer/meta)  echo "chain_chain=f346d80be400 mix_op=f346d80be400 dsv4_pre_op=24065b62aaa1 dsv4_post_op=613e8584cff1 all_ops=01e567764365 ops_no_post=67c702f37641" ;;
+        fusedmixer/local) echo "chain_chain=01e567764365 mix_op=f346d80be400 dsv4_pre_op=d9198ab910b6 dsv4_post_op=613e8584cff1 all_ops=5fa243ee997e ops_no_post=f346d80be400" ;;
         iq4nl/meta)       echo "dsv4_pre_op=7ea23f309705 dsv4_post_op=9b4b033b33f7 all_ops=a5d0ec7b809d ops_no_post=7ea23f309705" ;;
         iq4nl/local)      echo "dsv4_pre_op=f242246a382b dsv4_post_op=7ea23f309705 all_ops=9f8819c4c2c5 ops_no_post=f242246a382b" ;;
         *)                echo "" ;;
@@ -783,6 +792,88 @@ elif [ -z "$shexp_on_kinds" ]; then
     echo "  shexp fold census: reported (no 'hc_shexp_fold' line: this class has no shared-expert gate feeding a fused combine)"; warns=$((warns+1))
 else
     echo "  shexp fold census: ok [${shexp_on_kinds% }] (silent with the switch off)"
+fi
+
+# ---- the long-prompt hc_gate_mix prefill census (T >= 256 RDNA4 / >= 512 RDNA3) ---------------
+# The short 13-token PROMPT above never crosses the hc_gate_mix prefill threshold.
+# Drive a deterministic ~700-token prompt (-ub 512, -n 1, -lv 4) across three explicit modes:
+#   mode=1 (default) : IQ4_NL/Q8_0 hc_*_up must fire via the exact INT8 path on RDNA4 (i8_exact > 0)
+#                      and via the BF16-WMMA path on RDNA3/3.5 (i8_exact = 0); BF16 hc_*_up stays
+#                      silent (opt-in only).
+#   mode=2 (opt-in)  : must emit `hc_gate_mix:` for IQ4_NL/Q8_0/BF16 hc_*_up on RDNA3/3.5/4.
+#   mode=0 (off)     : must stay completely silent (zero `hc_gate_mix:` lines).
+echo
+GM_PROMPT_FILE="$KEEPOUT/gatemix_prompt.txt"
+python3 - "$GM_PROMPT_FILE" << 'PY'
+import sys
+line = "The quick brown fox jumps over the lazy dog while testing prefill hyperconnection gating. "
+open(sys.argv[1], "w", encoding="utf-8").write(line * 40 + "\n")
+PY
+gatemix_run() {
+    HIP_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES:-0}" timeout "$TIME_LIMIT" "$LLAMA_CLI" -m "$MODEL" \
+        -c "$CTX" -ub 512 $EXTRA_ARGS -f "$GM_PROMPT_FILE" -n 1 --seed 42 --temp 0 \
+        --no-display-prompt --single-turn -lv 4 "$@"
+}
+LLAMA_HC_GATEMIX=2 gatemix_run > "$KEEPOUT/gatemix_m2.log" 2>&1; GM_M2_RC=$?
+LLAMA_HC_GATEMIX=1 gatemix_run > "$KEEPOUT/gatemix_m1.log" 2>&1; GM_M1_RC=$?
+LLAMA_HC_GATEMIX=0 gatemix_run > "$KEEPOUT/gatemix_m0.log" 2>&1; GM_M0_RC=$?
+gm_m2_line="$(grep -m1 'hc_gate_mix:' "$KEEPOUT/gatemix_m2.log" 2>/dev/null || true)"
+gm_m1_line="$(grep -m1 'hc_gate_mix:' "$KEEPOUT/gatemix_m1.log" 2>/dev/null || true)"
+gm_m0_line="$(grep -m1 'hc_gate_mix:' "$KEEPOUT/gatemix_m0.log" 2>/dev/null || true)"
+gm_arch=0
+case "$pipe_arch_dev" in
+    gfx110[0-2]|gfx115[0-9]|gfx120[0-9]) gm_arch=1 ;;
+esac
+gm_rdna4=0
+case "$pipe_arch_dev" in
+    gfx120[0-9]) gm_rdna4=1 ;;
+esac
+gm_up_type="$(types_of "$MODEL" 2>/dev/null | awk '/blk\.0\.hc_attn_up\.weight/{print $2; exit}')"
+gm_wtype_ok=0
+gm_exact_type=0
+case "$gm_up_type" in
+    IQ4_NL|Q8_0) gm_wtype_ok=1; gm_exact_type=1 ;;
+    BF16)        gm_wtype_ok=1 ;;
+esac
+echo "long-prompt hc_gate_mix census (device ${pipe_arch_dev:-unknown}, blk.0 hc_attn_up=${gm_up_type:-unknown}):"
+if [ "$GM_M2_RC" -ne 0 ] || [ "$GM_M1_RC" -ne 0 ] || [ "$GM_M0_RC" -ne 0 ]; then
+    echo "FAIL: a long-prompt hc_gate_mix arm exited (m2=$GM_M2_RC m1=$GM_M1_RC m0=$GM_M0_RC)"; fails=$((fails+1))
+else
+    if [ -n "$gm_m0_line" ]; then
+        echo "FAIL: LLAMA_HC_GATEMIX=0 still logged '$gm_m0_line' -- kill switch did not silence hc_gate_mix"; fails=$((fails+1))
+    else
+        echo "  mode=0 (off): silent"
+    fi
+    if [ "$gm_arch" = 1 ] && [ "$gm_exact_type" = 1 ]; then
+        if [ -z "$gm_m1_line" ]; then
+            echo "FAIL: default LLAMA_HC_GATEMIX=1 logged no 'hc_gate_mix:' line on ${pipe_arch_dev} (${gm_up_type}) -- the default-on generalized path did not fire"; fails=$((fails+1))
+        elif [ "$gm_rdna4" = 1 ] && ! printf '%s' "$gm_m1_line" | grep -q 'i8_exact=[1-9]'; then
+            echo "FAIL: default LLAMA_HC_GATEMIX=1 on RDNA4 did not report i8_exact>0 ('$gm_m1_line')"; fails=$((fails+1))
+        elif [ "$gm_rdna4" = 0 ] && printf '%s' "$gm_m1_line" | grep -q 'i8_exact=[1-9]'; then
+            echo "FAIL: default LLAMA_HC_GATEMIX=1 on ${pipe_arch_dev} claimed i8_exact>0 ('$gm_m1_line') -- exact path is RDNA4-only"; fails=$((fails+1))
+        else
+            echo "  mode=1 (default): ok [$gm_m1_line]"
+        fi
+    elif [ "$gm_arch" = 1 ] && [ "$gm_up_type" = BF16 ]; then
+        if [ -n "$gm_m1_line" ]; then
+            echo "FAIL: default LLAMA_HC_GATEMIX=1 admitted BF16 hc_*_up ('$gm_m1_line') -- BF16 is opt-in (mode=2) under shipping hipBLASLt"; fails=$((fails+1))
+        else
+            echo "  mode=1 (default): silent (BF16 hc_*_up is opt-in via mode=2)"
+        fi
+    else
+        echo "  mode=1 (default): ${gm_m1_line:-silent (arch/wtype not in the default set)}"
+    fi
+    if [ "$gm_arch" = 1 ] && [ "$gm_wtype_ok" = 1 ]; then
+        if [ -z "$gm_m2_line" ]; then
+            echo "FAIL: LLAMA_HC_GATEMIX=2 logged no 'hc_gate_mix:' line on ${pipe_arch_dev} (${gm_up_type})"; fails=$((fails+1))
+        else
+            echo "  mode=2 (opt-in): ok [$gm_m2_line]"
+        fi
+    elif [ -n "$gm_m2_line" ]; then
+        echo "  mode=2 (opt-in): ok [$gm_m2_line]"
+    else
+        echo "  mode=2 (opt-in): reported (arch=${pipe_arch_dev:-unknown} wtype=${gm_up_type:-unknown} not in IQ4_NL/Q8_0/BF16 RDNA3/4 set)"; warns=$((warns+1))
+    fi
 fi
 
 echo

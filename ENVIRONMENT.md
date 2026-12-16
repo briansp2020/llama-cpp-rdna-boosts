@@ -100,8 +100,8 @@ when it fits, `pinned` is faster and cheaper on every axis.  Gate `scripts/gate-
 | `MOE_HOST_POOL_MIB` | `auto` | tuning | Process-wide pool budget: `auto` = `MOE_HOST_POOL_FRAC` % of the model's MoE host expert bytes, split by tensor size; `N` = explicit MiB; `0` = disable the pool (the master is still dropped and every miss takes the bounce path). |
 | `MOE_HOST_POOL_FRAC` | **`80`** | tuning | The auto percentage (1–100) of the model's host expert set, per table, capped at that table's expert count and by `_RAM_PCT`.  **Not read in the mirror band** (`-lme auto` fits the set, the pool mirrors it, and 30/50/95 measure identically).  Coverage is the pool's decode lever, but **100 is deliberately not the default**: the ceiling does not yet reserve the model's own pageable footprint. |
 | `MOE_HOST_LIMIT_FRAC` | **`80`** | tuning | The `-lme auto` ceiling as a percentage of **`MemAvailable`** (not of the host expert bytes — that is `_POOL_FRAC`).  It decides "fits, so mirror (h=1.0000)" vs "does not fit, so bounded".  **Trap:** in the not-fitting band this knob IS the pool budget and it **overrides `MOE_HOST_POOL_MIB`** — force those A/Bs with `-lme 64` / `-lme 8`, not with this. |
-| `MOE_HOST_POOL_RAM_PCT` | **`85`** | tuning / kill-switch | Ceiling on the **whole** pinned pool as a percentage of `MemAvailable`, measured once at the first pool build.  It applies to a **derived** budget only: an explicit absolute one (`-lme N`, `MOE_HOST_POOL_MIB=N`) is honoured in full and never scaled (the CLI refuses it only at or above 100 %, and warns above 85 %).  `0` disables the ceiling, which can silently fail every `cudaHostAlloc` for a table (on Windows HIP it disables `MOE_HOST_POOL_WIN32_SHM_PCT` with it and says so once; since r495 that WARN is reachable on **every** path, including with an explicit budget, where the explicit-budget WARN naming the adapter's `AvailableForReservation` is the one that fires).  The pool logs its RESOLVED layout once at WARN.  **Windows:** the pinned ceiling there belongs to the **loaded HIP runtime**, not to Windows — a driver `System32` copy latches at ~9.3 GiB of shared usage while the ROCm/TheRock runtime beside the executable pins 16–40 GiB; the loader names the loaded runtime and `MOE_HOST_POOL_PIN=0` closes the tier.  Since r493 a **derived** budget on Windows HIP is additionally capped by `MOE_HOST_POOL_WIN32_SHM_PCT` below, because crossing the adapter's non-local reservation is a TDR there rather than a refused allocation. |
-| `MOE_HOST_POOL_WIN32_SHM_PCT` | **`70`** | tuning (**Windows HIP only**) | Ceiling on the **auto-sized** pinned pool as a percentage of `(WDDM AvailableForReservation - shared use)` of the adapter's NON_LOCAL (system-memory) segment group, read with `D3DKMTQueryVideoMemoryInfo` (`ggml_hip_win_shared_mem_budget`, block `0007`).  On WDDM a `hipHostMalloc` past that reservation does **not** fail cleanly for the pinned-off latch to catch — it stalls ~19 s and trips a GPU TDR, poisoning the HIP context — so a budget derived from `MemAvailable` alone is not a safe bound there.  `0` disables the cap (and the 30 %-of-`MemAvailable` fallback used when the query is unavailable).  **70 is a measured-margin value, not a tuning optimum:** the reporter's knife edge on a 64 GiB / 2×R9700 box (`AvailableForReservation` 24002 MiB) passed at 22.15 GiB of shared use and TDR'd at 22.26 GiB, with ~1.95 GiB of ROCm pinned-cache/ring overhead beyond the pool itself, so 70 % leaves ~4 GiB below the cliff where 85 % would leave ~0.4 GiB.  An explicit budget (`-lme N`, `MOE_HOST_POOL_MIB=N`) is still honoured in full and only gets one WARN naming the figure to stay under.  Inert off Windows. |
+| `MOE_HOST_POOL_RAM_PCT` | **`85`** | tuning / kill-switch | Ceiling on the **whole** pinned pool as a percentage of `MemAvailable`, measured once at the first pool build.  It applies to a **derived** budget only: an explicit absolute one (`-lme N`, `MOE_HOST_POOL_MIB=N`) is honoured in full and never scaled (the CLI refuses it only at or above 100 %, and warns above 85 %).  `0` disables the upfront proportional ceiling (and the Windows non-local prospective cap), which can silently fail every `cudaHostAlloc` for a table; on Windows HIP the live WDDM hard-ceiling guard (`MOE_HOST_POOL_WIN32_SHM_PCT`) still stops pinned growth unless that switch is also `0`, and a one-shot WARN says so; since r495 the WARN is reachable on **every** path, including with an explicit budget, where the explicit-budget WARN naming the adapter's `AvailableForReservation` is the one that fires.  The pool logs its RESOLVED layout once at WARN.  **Windows:** the pinned ceiling there belongs to the **loaded HIP runtime**, not to Windows — a driver `System32` copy latches at ~9.3 GiB of shared usage while the ROCm/TheRock runtime beside the executable pins 16–40 GiB; the loader names the loaded runtime and `MOE_HOST_POOL_PIN=0` closes the tier.  Since r493 a **derived** budget on Windows HIP is additionally capped by `MOE_HOST_POOL_WIN32_SHM_PCT` below, because crossing the adapter's non-local reservation is a TDR there rather than a refused allocation. |
+| `MOE_HOST_POOL_WIN32_SHM_PCT` | **`70`** | tuning (**Windows HIP only**) | WDDM non-local (SYSMEM) ceiling control, read with `D3DKMTQueryVideoMemoryInfo` (`ggml_hip_win_shared_mem_budget`, block `0007`), whose resident figure walks every visible discrete adapter (the mirrored pinned/shared base from `max_d`, plus `sum_d` of each adapter's local-VRAM overflow; block `0012` adds the remaining `GGML_CUDA_SLAB=1` mapped slabs as `sum_d - max_d`).  The auto-sized pinned pool is capped at this percentage of `(AvailableForReservation - reserve - resident)`, where `reserve = min(ceiling/5, 4096)` MiB is deducted **before** the percentage so a high external shared load cannot shrink a proportional margin below the cliff; a live hard ceiling `AvailableForReservation - min(AvailableForReservation/8, 2560)` MiB is also enforced before the auto-sized pool (`table_pool_locked`), bounce-ring growth (`bounce_acquire`) and coalesced span-ring growth (`span_buf_ensure` / `span_buf_acquire`, with a 50 ms cache on recent refusals only).  On WDDM a `hipHostMalloc` past that reservation does **not** fail cleanly for the pinned-off latch to catch — it stalls ~19 s and trips a GPU TDR, poisoning the HIP context — so a budget derived from `MemAvailable` alone is not a safe bound there.  `0` disables the prospective cap, the live hard-ceiling guard and the 30 %-of-`MemAvailable` fallback used when the query is unavailable.  **70 is a measured-margin value, not a tuning optimum:** the reporter's knife edge on a 64 GiB / 2×R9700 box (`AvailableForReservation` 24002 MiB) passed at 22.15 GiB of shared use and TDR'd at 22.26 GiB, with ~1.95 GiB of ROCm pinned-cache/ring overhead beyond the pool itself, so 70 % leaves ~4 GiB below the cliff where 85 % would leave ~0.4 GiB.  An explicit budget (`-lme N`, `MOE_HOST_POOL_MIB=N`) is still honoured in full and only gets one WARN naming the figure to stay under.  Inert off Windows. |
 | `MOE_HOST_POOL_SIZING` | `0` | opt-in | `1` = per-table slots from each table's routing **concentration** fitted to the same byte budget instead of a flat `FRAC`.  Measured at identical pinned bytes: decode up, prefill down. |
 | `MOE_HOST_POOL_COV_PCT` | `90` | tuning | The mass fraction `cov_t` targets when `MOE_HOST_POOL_SIZING=1`. |
 | `MOE_EXPERT_FILL_QD` | **`8`** | tuning | Depth of the **placement** read queue (a placement fill's whole work list is known before the first read; a demand miss's is not).  `1` restores one-read-at-a-time and is the A/B.  **A small complement is the other end**: on a ~10 % coverage pool of few-hundred-KiB tables, depth 1 measured ~1.8× depth 8 — `MOE_EXPERT_FILL_QD=1` is the arm for that shape. |
@@ -628,6 +628,34 @@ generic BF16 dense IQ3_S path is the same recorded precision debt (`wip/rdna3-mm
 *The kill-switch order, the `GGML_CUDA_MMB_LOG=1` census, and the op/gate coverage are in
 [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.9.*
 
+### 10.9 `LLAMA_HC_GATEMIX` — fused hyper-connection gate + mix prefill (`hc_gate_mix`, generalized default-on, BF16 opt-in, r536)
+
+Fuses the qwen4exp prefill `hc_*_up` projection and `DSV4_HC_PRE` (or the unfused sigmoid/mul/collapse/scale
+chain) into one kernel launch.  `LLAMA_HC_GATEMIX=0` is the kill-switch; the mode selects admission:
+
+- `LLAMA_HC_GATEMIX=0`: off on every architecture; the `hc_gate_mix:` teardown census stays silent.
+- `LLAMA_HC_GATEMIX=1` (**shipping default**): on RDNA4 the exact per-32 `Q8_1 x INT8-WMMA` path serves
+  `IQ4_NL`/`Q8_0` `hc_*_up` weights with a live F32 `xn` (`hc_gate_mix_i8_kernel`, same arithmetic as the exact
+  dense GEMM + `DSV4_HC_PRE`: measured `-0.000000 / 100.000 %` on Flash-Next IQ4_NL and
+  `0.000001 / 100.000 %` on Qwen4 UD-Q4_K_XL), from `T >= min(mmb_min_t(), 256)`; this also replaces the legacy
+  BF16 gate epilogue on IQ4_NL at T >= 2048 that diverged from the exact dense baseline.  On RDNA3/RDNA3.5 the
+  generalized path serves `IQ4_NL`/`Q8_0`/`BF16` at the existing `T >= mmb_min_t()` (512) with the same
+  BF16-WMMA arithmetic as the non-RDNA4 MMB dense default (text/KLD-neutral: `0.000001 / 100.000 %` on
+  gfx1151, `-0.000002 / 100.000 %` on gfx1100 at ctx512/chunks2-4; faster: +3.5 % / +1.7 % pp2048) and leaves
+  the stock MMQ band `< 512` untouched.  On RDNA3_0 the default is now on (was off before r536).
+- `LLAMA_HC_GATEMIX=2` (**explicit opt-in**): adds the `BF16` weight class on RDNA4 and extends the generalized
+  admission on every RDNA3/3.5/4 arch (`K % 64 == 0`, `E % 32 == 0`, `hc == 4`, live F32 2D/3D `xn`).  BF16 is
+  not default-on: under the shipping `ROCBLAS_USE_HIPBLASLT=1` its fused WMMA re-baselines the gate GEMM
+  (measured mean KLD `0.022542 / same-top-p 94.706 %` vs the unfused default on Flash-Next GSQ-RCO-IQ3_S,
+  over the 0.005 / 98.0 % prefill-logit limit; pinned `HLT=0` reads `0.000000 / 100.000 %`).
+
+| variable | default | class | what it does |
+|---|---|---|---|
+| `LLAMA_HC_GATEMIX` | `1` when `mmb_cfg().gatemix` is on (RDNA3.5, RDNA4, and RDNA3_0 since r536) | kill-switch (`=0`) / opt-in (`=2`) | `=0` off; `=1` exact RDNA4 `IQ4_NL`/`Q8_0` + neutral RDNA3/3.5 generalized at `mmb_min_t()`; `=2` opt-in generalized including RDNA4 BF16 (numeric arm) |
+
+*The teardown `hc_gate_mix:` census, debug switch (`LLAMA_HC_GATEMIX_DEBUG=1`), and long-prompt gate arm are in
+[`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.10.*
+
 ---
 
 ## 11. Diagnostics and profiling
@@ -807,12 +835,13 @@ wrap, so it is a conscious opt-in.
 
 ---
 
-## 18. Optional artifacts (`optional/`) — **not part of the delivery**
+## 18. Optional artifacts (`optional/`) — **empty at r535**
 
 Optional blocks `01xx` exist only in a checkout made with `scripts/apply-all.sh --include-optional`
 (`[y/N]` per artifact) or `--include-optional-all`; the default delivery never reads them, and `release.json`
-records their sha256 and produced trees.  They are catalogued here because a consumer who applies one is
-running these code paths and needs the same default/class discipline.
+records their sha256 and produced trees.  **There are no optional artifacts at r535**: the last one, `0100`
+(two-lane prefill), was promoted to official block `0019` and is catalogued in §61; `0101` (mixed K/V cache
+types) was folded into block `0004` at r513 and is in §8.
 
 **No artifact defines a fill/source variable.**  The one that did (`optional/host-pool-fill-src`,
 `MOE_HOST_POOL_FILL_SRC`) was archived because §19 promoted its premise into the delivery, where `=file` is
@@ -828,13 +857,7 @@ context creation instead of accepting it and falling back to CPU.  Since r527 th
 `scripts/gate-mixed-kv.sh --build`, which makes that variant build (`benchmarks/` has no entry for it because it is not
 a default configuration -- read `MANIFESTS.md` gate 7).
 
-`optional/two-lane-prefill` (**block `0100`** — two consecutive prefill ubatches on two backend schedulers):
-
-| variable | default | class | what it does |
-|---|---|---|---|
-| `LLAMA_PREFILL_LANES` | `1` | opt-in (value) | `2` enables the two-lane prefill.  Anything else, an unreachable layout, or a **draft context** logs one WARN and stays single-lane.  **Read and refused under `-sm tensor` (one backend) and under plain `-sm layer`** (pipeline parallelism on), so `-sm layer` + any `-ot` is the only reachable layout.  A **target** context arms even with `nextn` rows; a **draft** context never arms.  Arming a layer-input draft's target costs prefill even though nothing pairs there. |
-| `LLAMA_LANES_SPLIT_MIN` | `1024` | opt-in (value) | Minimum batch size in tokens for the sub-ubatch split; `0` disables the split (whole-ubatch pairing only).  The split is gated exactly like the pair. |
-| `LLAMA_LANES_SPLIT_FRAC` | `0.55` | tuning (value) | Fraction of the batch the first sub-ubatch takes (clamped to [0.1, 0.9], rounded up to 64). |
+*No artifact is currently in `optional/`; the two-lane prefill that used to be here is block `0019` (§61).*
 
 *The kill-switches, A/B arms and diagnostics for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §18.*
 
@@ -1551,3 +1574,30 @@ the ub <= 8 Q6_K-hc point, and the two switches are [`DIAGNOSTIC.md`](DIAGNOSTIC
 `MTMD_MMAP` (default on; `=0` restores the read path) is a kill switch and A/B arm for the block `0018` CPU
 projector file mapping.  The mechanism, the mapping log line, the measured RssAnon/RssFile delta and
 `scripts/gate-mtmd-mmap.sh` (gate 69) are [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §60.
+
+## 61. The two-lane prefill (block `0019`, r535) — `--two-lane-prefill` / `-tlp`
+
+**Off by default; enable with the command-line option `--two-lane-prefill` (short `-tlp`).**  The old
+`LLAMA_PREFILL_LANES` env var is retired.  The option runs consecutive prefill ubatches on two backend schedulers
+with interleaved splits.  It is eligible only on a `-sm layer` split with >= 2 non-CPU backends, no pipeline
+parallelism (e.g. any `-ot` override), a target context (never a draft) and no cache-managed routed-expert
+tier (`-ncmoe` / `-lme` / `--host-experts` / `--moe-cache-mib`); when requested on any other layout it prints
+`--two-lane-prefill (-tlp) ignored (...)` to stderr and stays single-lane.
+
+| variable | default | class | what it does |
+|---|---|---|---|
+| `LLAMA_LANES_SPLIT_MIN` | `1024` | tuning (value) | Minimum batch size in tokens for the sub-ubatch split; `0` disables the split (whole-ubatch pairing only).  The split is gated exactly like the pair.  Only read when the option is on. |
+| `LLAMA_LANES_SPLIT_FRAC` | `0.55` | tuning (value) | Fraction of the batch the first sub-ubatch takes (clamped to [0.1, 0.9], rounded up to 64).  Only read when the option is on. |
+
+*The diagnostics and A/B arms for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §61; the option's help is
+in the generated `tools/{cli,server,completion}/README.md`.*
+
+## 62. (pointer) the GDN MTP verify-step launch folds — diagnostics, not end-user variables
+
+`GGML_CUDA_GDN_CONV_REPLAY_WIN`, `GGML_CUDA_GDN_CONV_REPLAY_TAIL`, `GGML_CUDA_GDN_CONV_REPLAY_ROW`,
+`GGML_CUDA_GDN_FRONT_GB`, `GGML_CUDA_GDN_FRONT_Q8GB`, `GGML_CUDA_GDN_FRONT_Q8GB_ROWS`,
+`GGML_CUDA_GDN_FRONT_GB_ROWS`, `GGML_CUDA_GDN_NG_REPLAY`, `GGML_CUDA_GDN_CONV_REPLAY_ROW_LOG` and
+`GGML_CUDA_GDN_FRONT_GB_LOG` are kill-switches and censuses for the r538 GDN MTP verify-step folds, not
+end-user tuning.  They are [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §62; gate 70 is
+`scripts/gate-gdn-verify-folds.sh`.
+

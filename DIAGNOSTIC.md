@@ -136,6 +136,15 @@ negative arm (`INVARIANTS.md` r518).
 
 **The Windows WDDM slab cap (r515).**  Under `#if defined(_WIN32) && defined(GGML_USE_HIP)` the slab's `want`/`va` are capped per device against available host commit/2 and physical RAM (a 4 GiB safety margin) and 35% of TotalPhys across all GPUs; when the cap binds `-lv 4` prints `capping WDDM VMM slab <want> -> <cap> GiB (avail phys ..., avail commit ..., N device(s) remaining; hipMemMap uses 1x phys + 2x commit)`.  The pinned-pool WDDM reservation cap adds `ggml_cuda_slab_mapped_bytes_other(ggml_cuda_get_device())` -- the device-table position, not the runtime ordinal -- so a multi-GPU slab pair and the pool stay under the shared cliff.  Inert on Linux/CUDA.
 
+**The Windows WDDM pinned-pool headroom guards (r539, PR #535).**  `ggml_hip_win_shared_mem_budget()`
+walks every visible discrete adapter (a mirrored pinned/shared base from `max_d` plus each adapter's
+local-VRAM overflow from `sum_d`), and `win32_wddm_pin_headroom_ok()` enforces a live hard ceiling of
+`AvailableForReservation - min(AvailableForReservation/8, 2560)` MiB before the auto-sized pool
+(`table_pool_locked`), bounce-ring growth (`bounce_acquire`) and coalesced span-ring growth
+(`span_buf_ensure` / `span_buf_acquire`).  The guard is disabled only by `MOE_HOST_POOL_WIN32_SHM_PCT=0`
+(which also disables the prospective cap); `MOE_HOST_POOL_RAM_PCT=0` leaves it live unless that switch is
+also `0`.  Inert on Linux/CUDA; the Windows arms are the contributor's (r539 evidence model).
+
 **The slab's fit test, and which term gives way (r440).**  A slab that cannot be created prints the whole
 arithmetic (free VRAM, reserve, headroom, draft/aux, work, arena floor, transport) and the `MIN_ARENA_MIB` value
 that *would* have fitted; there is no variable here, only the one-shot message, so a report that quotes it has
@@ -273,6 +282,8 @@ fires (`copy-engine 2-rank arm -- ONE exchange`, `copy-engine N-rank arm -- redu
 | `GGML_CUDA_AR_KER_EVENTS` | `0` = off | **opt-out / diagnostic** | The chunked kernel path no longer records a `ker` event after every all-reduce (each record is a ROCm marker packet); slot reuse there is already ordered by the arrival tokens, so `acquire_slot` syncs only when the slot's last user recorded one.  `1` restores per-AR recording; pacing also forces it. |
 | `GGML_CUDA_AR_WIN32_FLUSH` | **on** (Windows only) | **kill-switch / A/B** | `=0` restores the r466 rule **exactly**: a multi-chunk all-reduce queues every rank at its end and nothing else.  The default also queues the ranks at a prefill-sized shape (`call_bytes > buf_bytes/4`, i.e. 256 KiB at default `GGML_CUDA_AR_MAX_BYTES = 1 MiB` -- the same cutoff on F32 activations and scaling across F16/BF16 and staging sizes; r521, PR #503), at a shape transition, and at the first 256 AR calls of each small shape, tracked in a 16-slot LRU (`last_use`; r521, PR #503) so a long-lived server with more than 16 distinct small shapes does not permanently revert to flush-every-call -- the WDDM fix for the single-chunk case (r479, PR #473), which keeps steady-state decode and `<=` 6-token MTP verify flush-free because a per-AR `hipStreamQuery` costs ~95 us on WDDM (~36 % of steady-state decode).  It compiles into nothing but a Windows HIP build, and it is a **heuristic**: the invariant a spin barrier needs is "every rank submitted before the host can block", which this establishes at shape boundaries only, so a mid-graph block on one rank in flush-free steady state is still uncovered (`INVARIANTS.md` r479).  **The census is the non-vacuity check**: `-lv 4` prints the policy once at init and `Windows WDDM queueing: policy=heuristic, N flush(es) over M AR call(s), K small shape(s) tracked (E LRU eviction(s))` at teardown, because two arms that both silently stopped flushing read the same text.  When the host-staged large kernel serves a call (`GGML_CUDA_AR_LARGE_KERNEL`, default on) the default queues every rank at every chunk's spin barrier; `=0` restores the r466 multi-chunk-at-end rule there too (pair it with `GGML_CUDA_AR_LARGE_KERNEL=0` for the pre-r525 arm). |
 | `GGML_CUDA_WIN32_SITE_FLUSH` | **on** (Windows only) | **kill-switch / A/B** | `=0` disables the Windows WDDM blocking-site `comm_flush` hooks in `ggml-cuda.cu`: the compute pool's allocation and VMM growth, a cold `cublas_handle`, the synchronous copies/waits (`set_tensor*`, `get_tensor*`, `memset`/`clear`, `cpy_tensor`, `rows_to_host`, `mul_mat_id`'s syncs, the KV mirror, `ggml_backend_cuda_synchronize`, a device event wait, the staged peer copy) and `GGML_CUDA_OP_TIMING`'s sync.  Since r522 (contributor PR #504) the hooks also cover `buffer_init_tensor`'s padded memset, `async_input_arm_locked`'s ring allocation, `buffer_cpy_tensor`'s and `buffer_cpy_tensor_n`'s synchronizations, the KV stage grow / mirror fill / ring resize / mirror refresh, `kv_region_init_tensor`, `kv_region_dev_stage`, the three `rows_from_host` synchronizations, `ggml_cuda_host_malloc`, `set_tensor_2d_async`'s splice-ring growth and event wait, and the pre-capture entry before `lock_counter++` (where the capture guard is still false, so it covers `kv_stage_capture_begin` and `graphInstantiate`).  The list is still not a proof of exhaustiveness: a `ggml_cuda_pin_chunk` allocation on the staged `rows_from_host` path can still precede a flush, and teardown/diagnostic helpers are unhooked, so the heuristic below stays the additive backstop.  Additive alongside `GGML_CUDA_AR_WIN32_FLUSH` (both default on): setting both to `0` reverts to the bare r466 multi-chunk-only rule and emits a startup `WARN`.  **It does nothing inside a graph capture** (a capture is never queried -- `hipStreamQuery` on a capturing stream returns `hipErrorStreamCaptureUnsupported` and invalidates it), and it is **inert above 2 ranks** (the internal AR pipeline it flushes is 2-GPU only).  `-lv 4` teardown prints `blocking-site comm_flush census: enabled=1, N flush(es) (alloc=A, sync=S, cublas=C)` -- the non-vacuity check, because an arm that silently stopped flushing reads the same text.  Blocks `0016` (+ the call sites' own layers).
+
+| `GGML_CUDA_WIN32_STAGED_PEER` | **on** (Windows HIP only) | **kill-switch / A/B** | `=0` restores direct `hipMemcpyPeerAsync` for cross-device copies between pairs without bidirectional P2P (the pre-r541 behaviour); the default stages them through pinned host memory (`ggml_cuda_peer_copy_staged`) because on Windows WDDM HIP `hipMemcpyPeerAsync` ignores prior work on `src_stream` and can copy stale bytes. `ggml_cuda_win32_peer_copy_needs_staging()` caches `hipDeviceCanAccessPeer` once and compiles to `false` on Linux/CUDA/MUSA. The staged helper is platform-independent and hardened at r541 (32 MiB bounce cap/chunking, 16-slot `(d2h, done)` event ring with chain-tail drain, `ggml_cuda_lock` capture barrier, portable host allocation on HIP). Blocks `0016`. |
 
 *The opt-in and tuning rows for this section are in [`ENVIRONMENT.md`](ENVIRONMENT.md) §6.*
 
@@ -822,6 +833,37 @@ sha256 `c510fea7...`; default same-top-p 99.988 %).  The local 27B UD-IQ3_S read
 
 *The default-on and tuning rows for this section are in [`ENVIRONMENT.md`](ENVIRONMENT.md) §10.8.*
 
+### 10.10 `LLAMA_HC_GATEMIX` — teardown census, debug switch, and long-prompt gate arm (block `0012`, r536)
+
+**Teardown census (`-lv 4`).**  Whenever at least one `hc_gate_mix` launch ran on a device, context teardown
+logs one `GGML_LOG_INFO` line per device (silent when `calls == 0`, including `LLAMA_HC_GATEMIX=0`):
+
+```
+hc_gate_mix: dev=0 mode=1 calls=102 (bf16_xn=0, f32_xn_2d=102, f32_xn_3d=0, i8_exact=102) wtype=(iq4_nl=102, q8_0=0, bf16=0)
+```
+
+`mode` is resolved per device via `mmb_gatemix_mode_for_device(device)`; `bf16_xn` / `f32_xn_2d` / `f32_xn_3d`
+split launches by `xn` layout; `i8_exact` counts the RDNA4 exact per-32 `Q8_1 x {IQ4_NL, Q8_0}` INT8-WMMA
+launches (it is 0 on RDNA3/3.5, where the generalized path uses the BF16-WMMA kernel); `wtype=(iq4_nl, q8_0,
+bf16)` counts admitted weight layouts.
+
+**Debug switch (`LLAMA_HC_GATEMIX_DEBUG=1`).**  Logs up to the first 4 fired launches (`HC_GATEMIX FIRED ...
+path=i8_exact|bf16`) plus every admission refusal inside `ggml_cuda_hc_gate_mix()` (`reject
+head/wtype/align/xn/shape` with tensor name).
+
+**Op and gate coverage.**  `tests/test-backend-ops.cpp` adds 6 `DSV4_HC_PRE` `test_hc_gate_mix` cases
+(`IQ4_NL`, `Q8_0`, `BF16` x 2D view and contiguous 3D F32 `xn` at `T=263`).  Under default `LLAMA_HC_GATEMIX=1`
+the 4 `IQ4_NL`/`Q8_0` cases fire the exact `i8_exact` path on RDNA4 and the 2 BF16 cases stay on the unfused
+fallback (silent census for BF16); under `=2` all 6 fire (`i8_exact=4` on RDNA4); under `=0` the census stays
+silent.  `scripts/gate-hc-fusions.sh` adds a long-prompt (`-ub 512`, `-n 1`, `-lv 4`, ~700 tokens) census
+section: `mode=1` must fire with `i8_exact>0` on RDNA4 for `IQ4_NL`/`Q8_0` (and `i8_exact=0` on RDNA3/3.5),
+`mode=2` must fire for all 3 types, `mode=1` must stay silent for BF16 on RDNA4, and `mode=0` must stay
+completely silent.
+
+---
+
+*The default-on and opt-in catalogue rows for this section are in [`ENVIRONMENT.md`](ENVIRONMENT.md) §10.9.*
+
 ---
 
 ## 11. Diagnostics and profiling
@@ -891,7 +933,7 @@ text against a build of the release that had it, plus `test-backend-ops` at the 
 | `LLAMA_SERVER_CACHE_HUGEPAGE` | **on** | kill-switch | A **new** prompt-cache state buffer of 64 MiB or more is reserved, has its aligned part advised `MADV_HUGEPAGE`, and only then is zero-filled, so a multi-GiB slot state faults in 2 MiB pages instead of 4 KiB ones (Linux, `madvise` mode).  A recycled spare keeps the pages it has.  `0` restores 4 KiB pages.  The guard is the OS only, deliberately — a lost `<sys/mman.h>` include once compiled this branch out with no diagnostic. |
 | `LLAMA_SERVER_CKPT_REUSE` | **on** | kill-switch | Two things about a **context checkpoint**: the checkpoint the current task restored is not saved again at the position it was just restored from when nothing has been decoded since, and the buffers of erased/superseded/invalidated checkpoints are kept (up to 4) so a save is only the copy.  Cost: up to 4 retained host buffers.  `0` restores the pre-r155 behaviour.  No arithmetic and no KV cell moves, so the text is byte-identical.  Gate `scripts/gate-ckpt-reuse.sh`. |
 | `LLAMA_SERVER_SPEC_CKPT_DEVICE` | **on** | kill-switch | Where the target's **speculative checkpoint** lives: the default saves and restores it as device copies into one staging buffer per slot.  Device memory is used only when the target is on exactly one GPU, its state is offloaded, and at the slot's first checkpoint that GPU has the state's size plus 512 MiB free; otherwise (and always under `-sm tensor` or a layer split) it stays in host memory.  Decided once per slot and logged.  Cost: one buffer per slot that takes a checkpoint, not visible to `--fit`.  `0` keeps host memory always.  Gate `scripts/gate-spec-ckpt-device.sh`. |
-| `LLAMA_SERVER_PARK_IDLE_SLOTS` | **on** | kill-switch | With a unified cache and lazy idle slots, park each idle slot's cells at the top of the cache when a task starts and move the running slots back to the low cells, so a request that runs alone attends over the same range at the same cell indices as with `LLAMA_SERVER_LAZY_IDLE_SLOTS=0` — which restores the one-at-a-time reproducibility that resident idle slots broke.  A cache that cannot park (not one stream, cells shared with another cache or a draft, a transposed V, a sliding window; `-fa off` is the common case) keeps the lazy behaviour and logs `not supported` once.  On a model whose memory carries a mirroring second cache (the QSA indexer) the park moves **both** or neither.  **Concurrent decoding is still placement-dependent** (`GREEDY-PURITY.md` §38).  Gate `scripts/gate-park-idle-slots.sh`. |
+| `LLAMA_SERVER_PARK_IDLE_SLOTS` | **on** | kill-switch | With a unified cache and lazy idle slots, park each idle slot's cells at the top of the cache when a task starts and move the running slots back to the low cells, so a request that runs alone attends over the same range at the same cell indices as with `LLAMA_SERVER_LAZY_IDLE_SLOTS=0` — which restores the one-at-a-time reproducibility that resident idle slots broke.  A cache that cannot park (not one stream, cells shared with another cache or a draft, a transposed V, a sliding window; `-fa off` is the common case) keeps the lazy behaviour and logs `not supported` once.  On a model whose memory carries a mirroring second cache (the QSA indexer) the park moves **both** or neither.  When exactly one slot is processing after a concurrent request, the same hook also compacts that slot's cells into `[0, n)` in position order (`llama_memory_seq_compact`; logged under `LLAMA_KV_PARK_DEBUG=1`), restoring the low contiguous layout a fresh solo request has from an empty cache (issue #538); a prefix computed during the concurrent batch still carries the placement difference.  **Concurrent decoding is still placement-dependent** (`GREEDY-PURITY.md` §38).  Gate `scripts/gate-park-idle-slots.sh` (includes a concurrent pair + solo compaction follow-up). |
 | `LLAMA_KV_PARK_DEBUG` | unset / `0` | diagnostic | Logs every park, unpark and compaction move, and why one was refused.  A memory with a mirroring second cache logs one line per cache per move, and a park refused because the two no longer mirror each other says so. |
 
 ---
@@ -952,12 +994,9 @@ text against a build of the release that had it, plus `test-backend-ops` at the 
 
 ---
 
-## 18. Optional artifacts (`optional/`) — **not part of the delivery**
+## 18. Optional artifacts (`optional/`) — **empty at r535**
 
-| variable | default | class | what it does |
-|---|---|---|---|
-| `GGML_SCHED_PAIR_DEBUG` | `0` | diagnostic (value) | `1` logs each pair decision; `>= 2` also runs the cache-hazard self-test; `>= 3` logs per-lane GPU event spans (the only consumer of `ggml_backend_event_elapsed_time`, and it makes the backend create timing events — that cost is why it is not the default). |
-| `GGML_SCHED_PAIR_HAZARD` | on | diagnostic (value) | `0` keeps only the split-name guard and skips the cache-hazard analysis of the two lanes.  A/B only: the analysis is what makes a mis-matched pair run one-after-the-other instead of racing on the KV cache. |
+*No artifact is currently in `optional/`; the two-lane prefill that used to be here is block `0019` (§61).*
 
 *The opt-in and tuning rows for this section are in [`ENVIRONMENT.md`](ENVIRONMENT.md) §18.*
 
@@ -2609,3 +2648,43 @@ kill-switch arm's by >= 80 % of the mapped MiB (>= `MIN_SAVING_MIB`, default 64 
 same, and a generated misaligned GGUF (`general.alignment` 16, data section 16 mod 32) must load through the read
 path with the same text rather than abort.  A build without the mapping line is the pre-r534 binary and FAILS; a
 pre-correction `BUGGY_CLI` on the misaligned fixture must fail (exit 134, the abort the correction prevents).
+
+## 61. The two-lane prefill (`--two-lane-prefill` / `-tlp`, block `0019`, r535) — diagnostics and A/B arms
+
+The option is **off by default** and lives in the CLI surface (`ENVIRONMENT.md` §61).  Its diagnostics:
+
+| variable | default | class | what it does |
+|---|---|---|---|
+| `GGML_SCHED_PAIR_DEBUG` | `0` | diagnostic (value) | `1` logs each pair decision; `>= 2` also runs the cache-hazard self-test; `>= 3` logs per-lane GPU event spans (the only consumer of `ggml_backend_event_elapsed_time`, and it makes the backend create timing events — that cost is why it is not the default). |
+| `GGML_SCHED_PAIR_HAZARD` | on | diagnostic (value) | `0` keeps only the split-name guard and skips the cache-hazard analysis of the two lanes.  A/B only: the analysis is what makes a mis-matched pair run one-after-the-other instead of racing on the KV cache. |
+
+A requested run that cannot pair logs `--two-lane-prefill (-tlp) ignored (...)` to stderr (visible without `-lv`);
+the refusal reasons are `n_gpu`, `pipeline_parallel`, `draft`, `host_experts`, `moe_cache` and `no_alloc`.
+Gate: `scripts/gate-two-lane-prefill.sh` (gate 67).
+
+## 62. The GDN MTP verify-step launch folds — blocks `0007`/`0010`/`0011`/`0012`/`0016`, r538
+
+On the `rs_replay` path with `--spec-type draft-mtp`, each GDN verify step (2..4 tokens) ran several small launches
+around the short conv and the merged gate/beta projection: the transposing `CONT`, the history/window gathers,
+the tail store into the cache row, the gate/beta chain (F32 pair or Q8_0 merged), the pending-input gathers, and
+the output gated norm.  The r538 folds (contributor PR #534, register @briansp2020) move all of them into the
+window-form conv launch and the GDN launch's norm finisher.  Every switch is default **on**; `=0` restores the
+unfolded chain.
+
+| variable | default | class | what it does |
+|---|---|---|---|
+| `GGML_CUDA_GDN_CONV_REPLAY_WIN` | unset / `1` = on | **kill-switch** | `0` disables the window-form conv launched at the CONT (the CONT + CONCAT + SSM_CONV + SILU path runs) |
+| `GGML_CUDA_GDN_CONV_REPLAY_TAIL` | unset / `1` = on | **kill-switch** | `0` disables the tail store written by the window-form conv launch (the CONCAT/CPY runs) |
+| `GGML_CUDA_GDN_CONV_REPLAY_ROW` | unset / `1` = on | **kill-switch** | `0` disables the replay-row form (the history/window gathers run and the window conv reads the gathered window) |
+| `GGML_CUDA_GDN_FRONT_GB` | unset / `1` = on | **kill-switch** | `0` disables the F32 gate/beta + beta SIGMOID folded into the window-form conv launch (separate F32 `ssm_alpha`/`ssm_beta`) |
+| `GGML_CUDA_GDN_FRONT_Q8GB` | unset / `1` = on | **kill-switch** | `0` disables the Q8_0 merged gate/beta folded into the window-form conv launch (`ssm_beta_alpha` Q8_0) |
+| `GGML_CUDA_GDN_FRONT_Q8GB_ROWS` | unset / `1` = on | **kill-switch** | `0` disables copying the pending-input gather batch in the Q8_0 conv launch; the batch launches separately |
+| `GGML_CUDA_GDN_FRONT_GB_ROWS` | unset / `1` = on | **kill-switch** | `0` disables copying the pending-input gather batch in the F32 conv launch; the batch launches separately |
+| `GGML_CUDA_GDN_NG_REPLAY` | unset / `1` = on | **kill-switch** | `0` keeps the GDN-output-norm scan at the first 8 nodes only (the verify-width replay stores are no longer stepped over) |
+| `GGML_CUDA_GDN_CONV_REPLAY_ROW_LOG=1` | unset | census | one `gdn_conv_row: device <d> nodes <n>: <N> folded, <M> declined (first reason <r>)` line per graph evaluation |
+| `GGML_CUDA_GDN_FRONT_GB_LOG=1` | unset | census | one `gdn_front_gb: device <d> nodes <n>: <N> folded, <M> declined (first reason <r>), <K> gather batches copied` line per graph evaluation |
+
+`GGML_CUDA_GDN_NG_LOG=1` (§49) still proves the GDN launch produced the gated norm.  Gate:
+`scripts/gate-gdn-verify-folds.sh` (gate 70) -- the Qwen4 census and every kill-switch stand-down, the same-seed
+MTP text across default and all-off, and the Flash-Next F32 arms on 2 devices.
+

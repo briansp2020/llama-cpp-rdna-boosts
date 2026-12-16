@@ -16,6 +16,479 @@ index below.  That is the whole roll-over: one move, one row.
 A reference written `WORKLOG.md` 261124.012 means entry `261124.012` — it is in this file if it is today's,
 otherwise look its day up in the index.
 
+## 261215.033 (r542) -- issue #544 folded: parenthesize the brace-init `assert`s in `tests/test-arg-parser.cpp` (block `0014`), and add the macro brace-initializer gate
+
+**What landed.**  Reporter @DanoPTT's issue #544 (r540/r541, ROCm 10.2 / Clang 24, non-variadic `assert(expr)` on their host) is folded into block `0014` (no new block; 21 default patches unchanged in count).  The r540 issue-#538 fold added three `std::vector<common_speculative_type>{...}` assertions to `tests/test-arg-parser.cpp`; the two-element line 354 splits the `assert` macro argument at the comma inside `{...}`, because the preprocessor counts parentheses only.  All three (lines 340, 347, 354) now use `std::vector<common_speculative_type>({...})`, so none relies on the single-element element count; the block's message gains an r542 paragraph.  Test-only, 3 lines changed; tree moves by that test hunk.
+
+**Repro and why the old gates missed it.**  This box's glibc defines `assert(...)` variadically, so Clang 24 compiled the r541 TU here and `check-offline-tests.sh` passed; a fixture with the non-variadic `#define assert(expr)` reproduces the exact "too many arguments provided to function-like macro invocation" error.  The off-host containers build with `-DLLAMA_BUILD_TESTS=OFF`, so they were not compiling the test targets.
+
+**New gate.**  `scripts/check-macro-brace-init.py` (check 12 in `scripts/validate-set.sh`) scans the delivery's added files whole and inserted lines on edited files (same scope as `check-windows-portability.sh`), strips comments/literals/preprocessor lines, and fails on an `assert`/`assert_perror` or ALL-CAPS macro argument whose top-level brace list contains a comma.  It has a `--self-test` (two pre-fix fixture shapes reported; fixed/nested/single-element clean); the r541 worktree reports exactly `tests/test-arg-parser.cpp:354`, the r542 tree is clean.
+
+**Gates.**  `scripts/validate-set.sh` OK (strict 21/21, closure 11, syntax 76, rung reconciliation 0 unexplained, credit 0 debt, Windows portability/system-headers/tree-hygiene/macro-brace-init clean); whole-set `all` build clean (includes `test-arg-parser` link); built `test-arg-parser` PASS; `check-offline-tests.sh` PASS (4 env-exempt); `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` ok; `check-windows-paths.sh` safe (6378); `check-system-headers.py` clean; coherence 4B Q8_0 `-c 4096 -n 24` `7e6229b260f6`; canonical `gate-prefill-logits.sh` **mean KLD 0.000017 / same-top-p 99.922 %**; `check-gpu-faults.sh` clean.  **Upstream test fixture observation (not a delivery regression):** the first two `check-offline-tests.sh` runs failed `test-llama-context` on `kimi-k3-moe.gguf`'s `replay` case (nmse 0.000294 and 0.000118 against its 1e-4 bound), because `test-generate-models` seeds `test-llama-archs` from `std::random_device` (no `-s` in `tests/CMakeLists.txt`), so each run gets different dummy weights; the same test passes on a fixed seed 1 and on the third run, and the runtime source is byte-identical to r541.  Cross-arch `halo`/`fingon` not run: this is a test-only 3-line parenthesization plus a static gate, not a runtime/kernel change.
+
+Record: `patches/README.md` 261215.033 + block `0014`; `INVARIANTS.md` r542; `CONTRIBUTORS.md` (issue #544); `scripts/check-macro-brace-init.py`; `scripts/validate-set.sh` check 12; `scripts/README.md`; `archive/work/issue-544/`.
+
+## 261215.032 -- r540 container images backfilled: the two r540 release tags published, moving/fork-point tags left on r541; issue #542 closed
+
+**What happened.**  After the router replacement the path to GitHub's registry edge still showed loss on
+push sockets (140.82.112.34 pinged 0 %, but some ghcr.io answers were 140.82.113/114.x with 5-33 % ICMP loss
+and 5-10 % TCP retransmits; a Cloudflare upload still ran at ~32 MB/s).  With cubic, `podman push` of the
+r540 image crawled at ~0.5-1.7 MB/s with the socket temp-file positions barely moving, so it would not finish
+inside a 900 s attempt.  Loading `tcp_bbr` and temporarily setting
+`net.ipv4.tcp_congestion_control=bbr` lifted the same push to ~26 MB/s and it completed in ~4 minutes
+(cubic restored afterwards).  Built the r540 tree in a temporary worktree with the hardened
+`scripts/build-containers.sh` and pushed **only** the two r540-specific release tags (never the moving or
+fork-point tags): both resolve to `sha256:197768a16ba7f43c1023ba7a71639cb8c60ba104a2b73e1740973982e74feff9`
+while `latest`, `rocm-10.2`, `full-rocm-10.2` and `full-rocm-10.2-8e821c729` were left on the current r541
+image `sha256:7c346e7095756ce643e51a5120c7be3029ffd1ae3e68e13ef3572fe55730b942`.  Issue #542 was commented
+with the digests and closed as completed; the temporary worktree, local r540 image and r540 failure/notify/
+issue state were removed and `last-built` stays `v20-8e821c729-r541`.
+
+## 261215.031 -- two deleted-account open PRs recovered from dangling commits and archived: PR #525 (server prompt-cache L2 disk persistence) and PR #517 (RDNA4 zero-LDS F16 WMMA dense GEMM)
+
+**What happened.**  The contributor account `zhq445078388` disappeared from GitHub on 2026-12-16 ~03:58Z, deleting every PR they had opened in this repo (including PR #541/#543, which were already folded into r541).  Two open PRs had not been processed: PR #525 (`wip/prompt-cache-l2-r526`, server `--cache-disk-path` / `-cdisk` L2 NVMe/disk prompt-cache persistence on the r540 baseline) and PR #517 (`wip/rdna4-f16-zero-lds-dense-r513`, RDNA4 zero-weight-LDS direct-register F16 WMMA dense GEMM + fused SwiGLU on r525).  Both PR pages are 404, but their head commits were still readable in this repo's object API (`e9d81b6f18e70c667501d1f4d22791680e14834e` and `e26030103c8fe4556bca22f03e9db006b6ccf4e1`).
+
+**Recovery.**  PR #525's README, 168 292-byte patch (sha256 `70fb68e7a5471115fc966e0f4b03ebe72fece3f9b2fc9e8e09bfe38f4ab5c226`, matching its own claim) and `gate-cache-disk.sh` are archived under `archive/work/prompt-cache-l2-r526/`; PR #517's README and 66 968-byte patch (sha256 `85cd11f695c2ed29b2f6393fc29fe46e30eb611071ef6cff7dd789c5c4302`) under `archive/work/rdna4-f16-zero-lds-dense-r513/`.  Neither is part of the delivery.  **Maintainer status note:** both PRs had already been reviewed before the account disappeared and changes had been requested, so neither is a ready-to-apply candidate; the archive is reference-only, and any future adoption would use the core ideas and reconstruct a corrected fix rather than applying these submissions.
+
+Record: `archive/work/prompt-cache-l2-r526/`, `archive/work/rdna4-f16-zero-lds-dense-r513/`.
+
+## 261215.030 (r541) -- the release actions: tag `v20-8e821c729-r541`, delivery push, fork re-cut (tip `9b2fb0239`, tree `e8d93a4c8f2d1f0cb63375c69d9119574b03b2ac`), PR #541 and PR #543 closed as folded
+
+**What was published.**  The annotated tag `v20-8e821c729-r541` on delivery commit `cf06cac85b5ba1893de49f1d27321a8afe2c0bbb` on delivery `main`, pushed to `origin`; the GitHub release workflow creates the release assets from the tag.  The fork's `rdna-boosts` branch was re-cut at `.base` (`8e821c729`) by `scripts/fork-refresh.sh --push --yes`: applied tree `e8d93a4c8f2d1f0cb63375c69d9119574b03b2ac` == `release.json`, tip `9b2fb023921493aa8d0ad1fd322d3bfb93b13c7a` (`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads the same; lease replaced `18cce9c3a`).  PR #541 and PR #543 were answered with their assessment/fold notes and closed as folded.
+
+**Container images.**  The `radiance` container watcher will pick up the tag; `scripts/build-containers.sh --verify-only` is owed once the worker reports (the earlier r535-r540 image backlog may still be draining).  Cross-arch validation on `halo` (gfx1151) and `fingon` (gfx1100, unreachable during the window) remains owed as a follow-up.
+
+## 261215.029 (r541) -- PR #541 and PR #543 folded: Win32 `compute_split` compile fix (block `0012`) and Win32 WDDM non-P2P staged peer copies with staged-copy hardening (block `0016`)
+
+**What landed.**  Contributor PRs #541 and #543 (`@zhq445078388`, register form in `CONTRIBUTORS.md`) are folded into existing layer blocks (no new block; 21 default patches unchanged in count).  PR #541 is the one-line Win32 compile fix in block `0012`: block 0019's `compute_split` extraction removed the local `splits` array the block-0012 `#ifdef _WIN32` CPU-handoff pause guard referenced; it now reads `sched->splits[split_id + 1].backend_id`, valid in both forms.  PR #543 adds `ggml_cuda_win32_peer_copy_needs_staging()` (caches `hipDeviceCanAccessPeer`; `GGML_CUDA_WIN32_STAGED_PEER=0` A/B; compiles false on Linux/CUDA/MUSA) and routes the three cross-device copy sites through `ggml_cuda_peer_copy_staged()` on Windows WDDM HIP where non-P2P `hipMemcpyPeerAsync` ignores prior `src_stream` work; the staged helper is hardened platform-independently (32 MiB bounce cap/chunking, 16-slot `(d2h, done)` event ring with chain-tail drain on wrap/realloc, `ggml_cuda_lock` capture barrier, `cudaHostAlloc(..., cudaHostAllocPortable)` on HIP, and the staged async path skips the redundant cross-device `copy_event` record/wait).  All 31 PR #543 hunks fold into block `0016` (the PR body names block `0001`, but the current lines are 0016's peer-copy rung); closure stays 11, block syntax 76.
+
+**Assessment and corrections.**  Both patches apply with `git am --whitespace=error` at `v20-8e821c729-r540`, reproducing their claimed trees (`1457bdea...` and `b780cecb...`).  PR #541 is strictly inside `#ifdef _WIN32`; the full-TU Linux preprocessed token stream is byte-identical before/after (1 887 592 bytes, sha256 `cd222fa8...`).  PR #543: the Linux record is platform-independent staged-copy execution (3-GPU 35B-A3B Q4_K_M slab arm, `-sm layer -ncmoe 48`, `staging it through host memory` for `0->1` and `1->2`, clean completion) plus neutrality; `gate-moe-promise.sh`'s `fault` arm hit the pre-existing intermittent HIP capture abort (`TODO` #386 class) and reproduces with PR #543's staged body and async impl reverted to r540, so it is not a regression from the PR.  Contributor Windows arms (Windows 11, 2x R9700, ROCm 10.0) remain theirs.  Corrected: PR #543's body says block `0001`; folded into block `0016` (line ownership), and `DIAGNOSTIC.md` §6 gains `GGML_CUDA_WIN32_STAGED_PEER`.
+
+**Where it landed / trees.**  Block `0012` amended (PR #541 line + note), block `0016` amended (PR #543 31 hunks + note); blocks `0013`-`0300` replayed strictly; folded tip tree equals r540 tree + both submissions (`e8d93a4c8f2d1f0cb63375c69d9119574b03b2ac`), derived tip `9b2fb0239`; `release.json` re-derived to `v20-8e821c729-r541`.
+
+**Gates on tree `e8d93a4c8f2d1f0cb63375c69d9119574b03b2ac` (gfx1201, ROCm 10.2 unless noted).**  `validate-set.sh` **OK** (strict apply/tree, 21/21, closure 11, block syntax 76, rung reconciliation 0 unexplained / 0 new, credit 0 debt, Windows portability, system-header closure, tree hygiene); whole-set `all` build clean; `check-shlib-symbols.sh` **16/16**; `check-gen-docs.sh` ok; coherence 4B `1c5d32ac537d` (1 GPU), `7e6229b260f6` (3-GPU tensor), 2-GPU layer `1c5d32ac537d`, host-pool `e8e834bc572a`; canonical `gate-prefill-logits.sh` **mean KLD 0.000017 / same-top-p 99.922 %**; `gate-host-pool.sh` **61/61**; `gate-state-pipe.sh` **PASS**; `gate-park-idle-slots.sh` **PASS**; 3-GPU 35B-A3B slab arm clean with staged peer copies; `build-containers.sh --check-module --force` covers all 11 image arches (`gfx1030`..`gfx1201`); `check-gpu-faults.sh` clean.  `gate-moe-promise.sh`: `seq` PASS, `fault` arm pre-existing capture flake as above (reproduced with PR #543 reverted to r540 code).  Cross-arch `fingon` was unreachable (no route) and `halo` was not run before this checkpoint.  Release actions (tag/push/fork-refresh) are OWED.
+
+Record: `patches/README.md` (261215.029 amendment + blocks `0012`/`0016`), `DIAGNOSTIC.md` §6,
+`INVARIANTS.md` r541, `CONTRIBUTORS.md` (PR #541, PR #543), `archive/work/win32-sched-split-fix-r540/`,
+`archive/work/win32-peer-copy-order-r540/`.
+
+## 261215.028 (r540-wip) -- container worker hardened: bounded/retried pushes, build timeout, superseded/deleted failure issues not re-filed; stuck r540 pushes terminated
+
+**What happened.**  The day's container failures (issue #542) are a push problem, not a build problem: only
+r534 published (09:08, digest `7d2202e7204b`); r535/r536/r540 pushes stalled for 28 min - 3 h and failed with
+`use of closed network connection`, r538's push was lost to the 19:15 reboot, r539's push was SIGKILLed after
+10m22, and r537/r538 were skipped when newer tags superseded them.  The cause is a degraded path from
+`radiance` to GitHub's registry edge (140.82.113/114.x): the push sockets showed 24-26 % TCP retransmits with
+`cwnd:2`, 37-50 % ICMP loss vs 0 % to the gateway and 1.1.1.1, and `mtr` loss from the transit hops; GitHub
+codeload still read 5.3 MB/s.  All six r535-r540 tags remain unpublished (`--verify-only` reads 3/6 present,
+the moving tags still r534).
+
+**What changed.**  `scripts/build-containers.sh`: every `push` runs under `CONTAINER_PUSH_TIMEOUT` (default
+900 s) with `CONTAINER_PUSH_ATTEMPTS` (default 2) and `CONTAINER_PUSH_RETRY_DELAY` (default 30 s), and
+podman's internal retry is pinned to `--retry 1` so the loop owns the timeout and logs a clear
+timeout/failure line.  `scripts/container-watch.sh`: the whole tag run is bounded by `BUILD_TIMEOUT`
+(default 14400 s); `latest_release_tag()` handles a tagless repo without `pipefail` exiting silently; a
+failure superseded by a newer release tag (re-fetched first) is logged without filing an issue; and the
+issue number is stored in `issue-<tag>` so a deleted issue is not re-filed on the next failure.  The stalled
+r540 attempt-2 `podman push` was terminated at 20:57; cron then started attempt 3 at 21:00, which was
+terminated 7 s into the build, so the watcher logged attempt 3/3 (and commented on issue #542) and r540
+will park on the next tick until the publish is retried by hand.
+
+**State.**  `bash -n` clean on both scripts; `--help`/`--list-tags` and the bad-env validation checked; the
+retry/timeout loop exercised against a slow fake engine.  Refreshed the worker checkout to `main` and
+installed the updated watcher to `~/bin/rdna-container-watch.sh`.  **r540 images remain OWED:** the r540
+tag's own copy of the scripts predates this hardening, so retry from `main` once the path to GHCR recovers
+(`scripts/build-containers.sh --push --prune --force`, then `--verify-only`, then update `last-built` and
+the issue state).
+
+## 261215.027 (r540) -- the release actions: tag `v20-8e821c729-r540`, delivery push, fork re-cut (tip `18cce9c3a`, tree `6935cc46f6d60f42d039581075101a354f4891d9`), issue #538 closed
+
+**What was published.**  The annotated tag `v20-8e821c729-r540` on delivery commit
+`6ff5673b6fe30988d02475c75929f09a12ab2d8d` on delivery `main`, pushed to `origin`; the GitHub Release was created
+by the tag workflow with its four assets.  The fork's `rdna-boosts` branch was re-cut at `.base` (`8e821c729`) by
+`scripts/fork-refresh.sh --push --yes`: applied tree `6935cc46f6d60f42d039581075101a354f4891d9` == `release.json`,
+tip `18cce9c3a1941bdf65a1810117749570f031d1aa` (`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq
+.commit.sha` reads the same; lease replaced `2842736e9`).  Issue #538 was answered without emdashes and closed
+as completed; the campaign notes moved to `archive/work/issue-538/` and `wip/CAMPAIGNS.md` records the closure
+(no stub).
+
+**Container images.**  The `radiance` container watcher is serial: at release-action time it was still on the
+prior r539 build (started 19:20), so `scripts/build-containers.sh --verify-only` on r540 read 3/6 tags present and
+the three r540 tags missing; the r540 image build/verify is owed once the worker reports (the watcher polls the
+next tag after the running build).  Re-check with `scripts/build-containers.sh --verify-only`.
+
+## 261215.026 (r540) -- issue #538 folded: solo KV compaction, hybrid/GDN mixed-batch ubatch isolation, and `--spec-type none` reset (blocks `0012` + `0014` + `0016` + `0017`)
+
+**What landed.**  Reporter @DanoPTT's issue #538 (r524/r535, `-np 2 --kv-unified`, `draft-mtp n3`, Qwen3.8-27B) is
+folded into existing layer blocks (no new block; 21 default patches unchanged in count).  (1) Unified-KV solo
+compaction: `llama_memory_seq_compact()` in `llama-kv-park.cpp` plus `llama-ext.h`/`llama-memory.cpp`/
+`llama-kv-cache.h`/`llama-memory-hybrid-idx.{h,cpp}`/`common/common.{h,cpp}` (block `0012`) moves an unparked
+sequence's cells into `[0,n)` in position order (monotonic block moves, scratch-cell fallback) preserving every
+`(position, value)` pair; `compact_solo_slot()` in `server-context.cpp` (block `0016`) calls it after idle-slot
+parking and the non-lazy save-and-clear when exactly one slot is processing.  (2) Hybrid/GDN mixed-batch purity:
+`llama_batch_allocr::split_equal(..., isolate_above)` (block `0012`) emits one sequence set at a time in full
+`n_ubatch` chunks when any set has >16 tokens left (short decode/verify sets still mix, preserving multi-slot decode
+batching), and the server (`model_recurrent`, block `0016`) rounds a continuing prompt's chunk to whole ubatches
+(at least one, floor when larger, bounded by batch room), so a prompt's ubatch sequence no longer moves with a
+co-batched MTP verify row's length.  (3) `--spec-type none` now replaces the accumulated type list and a later
+non-none list drops the `none` placeholder and combines (`common/arg.cpp`, block `0017`; parser test block `0014`).
+(4) Reporter's 3.69 t/s collapse is their launcher's `LLAMA_SERVER_PREFILL_FAIR=0`,
+`LLAMA_SERVER_PREFILL_DUTY=0`, `LLAMA_ARG_INTERACTIVE_BATCH_SIZE=0` disabling default-on bounds: reproduced ~4.7
+t/s with those vs ~56 t/s with shipped defaults.  Defaults unchanged.
+
+**Repro results (gfx1201, ROCm 10.2, 27B Q5_K_XL, `-np 2 --kv-unified`, `draft-mtp n3`).**  Overlap clean vs
+concurrent now reads `a0917555b05b5` on P/Q/R (before the fix overlap R read `9806428e34ea6`); with
+`--no-kv-unified` clean and overlapped both `a0917555b05b5` with default `GGML_CUDA_GDN_CHUNKED=1`; a fresh solo
+follow-up after concurrency matches its clean hash `f5f32fffb0e2f`.  The residual `--kv-unified` difference for a
+prefix **computed while a neighbour was resident** is the documented §38 placement effect (compaction restores the
+solo cell layout, not concurrent KV arithmetic); strict reproducibility remains `--no-kv-unified`.  `test-arg-parser`
+PASS.
+
+**Where it landed / trees.**  Blocks `0012` (compaction core + split_equal/GDN isolation), `0014` (`test-arg-parser`
+cases + common wrapper), `0016` (server compaction hook + prompt whole-ubatch alignment), `0017` (`arg.cpp` reset).
+Rewritten chain commits preserve authors/dates/messages; tree `6935cc46f6d60f42d039581075101a354f4891d9`, derived
+tip `18cce9c3a`.  `validate-set.sh` **OK** (strict 21/21, closure 11 = baseline, block syntax 76 = baseline, rung
+reconciliation 0 unexplained, Windows/system-header/tree-hygiene/credit OK).
+
+**Gates on tree `6935cc46f6d60f42d039581075101a354f4891d9` / tip `18cce9c3a` (gfx1201, ROCm 10.2 unless noted).**
+Whole-set `all` build clean; `check-shlib-symbols.sh` **16/16**; `check-gen-docs.sh` ok; `check-offline-tests.sh`
+**PASS** (4 env-exempt); `check-windows-paths.sh` safe (6351); coherence 4B Q8_0 1 GPU `-n 20` **100 chars
+`1c5d32ac537d`**, 3-GPU `-sm tensor` `-n 24` **111 chars `7e6229b260f6`**, 27B UD-Q4_K_XL **90 chars
+`d45e2221805a`**, Flash-Next host-pool `147 chars e8e834bc572a` (`tsplit` `83d058e8af9c`) -- all equal to r539;
+canonical `gate-prefill-logits.sh` **mean KLD 0.000017 / same-top-p 99.922 %** (within rounding); `gate-park-idle-slots.sh`
+**PASS** on the default 3-GPU Flash-Next shape: A-D park == lazyoff, post-concurrency `seq_compact` traced (2 moves),
+E == E1 within the park arm (cached prefix continuation preserved); `gate-host-pool.sh` **61/61**; GPU journal clean.
+Cross-arch: gfx1151 (`halo`) applied strict 21/21, built `llama-cli`/`llama-server`/`test-arg-parser` clean,
+`test-arg-parser` PASS, 4B Q8_0 coherence **100 chars `1c5d32ac537d`** == r539; gfx1100 (`fingon`) was unavailable
+during the window (port 22 refused/no route), recorded as not run.  Campaign notes moved to
+`archive/work/issue-538/` (no wip stub).
+
+Record: `patches/README.md` (261215.026), `INVARIANTS.md` r540, `DIAGNOSTIC.md` §22 parking row,
+`GREEDY-PURITY.md` §38/§57, `scripts/gate-park-idle-slots.sh` concurrent/solo-compaction arm, `CONTRIBUTORS.md`
+(issue #538).  Release actions follow in 261215.027.
+
+## 261215.025 (r540-wip) -- issue #538 checkpoint: solo KV compaction and `--spec-type none` reset; mixed-batch GDN state residual open
+
+**Reproduced on gfx1201 (ROCm 10.2, 27B Q5_K_XL, `-np 2 --kv-unified`, `draft-mtp n3`).**  (1) The reporter's 3.69 t/s
+collapse and the later solo divergence both reproduce: with their
+`LLAMA_SERVER_PREFILL_FAIR=0 LLAMA_SERVER_PREFILL_DUTY=0 LLAMA_ARG_INTERACTIVE_BATCH_SIZE=0` a decode slot sharing a
+32-step prompt step reads 4.7 t/s, while the shipped defaults read 56 t/s (their env disables the default-on bounds).
+(2) After slot 1's resident prompt occupies the unified cache, the next slot 0 request's cells are offset and its
+output/prefill differ from a clean session; a solo transition now compacts the sequence's cells to `[0,n)` in
+position order (`llama_memory_seq_compact`, hooked in `park_idle_slots_for_launch`/non-lazy clear path), restoring
+the clean hash `62a34168c9551` and 993 vs 1008 t/s prefill.  (3) `--spec-type draft-mtp --spec-type none` now
+clears the earlier type (parser test covers both orders and combination).  (4) **Open residual:** with
+`--no-kv-unified` too, a prompt whose first chunk is co-batched with the other slot's MTP verify rows takes a
+different chunked/sequential GDN state than solo (`a0917555b05b5` clean vs `9806428e34ea6` overlapped;
+`GGML_CUDA_GDN_CHUNKED=0` makes both read `9806428e34ea6`).  An attempted `split_equal` isolation + prompt-budget
+alignment did not remove it and was reverted.
+
+**Checkpoint state.**  Test tree `~/llama.cpp` branch `archive/work/issue-538` commit `346b596a2` (built in `build-rocm`),
+diff [`archive/work/issue-538/issue-538.patch`](archive/work/issue-538/issue-538.patch), notes and next steps
+[`archive/work/issue-538/README.md`](archive/work/issue-538/README.md).  `test-arg-parser` PASS; no delivery patch or release was cut.
+
+## 261215.024 (r539) -- the release actions: tag `v20-8e821c729-r539`, delivery push, fork re-cut (tip `2842736e9`, tree `6a354a7969b2fa824bfc9d386185e3eef61e61b8`), PR #535 closed as folded
+
+**What was published.**  The annotated tag `v20-8e821c729-r539` on delivery commit
+`0b9462c881c73e8ae700cbf1ff5ea41075880d46` on delivery `main`, pushed to `origin`; the fork's `rdna-boosts`
+branch force-pushed after `scripts/fork-refresh.sh --push --yes` re-cut it at `.base` (`8e821c729`) and
+checked it against `release.json`: tree `6a354a7969b2fa824bfc9d386185e3eef61e61b8`, tip
+`2842736e9f0a713d355476994e85d703b80dc8f1` (`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq
+.commit.sha` reads the same, lease replaced `e1d2e370f`).  PR #535 answered with the fold summary and the
+issue-#217 helper correction and closed as folded; submission archived at
+`archive/work/win32-wddm-tdr-headroom-r535/`; contributor row added in `CONTRIBUTORS.md`.  The `radiance`
+watcher polls for the tag and builds the ROCm 10.2 images off-host; `scripts/build-containers.sh --verify-only`
+is owed once it reports.
+
+## 261215.023 (r539) -- PR #535 folded: Win32 WDDM multi-GPU shared-memory accounting and live TDR headroom guards across blocks `0007`/`0008`/`0012`
+
+**What landed.**  Contributor PR #535 (`@zhq445078388`, register in `CONTRIBUTORS.md`) is promoted into the
+existing layer blocks (no new block).  Block `0007` (`wddm-mem.cu`): `ggml_hip_win_shared_mem_budget()` walks
+all visible discrete HIP adapters (dedup by LUID, skip integrated), separates the mirrored pinned/shared base
+from per-adapter local-VRAM SYSMEM overflow (`base_shared = max_d(max(ap_res_d - spill_d, vmi_nonlocal_d))`,
+`resident = max(max_d(ap_res_d), base_shared + sum_d(spill_d))`), and queries both LOCAL and NON_LOCAL VMI.
+Block `0008` (`moe-expert-cache.cu`): `win32_wddm_shm_pct()`, `win32_extra_slab_mib()` (`sum_d - max_d` for
+`GGML_CUDA_SLAB=1`), `win32_wddm_pin_headroom_ok()` (live hard ceiling `ceiling - min(ceiling/8, 2560)` MiB,
+50 ms refusal cache), `pool_ram_cap_locked()`'s fixed reserve `min(ceiling/5, 4096)` MiB before the percentage,
+the explicit-budget WARN, and the `device_guard` placement ahead of the clamp.  Block `0012`: the
+`table_pool_locked` auto-pool headroom refusal and clean `g_pinned_off_why`; the bounce-ring
+`bounce_drain_oldest_locked()` drain/reuse plus `seq` reuse update; and the span-ring `raw_bytes`/`reading`
+bookkeeping, fit preference, deferred `g_span_used` and error drain.  All `_WIN32 && GGML_USE_HIP` checks
+compile out on Linux/CUDA; the ring bookkeeping is shared code.  `MOE_HOST_POOL_WIN32_SHM_PCT=0` remains the
+sole opt-out; `MOE_HOST_POOL_RAM_PCT=0` no longer silently disables the live guard.
+
+**Review corrections.**  The submission's three `std::min<int64_t>` calls reintroduced the issue-#217
+Windows HIP codegen clash in `moe-expert-cache.cu` (the file's documented `moe_cache_min_i64` rule; the
+MANIFESTS block-09 grep expects 0) -- converted to `moe_cache_min_i64`, and the two stale
+`std::max<int64_t>` sites the r400 re-cut had put back in the same file to `moe_cache_max_i64`; the grep now
+reads 0.  `ENVIRONMENT.md` §1.2.1 and `DIAGNOSTIC.md` §1.3 were updated for the reserve/hard-ceiling arithmetic
+and the multi-adapter accounting.
+
+**Where it landed / trees.**  Block amendments only: `0007`, `0008`, `0012` (blocks `0000`-`0006`, `0009`-`0011`,
+`0013`-`0019`, `0300` replay strictly; closure 11 = baseline, block syntax 76 = baseline, rung reconciliation
+0 unexplained / 0 new).  `release.json` re-derived to `v20-8e821c729-r539` (deterministic tip `2842736e9`,
+default tree `6a354a7969b2fa824bfc9d386185e3eef61e61b8`).
+
+**Assessment and accuracy.**  The PR's Windows claims (three-arm crash ablation, five-arm external-pin sweep
+with bit-exact greedy hashes `8a9f404cfc91cb96`, 1M-context 8-slot server arms, 22.15/22.26 GiB knife edge)
+are the contributor's (Windows 11, 2x R9700 gfx1201, 64 GiB, ROCm 10.0); no Windows host is in this repo's
+validation set.  Its reachability/hygiene claims reproduce here: the patch applies cleanly on r538, the
+`_WIN32 && GGML_USE_HIP` blocks compile out, and the shared ring edits are neutral and correct in the
+mechanism gates below.  The one defect found was the issue-#217 helper rule, fixed in the fold.
+
+**Gates on tree `6a354a7969b2fa824bfc9d386185e3eef61e61b8` / tip `2842736e9` (gfx1201, ROCm 10.2 unless
+noted).**  Whole-set `all` build clean; `validate-set.sh` **OK** (21/21 strict apply/tree match, 0 optional,
+rung reconciliation 0 unexplained, closure 11, block syntax 76, credit OK, Windows/system-header/hygiene OK);
+`check-shlib-symbols.sh` **16/16**; `check-gen-docs.sh` ok; `check-offline-tests.sh` **PASS** (4 env-exempt);
+`check-windows-paths.sh` safe (6344 paths); `gate-host-pool.sh` **61/61** (every arm one hash per geometry,
+`pinlate` latch arm reaches the new bounce reuse, GPU journal clean); coherence 4B Q8_0 `-n 20` **100 chars
+`1c5d32ac537d`**, 3-GPU `-sm tensor` `-n 24` **111 chars `7e6229b260f6`**, 27B UD-Q4_K_XL `90 chars
+`d45e2221805a``, Flash-Next host-expert pool `147 chars` `e8e834bc572a` -- all equal to the r538 build; canonical
+`gate-prefill-logits.sh` **mean KLD 0.000000 / same-top-p 100.000 %**; GPU-fault scan clean.  Cross-arch:
+gfx1100 (`fingon`) and gfx1151 (`halo`) trees built clean and read coherent greedy text (`ad1333a99867` 27B
+Q4_K_M on gfx1100; `1c5d32ac537d` 4B Q8_0 on gfx1151); `halo` `gate-uma-experts.sh --quick` **60/60** (the
+span-ring prefill path: 11 258 coalesced spans, `pfverify` equal, `inplace`/`read`/eviction arms) and
+`gate-prefill-logits.sh` **mean KLD 0.000000 / 99.990 %**; `fingon` 27B coherence `ad1333a99867`.
+
+Record: `patches/README.md` (261215.023), `INVARIANTS.md` r539, `ENVIRONMENT.md` §1.2.1, `DIAGNOSTIC.md`
+§1.3, `benchmarks/2026-12-15-pr535-wddm-headroom.md`, `archive/work/win32-wddm-tdr-headroom-r535/`,
+`CONTRIBUTORS.md` (PR #535); the release actions follow in 261215.024.
+
+## 261215.022 (r538) -- the release actions: tag `v20-8e821c729-r538`, delivery push, fork re-cut (tip `e1d2e370f`, tree `0c1715b4e5dafebc6c137ff0c1b48f7fa89f1db7`), PR #534 closed as folded
+
+**What was published.**  The annotated tag `v20-8e821c729-r538` on delivery commit `60333d72` on delivery
+`main`, pushed to `origin`; the fork's `rdna-boosts` branch force-pushed after `scripts/fork-refresh.sh --push
+--yes` re-cut it at `.base` (`8e821c729`) and checked it against `release.json`: tree
+`0c1715b4e5dafebc6c137ff0c1b48f7fa89f1db7`, tip `e1d2e370ffcdbec9ee98d58c6e0f241f643e1dca` (`gh api
+repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads the same, lease replaced `4928650e8`).
+PR #534 answered with the fold summary and closed as folded; campaign archived at
+`archive/work/gdn-verify-r531/`; contributor row added in `CONTRIBUTORS.md`.  The `radiance` watcher polls
+for the tag and builds the ROCm 10.2 images off-host; `scripts/build-containers.sh --verify-only` is owed
+once it reports.
+
+## 261215.021 (r538) -- PR #534 folded: the GDN MTP verify-step launch folds across blocks `0007`/`0010`/`0011`/`0012`/`0016`
+
+**What landed.**  Contributor PR #534 (`@briansp2020`, register in `CONTRIBUTORS.md`) is promoted into the
+existing layer blocks (no new block): the rs_replay window-form GDN conv launched at the CONT, its cache-row
+tail store, the replay-row window read, the F32 and Q8_0 gate/beta fold (the Q8_0 row helper shared in a new
+`ssm-gate-beta-q8.cuh`), the pending-input gather copies and the verify-width output-norm scan.  Eight default-on
+kill switches and two censuses are documented in `DIAGNOSTIC.md` §62 / `ENVIRONMENT.md` §62; gate 70
+(`scripts/gate-gdn-verify-folds.sh`) is added.  The submission's campaign moved whole to
+`archive/work/gdn-verify-r531/`.
+
+**Verified.**  Gate 70 PASS on gfx1201 (Qwen4 Q4_K_XL MTP-3: `gdn_conv_row` 30 folded, `gdn_front_gb` 30
+folded / 30 batches copied, `gdn_ng` fired; every switch stood down to 0; text `cdeb518282f5` ON == all-off;
+Flash-Next IQ4_XS 2x R9700 `-sm tensor --n-cpu-moe 24`: F32 fold/copy fired, `FRONT_GB`/`FRONT_GB_ROWS` stood
+down, text `69fa796f489b`; GPU faults clean).  Same-seed MTP text matched the r537 build on Qwen4 Q4_K_XL
+(1 GPU, 2 GPU tensor, long prompt) and Flash-Next (2 GPU tensor).  `test-logits-width-probe` on Qwen4 Q4_K_XL
+and gfx1100 IQ4_XS read `maxdiff_vs_W8=0` on every line and identical ON/OFF hashes; gfx1100 and gfx1151 trees
+built clean and read identical ON/OFF MTP text (gfx1151 arch-inert; long-prompt wave prefill identical).
+Local 2-GPU tensor Qwen4 Q4_K_XL MTP-3 `llama-cli` generation 207.2 vs 200.2 t/s (+3.5 %, two rounds).
+Whole-set `all` build, `validate-set.sh`, `check-shlib-symbols.sh`, `check-windows-portability.sh`,
+`check-credit.sh`, `gate-gdn-conv-norm-wave.sh`, `gate-gdn-norm-gate.sh` and `gate-prefill-logits.sh` recorded in
+`benchmarks/2026-12-15-pr534-gdn-verify.md`; the release actions follow in 261215.022.
+
+## 261215.020 (r537) -- the release actions: tag `v20-8e821c729-r537`, delivery push, fork re-cut (tip `4928650e8`, tree `4d96652f49af6b4b9699a6b3498e2927714c83eb`), PR #513 closed as folded
+
+**What was published.**  The annotated tag `v20-8e821c729-r537` on delivery commit `a0f7e4d17d6543a3a7f97c4e4cfacbb4ef106e7a` on delivery `main`, pushed to `origin`; the fork's `rdna-boosts` branch force-pushed after `scripts/fork-refresh.sh --push --yes` re-cut it at `.base` (`8e821c729`) and checked it against `release.json`: tree `4d96652f49af6b4b9699a6b3498e2927714c83eb`, tip `4928650e8b605f3bed57ad21b7de694f7e640c57` (`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads the same, and the lease replaced `985d2555b`).  PR #513 answered with the assessment and closed as folded; submission archived at `archive/work/fused-glu-q8-sum/`; contributor row added in `CONTRIBUTORS.md`.  The `radiance` watcher polls for the tag and builds the ROCm 10.2 images off-host; `scripts/build-containers.sh --verify-only` is owed once it reports.
+
+## 261215.019 (r537) -- PR #513 folded: the fused MoE gate/up+GLU Q8_1 block sum is `d * sum(q)`, plus the same-class sweep over every delivery Q8_1 writer (blocks `0003`/`0004`/`0006`/`0007`/`0010`/`0011`)
+
+**What landed.**  Contributor PR #513 (`@ioctlLR` / Andrew Ward, `beta/fused-glu-q8-sum/`, register in
+`CONTRIBUTORS.md`) is folded into block `0006` as the 2-line correction in `mmvq-moe.cu`: the 1-token fused
+MoE gate/up+GLU kernel's Q8_1 publish used the raw float sum while `quantize_q8_1` stores
+`d * sum(q)` since upstream `8fc037672` (#31247), so down types that read `ds.y` (Q4_0/Q5_0 family) saw a
+different activation from the unfused path.  The same-class audit found the raw sum still in the delivery's
+amended `quantize_mmq_q8_1` (block `0003`, upstream's `int sum_q` form had been lost at the r400/r450 re-cut),
+`fwht.cu` (0003), two `fattn-common.cuh` publishes (0004), `gdn-norm-gate.cuh`/`norm.cu`/`unary.cu` (0007),
+nine `hc-mix.cu` writers (0010; four already-correct epilogues untouched), and two `norm.cu` gemma4 norms
+(0011).  All now store `d * warp_reduce_sum<..., true>((int) q)` / the restored `d * float(sum_q)`.  The
+fused-mixer anchors in `scripts/gate-hc-fusions.sh` moved on the correction and were re-derived for both split
+states (old rows kept in the script history).
+
+**Assessment and accuracy.**  PR #513's claims are accurate on gfx1201 / ROCm 10.2: Qwen3.8-Flash-Next
+UD-IQ4_XS has Q5_0 `ffn_down_exps` in 33/48 layers, and the PR's BETA-TESTING recipe reproduces **0.014080 /
+max 0.316683 / same-top 94.118 %** unpatched and **0.000001 / max 0.000052 / same top 100.000 %** with the fix
+(submitted 0.014080 -> 0.000000, max ~0.00005, 100 %).  The PR's patch applies cleanly on r536; the beta
+submission is archived at `archive/work/fused-glu-q8-sum/`.
+
+**Where it landed / trees.**  Block amendments only: `0003`, `0004`, `0006`, `0007`, `0010`, `0011` (blocks
+`0000`-`0002`, `0005`, `0008`-`0009`, `0012`-`0019`, `0300` replay strictly; closure 11, block syntax 76
+unchanged; rung reconciliation 0 unexplained).  `release.json` re-derived to `v20-8e821c729-r537`
+(deterministic tip `4928650e8`, default tree `4d96652f49af6b4b9699a6b3498e2927714c83eb`).
+
+**Gates on tree `4d96652f49af6b4b9699a6b3498e2927714c83eb` / tip `4928650e8` (gfx1201, ROCm 10.2).**
+`validate-set.sh` **OK** (21/21 strict apply/tree match, 0 optional, rung 0 unexplained, closure 11, block
+syntax 76, credit OK, Windows/system-header/hygiene OK); whole-set `all` build clean; `check-shlib-symbols.sh`
+**16/16**; `check-gen-docs.sh` ok; `check-offline-tests.sh` PASS (4 env-exempt); `gate-optional-build.sh` SKIP
+(0 artifacts); coherence 4B 1 GPU `-n 20` **100 chars `1c5d32ac537d`**, `-n 24` **`7e6229b260f6`**, 3 GPU
+`-sm tensor` `-n 24` **`7e6229b260f6`**, 27B UD-Q4_K_XL `-n 32` **171 chars `53b3ada3a8ca`**; canonical
+`gate-prefill-logits.sh` **0.000000 / 100.000 %**; `gate-gdn-norm-gate.sh --kld` **PASS** (both models, all
+ubatch arms, prefill KLD -0.000000 / 100.000 % at -ub 1/-ub 4); `gate-gemma4-decode-fusions.sh` **PASS**
+(both splits, all hard arms identical, exact-fallback KLD 0.000000); `gate-lora-fusion.sh` **PASS**;
+`gate-hc-fusions.sh` **PASS** local and `-sm tensor` (re-derived anchors; hard arms identical); 
+`gate-spec-purity.sh --no-probe` **PASS** (plain == draft-mtp on q8_0/bf16, all four axes); `llama-batched-bench
+-npp 16 -ntg 32 -npl 1,4,8` B=1 28.80 / B=4 101.21 / B=8 150.80 t/s; GPU-fault scan clean.  Cross-arch:
+`fingon` (gfx1100) and `halo` (gfx1151) apply strictly to the tree, build `llama-cli`/`llama-perplexity`
+clean, and read coherent greedy text (`7deda6ee90ff` 27B Q5_0 on fingon, `268aa5777066` 4B Q8_0 on halo).
+
+Record: `patches/README.md` (261215.019), `INVARIANTS.md` r537,
+`benchmarks/2026-12-15-pr513-q8_1-sum.md`, `archive/work/fused-glu-q8-sum/`, `CONTRIBUTORS.md` (PR #513),
+`scripts/gate-hc-fusions.sh` (anchor history).
+
+## 261215.018 (r536) -- the release actions: tag `v20-8e821c729-r536`, delivery push, fork re-cut (tip `985d2555b`, tree `2fa66cfbeca06bafc69c8b26ca50c772f461f204`), images left to the worker
+
+**What was published.**  The annotated tag `v20-8e821c729-r536` (on delivery commit `4c2c4d9b`) on delivery
+`main`, pushed to `origin`; the fork's `rdna-boosts` branch force-pushed after `scripts/fork-refresh.sh --push
+--yes` re-cut it at `.base` and checked it against `release.json`: tree
+`2fa66cfbeca06bafc69c8b26ca50c772f461f204`, tip
+`985d2555bc1b9ff8a3f4a04d9d2bdb314af9aa3d`.  PR #515 answered with the assessment and closed as folded;
+submission archived at `archive/work/hc-gatemix-general-r513/`; contributor row added in `CONTRIBUTORS.md`.
+The `radiance` watcher polls for the tag and builds the ROCm 10.2 images off-host; `scripts/build-containers.sh
+--verify-only` is owed once it reports.
+
+## 261215.017 (r536) -- PR #515 folded: generalized `hc_gate_mix` with exact per-32 RDNA4 INT8-WMMA `IQ4_NL`/`Q8_0` default-on, BF16 opt-in, RDNA3/3.5 neutral at `mmb_min_t()` (block `0012`)
+
+**What landed.**  Contributor PR #515 (`@zhq445078388`, register in `CONTRIBUTORS.md`) is folded into block
+`0012` (the block that owns `hc_gate_mix_kernel` and the `DSV4_HC_PRE` test anchor) as a `mmb.cu` / `mmb.cuh` /
+`hyperconn.cu` / `tests/test-backend-ops.cpp` amendment: `hc_gate_mix_kernel` parameterized over
+`IQ4_NL`/`Q8_0`/`BF16` and F32/BF16 `xn` (BN=64, 27 KiB LDS, 2 WGs/CU); a new RDNA4-only
+`hc_gate_mix_i8_kernel` computes the exact per-32 `Q8_1 x INT8-WMMA` gate + mix for `IQ4_NL`/`Q8_0` matching
+the exact dense arms and `DSV4_HC_PRE`'s FMA epilogue; live F32 2D/3D `xn`; the view-aware overlap guards; the
+`hc_gate_mix:` teardown census; 6 `DSV4_HC_PRE` test cases; and a long-prompt (~700 token) `mode=1/2/0` gate
+section in `scripts/gate-hc-fusions.sh`.
+
+**Admission policy.**  `LLAMA_HC_GATEMIX=0` off.  **`=1` default:** RDNA4 `IQ4_NL`/`Q8_0` with live F32 `xn`
+take the exact INT8 path from `T >= min(mmb_min_t(), 256)` -- this also fixes the shipping-default legacy IQ4_NL
+BF16-epilogue divergence at `T >= 2048` (`Flash-Next IQ4_NL -c8192 -ub2048`: r535 default 83 chars
+`894070e522f7` vs mode 0 82 chars `7a8734a9f1a6`; r536 default == mode 0 `7a8734a9f1a6`).  RDNA3/RDNA3_5
+generalized admission is default-on at the existing `T >= mmb_min_t()` (512) using the same BF16-WMMA arithmetic
+as the non-RDNA4 MMB dense default, and RDNA3_0's `gatemix` default flips `0 -> 1`.  **`=2` opt-in:** BF16 on
+RDNA4 (shipping `HLT=1` mean KLD `0.022542 / 94.706 %` vs mode 0 on Flash-Next GSQ-RCO-IQ3_S -- over the
+0.005 / 98.0 % limit, pinned `HLT=0` `0.000000 / 100.000 %`) and the gfx11 generalized/numeric arm.  `min_t`
+is lowered to 256 **only on RDNA4**: gfx11 has no exact INT8 gatemix (`i8_exact=0`) and lowering there puts the
+BF16 kernel in the `[256, 512)` stock-MMQ band (measured gfx1100 Qwen4 UD-IQ4_NL T=389 text `852 chars
+2f5ad6a382fe` -> `840 chars cc39f79e3153`), so gfx11 keeps 512.
+
+**Assessment and accuracy.**  The submitted code was functionally correct after the r535 rebase; the PR body's
+stale "12 weight types / F16" claim does not match the folded three-type code (the WIP README had already
+dropped F16/Q5_K/Q5_0).  Measured here on gfx1201/ROCm 10.2: Flash-Next IQ4_NL default vs `GATEMIX=0`
+ctx512/ch4 **-0.000000 / 100.000 %**, Qwen4 UD-Q4_K_XL default vs mode 0 ctx512/ch4 **0.000001 / 100.000 %**;
+`test-backend-ops -o DSV4_HC_PRE` **24/24** in default / `=0` / `=2` on gfx1201, gfx1151 and gfx1100 (RDNA4
+default fires `i8_exact=4` and leaves the 2 BF16 cases unfused; mode 2 fires all 6; gfx11 mode 2 fires all 6
+with `i8_exact=0`).  Cross-arch validation (the PR was compile-only there): gfx1151 (`halo`) Qwen4 UD-Q4_K_M
+ctx512/ch4 **0.000001 / 100.000 %**, pp2048 **1962.55 -> 2030.89 t/s (+3.5 %)**, greedy text identical; gfx1100
+(`fingon`) Qwen4 UD-IQ4_NL `-ncmoe 40` ctx512/ch2 **-0.000002 / 100.000 %**, pp2048 **4053.80 -> 4123.56 t/s
+(+1.7 %)**, greedy text identical.  `scripts/gate-hc-fusions.sh` long-prompt census **PASS** on Qwen4
+UD-Q4_K_XL (`SOFT_EXPECT=""` unanchored file; default `mode=1` 42 calls `i8_exact=42`, `mode=2` 42 calls,
+`mode=0` silent; all hard arms byte-identical, `23c1d83b83e6`).
+
+**Where it landed / trees.**  Block `0012` only (all code in the block that owns `hc_gate_mix_kernel` and the
+tests anchor; blocks `0013`-`0300` replayed strictly; closure 11 unchanged, block syntax 76 unchanged; rung
+reconciliation 0 unexplained).  `release.json` re-derived to `v20-8e821c729-r536` (deterministic tip
+`985d2555b`, default tree `2fa66cfbeca06bafc69c8b26ca50c772f461f204`).  Submission archived at
+`archive/work/hc-gatemix-general-r513/`.
+
+**Gates on tree `2fa66cfbeca06bafc69c8b26ca50c772f461f204` / tip `985d2555b` (gfx1201, ROCm 10.2).**
+`validate-set.sh` **OK** (21/21 strict apply/tree match, 0 optional, rung reconciliation 0 unexplained / 2 new
+(1 define + 1 env), closure 11, block syntax 76, credit 148 rows 0 debt, Windows portability/system
+headers/tree hygiene OK); whole-set `all` build clean; `check-shlib-symbols.sh` **16/16** (scratch build);
+`check-gen-docs.sh` ok (`llama-gen-docs` built from the tree); `check-offline-tests.sh` **PASS** (4
+environment-exempt); coherence 4B `-p "The capital of France is" -n 20` = **100 chars `1c5d32ac537d`**; canonical
+`gate-prefill-logits.sh` **0.000000 / 100.000 %**; feature KLD points PASS (IQ4_NL -0.000000 / 100.000 %,
+Qwen4 Q8_0 0.000001 / 100.000 %); `gate-hc-fusions.sh` long-prompt/hard arms PASS as above; GPU-fault scan
+(`--since 2026-12-15 10:00:00`) clean.  The contributor's Windows/gfx1201 arms remain theirs.
+
+Record: `patches/README.md` (261215.017 + block `0012`), `ENVIRONMENT.md` §10.9, `DIAGNOSTIC.md` §10.10,
+`INVARIANTS.md` r536, `benchmarks/2026-12-15-pr515-hc-gatemix-general.md`,
+`archive/work/hc-gatemix-general-r513/`, `CONTRIBUTORS.md` (PR #515), `scripts/gate-hc-fusions.sh`.
+
+## 261215.016 (r535) -- the release actions: tag `v20-8e821c729-r535`, delivery push, fork re-cut (tip `fd8be1651`, tree `2c85882f1d818ce5844432949b2b2c53526c0cb0`), images left to the worker
+
+**What was published.**  The annotated tag `v20-8e821c729-r535` (tag object `91500d30d493c61dc4d614399fb8ed98631e0c86`,
+pointing at `f26a04d8b85cc06732ebb698459c7cc82083003e`) on delivery `main`, pushed to `origin`; the fork's
+`rdna-boosts` branch force-pushed after `scripts/fork-refresh.sh --push --yes` re-cut it at `.base` and checked it
+against `release.json`: tree `2c85882f1d818ce5844432949b2b2c53526c0cb0`, tip
+`fd8be16510abb1049e9c139c07b24b9134143b2e` (`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq
+.commit.sha` reads the same).  Optional `0100` is retired (`n_optional` 0, `optional_tree` empty); the artifact
+is archived at `archive/work/two-lane-prefill/`.  The `radiance` watcher polls for the tag and builds the ROCm
+10.2 images off-host; `scripts/build-containers.sh --verify-only` is owed once it reports.
+
+**Gates on tree `2c85882f1d818ce5844432949b2b2c53526c0cb0` / tip `fd8be1651`.**  Whole-set `all` build clean;
+`validate-set.sh` OK (21/21 strict, tree match, 0 optional, promotion decision row, closure 11, block syntax 76);
+`check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` generator clean; `check-windows-paths.sh` 6318;
+`check-windows-portability.sh` OK; `check-offline-tests.sh` PASS (4 env-exempt); `gate-two-lane-prefill.sh`
+(gate 67) PASS 15/15 (engaged text `86b7f9b5aa80` default == `-tlp`, refusals on tensor/host/moe-cache host
+tier, GPU journal clean); coherence 4B `1c5d32ac537d`; canonical `gate-prefill-logits.sh` 0.000000 / 100.000 %;
+`gate-optional-build.sh` SKIP (0 artifacts); `check-credit.sh --strict` 0 debt; GPU-fault scan clean.  The refresh
+owed the deterministic re-cut, `.tree`/`.tip` equality and the push (no second build on the same tree).
+
+## 261215.015 (r535) -- optional `0100` (two-lane prefill) promoted to official block `0019`: off by default behind `--two-lane-prefill` / `-tlp`, and the CLI WARN visible without `-lv`
+
+**What landed.**  `optional/two-lane-prefill/` (`0100`) became official delivery block **`0019`** in the default
+set (20 official blocks `0000`-`0019` + temporary `0300` = 21 default patches, release
+`v20-8e821c729-r535`, tree `2c85882f1d818ce5844432949b2b2c53526c0cb0`, tip `fd8be1651`).  This removes the
+second full build of the optional tree that every PR/release validation was paying (gate 47 now prints
+`OPTIONAL_BUILD=SKIP` with `optional/` empty) and puts the code on the one default-tree gate ladder.  The
+feature stays **off by default** and is activated by the new `--two-lane-prefill` / `-tlp` command-line option
+(`llama_context_params.two_lane_prefill` -> `cparams.two_lane_prefill`; generated docs regenerated in block
+`0019`); the old `LLAMA_PREFILL_LANES` env var is retired.  When requested on a layout that cannot pair, the arm
+gate prints `--two-lane-prefill (-tlp) ignored (...)` to stderr (visible at llama-cli's default verbosity, not
+filtered as a library `WARN`), and stays single-lane.
+
+**Finding fixed in the same change.**  `scripts/gate-two-lane-prefill.sh`'s `refused-moecache` arm still
+asserted `moe_cache = 1` for `--moe-cache-mib` on a device-resident model, but since r507 that option translates
+to `MOE_EXPERT_CACHE_MIB_TOTAL` and leaves `cparams.moe_cache_size = 0`; the pair armed with a 0 MiB budget (no
+arena) and the arm failed 2/14.  The arm now runs `--moe-cache-mib 8192` on the cache-managed host tier (above
+the 2048 MiB/device floor) and asserts `host_experts = 1`; the C-API `moe_cache = 1` branch remains in the arm
+gate.  The archived artifact record is `archive/work/two-lane-prefill/`; `FILE-SET-RETIREMENTS.tsv` carries the
+promotion decision row, and `CONTRIBUTORS.md` credits `@slavap` against block `0019` (the patch keeps their
+`Co-authored-by:` trailer).
+
+**Gates on tree `2c85882f1d818ce5844432949b2b2c53526c0cb0` / tip `fd8be1651` (gfx1201, ROCm 10.2).**
+`validate-set.sh` **OK** (21/21 strict, tree equality, 0 optional, rung reconciliation explained by the promotion
+row, closure 11, block syntax 76); whole-set `all` build clean; `check-shlib-symbols.sh` **16/16**;
+`check-gen-docs.sh` ok; `check-windows-paths.sh` safe (6318 paths); `check-windows-portability.sh` OK;
+`gate-optional-build.sh` **SKIP** (0 artifacts); `gate-two-lane-prefill.sh` (gate 67) **PASS 15/15** -- engaged
+layout `-sm layer -ot` with census `two-lane prefill enabled` + `pair decided: ... interleaved=1`, greedy text
+`86b7f9b5aa80` across default and `-tlp`, refusals on `-sm tensor` (`n_gpu = 1`), host-expert
+(`host_experts = 1`) and `--moe-cache-mib` host tier, GPU journal clean; coherence 4B
+`-p "The capital of France is" -n 20` = `1c5d32ac537d` (default off); canonical `gate-prefill-logits.sh`
+**0.000000 / 100.000 %**; `check-offline-tests.sh` PASS (4 env-exempt); `release.json` re-derived (`v20-...`, `n_blocks` 20, `n_default` 21, `n_optional` 0, `optional_tree` empty).
+
+Record: `patches/README.md` (261215.015 + block `0019`), `MANIFESTS.md` gate 67, `ENVIRONMENT.md` §61,
+`DIAGNOSTIC.md` §61, `INVARIANTS.md` r535, `CONTRIBUTORS.md`, `archive/work/two-lane-prefill/`,
+`scripts/gate-two-lane-prefill.sh`, `scripts/gate-optional-build.sh`, `scripts/make-release.sh`,
+`optional/README.md`.
+
+## 261215.014 (r534) -- the release actions: tag `v19-8e821c729-r534`, delivery push, fork re-cut (tip `beb7a4736`, tree `28373e3bb6b358620b86332fab63cfcd2ca73aef`), images left to the worker
+
+**What was published.**  The annotated tag `v19-8e821c729-r534` (tag object `1ee99c7ff4fe51249417a969a0c3158e47a969f5`, pointing at `1554ef029e`) on
+delivery `main`, pushed to `origin`; the fork's `rdna-boosts` branch force-pushed after
+`scripts/fork-refresh.sh --push --yes` re-cut it at `.base` and checked it against `release.json`: tree
+`28373e3bb6b358620b86332fab63cfcd2ca73aef`, tip `beb7a4736367657c6a01c453d9d1d3cf5b413d65` (`gh api
+repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads the same).  The optional `0100` tree on the
+new default is `bf3fa224786d590b3a35b372faeeedcb38c7da32` (sha256
+`fa2f5c0abce5691e4bfeb6154f38301afab6c86c2a75827f99d07b8beee4f453`).  The `radiance` watcher polls for the tag and
+builds the ROCm 10.2 images off-host; `scripts/build-containers.sh --verify-only` is owed once it reports.
+
+**Gates in the refresh.**  The release tree was already built and gated in 261215.013 on the same tree
+`28373e3bb6b358620b86332fab63cfcd2ca73aef` (whole-set `all` build clean, `validate-set` OK, `check-shlib-symbols`
+16/16, `check-offline-tests` PASS (4 env-exempt), `check-gen-docs` ok, `check-windows-paths` 6313 paths,
+`check-windows-portability` OK, `gate-optional-build` gate 47 PASS on optional tree
+`bf3fa224786d590b3a35b372faeeedcb38c7da32` (`all`, 16/16 shlibs), `gate-mtmd-mmap` gate 69 PASS including the
+`BUGGY_CLI` exit-134 negative control, coherence `111 chars sha=7e6229b260f6`, canonical `gate-prefill-logits`
+0.000000 / 100.000 % against the r533 base, GPU-fault scan clean), so the refresh owed the re-cut, the
+`.tree`/`.tip` equality and the push: the re-cut applied all 20 patches strictly at `8e821c729`, matched tree
+`28373e3bb6b358620b86332fab63cfcd2ca73aef` / tip `beb7a4736`, and pushed to the personal fork only; the fork
+checkout's generated docs match `llama-gen-docs` (`check-gen-docs.sh` ok on `~/llama.cpp`).  Note: `main` had
+moved by one commit between the fold and the push (`e9fdbb5e`, the r533 image-report update); the fold commit was
+rebased onto it (new id `1554ef029e`) and the tag moved onto the rebased commit before publishing.
+
+**PR #511.**  Merged via GitHub merge commit `9be8634c4` (recording `@ioctlLR`'s commits on `main`), then answered
+with the assessment (accepted with the alignment-before-buffer correction and the mapped-path progress
+completion; folded into block `0018`), and `beta/mmproj-mmap/` retired to `archive/work/mmproj-mmap/`.
+
 ## 261215.013 (r534) -- PR #511 folded: the CPU multimodal-projector file mapping (`MTMD_MMAP`) becomes block `0018`, with the alignment correction
 
 **What landed.**  Contributor PR #511 (`@ioctlLR` / Andrew Ward, one of seven beta candidates from one RDNA4 box,
