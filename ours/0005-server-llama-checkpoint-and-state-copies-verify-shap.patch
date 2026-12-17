@@ -240,7 +240,7 @@ index a32c50c7a4..bc20269364 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index fd0ffede73..7770a03546 100644
+index 0f747e7136..b371022f0a 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1352,6 +1352,7 @@ llama_context::llama_context(
@@ -428,10 +428,10 @@ index 8baf33e227..668914c279 100644
  // ONE region on the output device's own pinned host type when the output is not a split (`-sm layer`, one GPU) --
  // i.e. the single region r96 introduced is region 0 of this set, served by the same code, and there is no second
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 57d32ec95a..6294c6f07c 100644
+index 6dcd6dda29..c78c392948 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -1470,6 +1470,22 @@ private:
+@@ -1463,6 +1463,22 @@ private:
          }
      }
  
@@ -454,7 +454,7 @@ index 57d32ec95a..6294c6f07c 100644
      // a spare of exactly n bytes: no new allocation and no zero fill when the checkpoint is written into it
      common_state_data ckpt_take(size_t n) {
          for (auto it = ckpt_spare.begin(); it != ckpt_spare.end(); ++it) {
-@@ -3536,7 +3552,15 @@ private:
+@@ -3676,7 +3692,15 @@ private:
                  cur.data_dft = ckpt_take(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
              }
          }
@@ -471,7 +471,7 @@ index 57d32ec95a..6294c6f07c 100644
          cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
          // stash the draft's speculative state with the checkpoint
          common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
-@@ -4326,6 +4350,7 @@ private:
+@@ -4468,6 +4492,7 @@ private:
      }
  
      void update_slots() {
@@ -479,7 +479,7 @@ index 57d32ec95a..6294c6f07c 100644
  #ifdef DEBUG_TIMINGS
          static int64_t t_prev = 0;
          int64_t t_start = ggml_time_us();
-@@ -5599,6 +5624,23 @@ private:
+@@ -5741,6 +5766,23 @@ private:
                          // extract the logits only for the last token
                          batch.set_output(batch.size() - 1, true);
  
@@ -503,7 +503,7 @@ index 57d32ec95a..6294c6f07c 100644
                          // and at the answer of each packed question
                          for (const int32_t pos : slot.task->decision.label_pos) {
                              batch.set_output(batch.size() - slot.task->n_tokens() + pos, true);
-@@ -5746,7 +5788,12 @@ private:
+@@ -5888,7 +5930,12 @@ private:
          // note: the sync is done here too, so that the wait is also covered by the yield
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {

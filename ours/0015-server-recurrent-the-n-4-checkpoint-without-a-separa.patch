@@ -49,10 +49,10 @@ Qwen4 MTP-3 on 2 x R9700 -sm tensor: prompt time -22 ms per request from 64 word
  13 files changed, 287 insertions(+), 33 deletions(-)
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index 406e568114..00b64babf9 100644
+index d0cb341262..8c527b22e4 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
-@@ -2763,7 +2763,8 @@ extern "C" {
+@@ -2765,7 +2765,8 @@ extern "C" {
      // keeps only the final state; when n_tokens < K only slots 0..n_tokens-1 are written.
      // when n_tokens > K only slot 0 is guaranteed; backends may leave slots 1..K-1 unwritten.
      //
@@ -62,7 +62,7 @@ index 406e568114..00b64babf9 100644
      // The delivery's rollback is the REPLAY form (ggml_gated_delta_net_ext below, campaign TODO #401); the
      // K-snapshot form is upstream's deprecated one and is kept for upstream's callers and tests.
      GGML_API struct ggml_tensor * ggml_gated_delta_net(
-@@ -2800,6 +2801,11 @@ extern "C" {
+@@ -2802,6 +2803,11 @@ extern "C" {
              struct ggml_tensor  * n_rep,
              bool                  keep);
  
@@ -266,10 +266,10 @@ index bc40535245..b937fc43f1 100644
              ggml_cuda_gdn_mma_launch(ctx.device, args, stream);
              return;
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index ddce31f1c5..9ea525ae01 100644
+index d14da716bb..e36e41cfbe 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -7224,6 +7224,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
+@@ -7227,6 +7227,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
      return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, 1, keep);
  }
  
@@ -314,7 +314,7 @@ index 2a9093b371..89c0ed15de 100644
  
      LLAMA_API size_t llama_state_seq_get_size_ext(
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 7770a03546..3fcd01fcff 100644
+index b371022f0a..7204e9d7cc 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -14,6 +14,7 @@
@@ -638,10 +638,10 @@ index db2f44a65c..e658bafc77 100644
      }
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 03a3c88c45..2d4ff2bad9 100644
+index 24dcd9a74b..82a0571bf2 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -328,6 +328,11 @@ struct server_slot {
+@@ -321,6 +321,11 @@ struct server_slot {
  
      // n_tokens of the context checkpoint this task restored, while nothing has been decoded since (-1: none)
      int64_t n_tokens_ckpt_restored = -1;
@@ -653,7 +653,7 @@ index 03a3c88c45..2d4ff2bad9 100644
      bool spec_is_replay = false;
      std::mt19937 spec_synth_rng;
  
-@@ -466,6 +471,7 @@ struct server_slot {
+@@ -459,6 +464,7 @@ struct server_slot {
          spec_is_replay = false;
  
          n_tokens_ckpt_restored = -1;
@@ -661,7 +661,7 @@ index 03a3c88c45..2d4ff2bad9 100644
  
          last_nl_pos    = 0;
          generated      = {};
-@@ -1165,6 +1171,7 @@ private:
+@@ -1158,6 +1164,7 @@ private:
      common_speculative_init_result_ptr spec_init;
  
      common_context_seq_rm_type ctx_tgt_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
@@ -669,7 +669,7 @@ index 03a3c88c45..2d4ff2bad9 100644
      common_context_seq_rm_type ctx_dft_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
  
      common_speculative_ptr spec;
-@@ -1476,6 +1483,23 @@ private:
+@@ -1469,6 +1476,23 @@ private:
          return on;
      }
  
@@ -693,7 +693,7 @@ index 03a3c88c45..2d4ff2bad9 100644
      // lands a deferred checkpoint copy (llama_state_finish); also at the end of every
      // update_slots(), so no exit path leaves a copy pending into a buffer that a later pass might free
      void ckpt_async_complete() {
-@@ -1887,6 +1911,7 @@ private:
+@@ -1880,6 +1904,7 @@ private:
          slots.clear();
  
          ctx_tgt_seq_rm_type = common_context_can_seq_rm(ctx_tgt);
@@ -701,7 +701,7 @@ index 03a3c88c45..2d4ff2bad9 100644
          if (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO) {
              SRV_WRN("%s", "speculative decoding not supported by this context\n");
          }
-@@ -3466,7 +3491,10 @@ private:
+@@ -3606,7 +3631,10 @@ private:
      }
  
      // n_tokens_cur: the number of tokens added to the batch for the current slot
@@ -713,7 +713,7 @@ index 03a3c88c45..2d4ff2bad9 100644
          const int id_task = slot.task->id;
  
          // nothing decoded since this task restored the checkpoint at this position: it already holds the current state
-@@ -3548,7 +3576,7 @@ private:
+@@ -3688,7 +3716,7 @@ private:
          cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
  
          if (ckpt_reuse) {
@@ -722,7 +722,7 @@ index 03a3c88c45..2d4ff2bad9 100644
              if (ctx_dft) {
                  cur.data_dft = ckpt_take(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
              }
-@@ -3561,10 +3589,31 @@ private:
+@@ -3701,10 +3729,31 @@ private:
          // restore on ctx_tgt.  Nothing reads the checkpoint before that: a restore, a save to file and a recycle all
          // happen in a later pass or after a state op that finishes it.  The copies sit on the streams the next graph
          // runs on, so the graph overwrites the recurrent rows only after they are read.
@@ -755,7 +755,7 @@ index 03a3c88c45..2d4ff2bad9 100644
  
          slot.prompt.checkpoints.push_back(std::move(ckpt));
  
-@@ -5454,6 +5503,9 @@ private:
+@@ -5596,6 +5645,9 @@ private:
                              ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                              n_swa > 0);
  
@@ -765,7 +765,7 @@ index 03a3c88c45..2d4ff2bad9 100644
                      // TODO: do the same for all models, then remove process_mtmd_chunk()
                      if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
                          if (!add_prompt_mixed(slot)) {
-@@ -5604,11 +5656,25 @@ private:
+@@ -5746,11 +5798,25 @@ private:
                          //  - 4 + n_ubatch
                          //  - 4
                          // ref: https://github.com/ggml-org/llama.cpp/pull/20288
@@ -792,7 +792,7 @@ index 03a3c88c45..2d4ff2bad9 100644
                                  const int n_last = std::min(n_batch, offset);
                                  if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
                                      should_break = true;
-@@ -5667,6 +5733,11 @@ private:
+@@ -5809,6 +5875,11 @@ private:
  
                          slot.stats.n_gen = 0;
                          slot.i_batch     = batch.size() - 1;
@@ -804,7 +804,7 @@ index 03a3c88c45..2d4ff2bad9 100644
  
                          slot.init_sampler();
                      } else {
-@@ -5805,6 +5876,21 @@ private:
+@@ -5947,6 +6018,21 @@ private:
  
          // yield to the queue, so we can still handle metrics tasks while decoding
          // note: the sync is done here too, so that the wait is also covered by the yield
@@ -826,7 +826,7 @@ index 03a3c88c45..2d4ff2bad9 100644
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {
              {
-@@ -5818,6 +5904,8 @@ private:
+@@ -5960,6 +6046,8 @@ private:
              }
          });
  
@@ -835,7 +835,7 @@ index 03a3c88c45..2d4ff2bad9 100644
          if (ret != 0) {
              {
                  std::string err;
-@@ -5888,6 +5976,24 @@ private:
+@@ -6030,6 +6118,24 @@ private:
              }
          }
  

@@ -1,19 +1,19 @@
-# ours: our production stack on top of the current rdna-boosts release (r542)
+# ours: our production stack on top of the current rdna-boosts release (r545)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v20-8e821c729-r542` (upstream llama.cpp `8e821c729` + this repo's release).
+**Base:** `v20-8e821c729-r545` (upstream llama.cpp `8e821c729` + this repo's release).
 
 ```
 git checkout 8e821c729
-bash <path-to-this-repo>/scripts/apply-all.sh .     # the r542 release, branch rdna-boosts
+bash <path-to-this-repo>/scripts/apply-all.sh .     # the r545 release, branch rdna-boosts
 git am <path-to-this-repo>/ours/*.patch              # 24 patches (0001-0024)
 ```
 
-Result: tree `718e0c78765c`.
+Result: tree `df314dccbcb4`.
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/docker-compose.yaml` (our production
 compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
@@ -216,7 +216,19 @@ PR #534). `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm tensor`:
 tg128 124.6 (102.7 with the r420 release alone; `llama-bench -ub 2048`), 119.3 at 16K. Server with the MTP head (draft
 n-max 3): decode 228 t/s on the 512-token prompt set, prompt 5,380 t/s on 4K prompts, 6,200 t/s at 31.5K.
 
-## Validation (r542 + 24, 2026-12-15)
+## Validation (r545 + 24, 2026-12-17)
+
+- Rebased from r542 onto r545 (same upstream `8e821c729`), still 24 patches. r545 (issue #547) gives a continuing
+  prompt the room left next to a decoding slot when `-b` equals `-ub`, so 0001 drops its own fallback and the
+  `LLAMA_SERVER_WHOLE_UBATCH_ONLY` knob; r545 also removed the extra input copy in the scheduler. r543 (fused indexer
+  in the verify band) and r544 (server text reuse) needed no changes here.
+- Production model: every hash equals r542 + 24 (greedy, prompt sets, mid prefill, depth, 256K needle 6,358), full-logit
+  KLD 0.000000 with the same perplexity, 0 faults; decode and prompt processing equal to r542 + 24 within noise. A 35K
+  prompt next to a decoding slot finishes in 15 s while that slot keeps decoding at 73 t/s.
+- Validation suites (7-model comparison against the stock release, one-GPU production configuration, `-sm layer`
+  and `-sm tensor`, Inkling-2-Mini): 0 problems, 0 faults. No stress run for this rebase.
+
+### r542 + 24 (2026-12-15)
 
 - Rebased from r534 onto r542 (same upstream `8e821c729`). The release took our eight GDN verify-step folds (rdna-boosts
   PR #534, r538: former 0018, 0019, 0021, 0022, 0025-0027, 0030), so the series is 24 patches; former 0020, 0023, 0024,

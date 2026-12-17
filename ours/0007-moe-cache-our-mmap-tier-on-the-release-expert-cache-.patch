@@ -257,7 +257,7 @@ index f7a0d905a3..1f9536b6f2 100644
  static size_t ggml_backend_meta_inner_extent(const struct ggml_tensor * tensor, int skip_dim) {
      size_t extent = 0;
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 082e7e5c11..8bdfa0da3e 100644
+index 2115f3d1a9..4bb1035e52 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -1601,6 +1601,11 @@ struct ggml_backend_sched_split {
@@ -373,7 +373,7 @@ index 082e7e5c11..8bdfa0da3e 100644
      int n = 0;
      size_t total = 0;
      ggml_backend_t split_backend = sched->backends[split->backend_id];
-@@ -4261,7 +4309,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4260,7 +4308,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
          // wip/flash-next-prefill: in PIPELINE mode the split input IS an offset inside the current buffer -- wait
          // for that buffer's fill, point the input at it, and consume it in place.  No lookup, no drain, and the
          // capture-safety width check below.
@@ -5848,7 +5848,7 @@ index 505d82bcf2..3b6cba946f 100644
  
      //
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 6294c6f07c..03a3c88c45 100644
+index c78c392948..24dcd9a74b 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -25,6 +25,7 @@
@@ -5859,7 +5859,7 @@ index 6294c6f07c..03a3c88c45 100644
  
  #include <algorithm>
  #include <cstddef>
-@@ -4381,6 +4382,8 @@ private:
+@@ -4523,6 +4524,8 @@ private:
  
                  metrics_flush_idle();
  
@@ -5868,7 +5868,7 @@ index 6294c6f07c..03a3c88c45 100644
                  // KV admission refuses a task that does not fit BESIDE the slots that run, and a released slot wakes
                  // exactly one deferred task: so a task that is re-offered and refused again (it still does not fit,
                  // or the released slot went to a newer request) waits for an unrelated request to finish.  With no
-@@ -4460,6 +4463,22 @@ private:
+@@ -4602,6 +4605,22 @@ private:
              llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
          }
  

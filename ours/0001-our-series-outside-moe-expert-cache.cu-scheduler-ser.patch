@@ -11,9 +11,8 @@ KV lending ends when a co-owning KV cache (the r346 two-arm server decode arm) a
 
 The strided-upload pinned-chunk fallback in set_tensor_2d uses ggml_cuda_host_stream() (r347), not cudaStreamPerThread.
 
-r542: a continuing hybrid prompt that the release's whole-ubatch rule (r540, issue #538) would give no room next to
-another slot's decode tokens (-b equal to -ub) takes the room left instead, as before r540; LLAMA_SERVER_WHOLE_UBATCH_ONLY=1
-keeps the release rule.  The release's seq_compact scratch cell is checked against the KV lending line (lend_need).
+r542: the release's seq_compact scratch cell is checked against the KV lending line (lend_need).  The r542 prompt-room
+fallback for -b equal to -ub is in the release since r545 (issue #547) and was dropped here.
 ---
  common/arg.cpp                                |  12 +-
  common/common.cpp                             | 147 +++-
@@ -50,8 +49,8 @@ keeps the release rule.  The release's seq_compact scratch cell is checked again
  src/models/models.h                           |   2 +
  src/models/qwen4exp.cpp                       |  21 +-
  tools/llama-bench/llama-bench.cpp             |   6 +-
- tools/server/server-context.cpp               |  48 +-
- 36 files changed, 1680 insertions(+), 296 deletions(-)
+ tools/server/server-context.cpp               |  33 +-
+ 36 files changed, 1665 insertions(+), 296 deletions(-)
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 789b37e464..286d2f951d 100644
@@ -456,7 +455,7 @@ index 656ddc8447..220b4bd0e9 100644
      /* .get_name                = */ ggml_backend_meta_get_name,
      /* .free                    = */ ggml_backend_meta_free,
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index cb6c9e0ee2..a4afa2f387 100644
+index 7f3ce3749c..f318bb1021 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -1616,6 +1616,7 @@ struct ggml_backend_sched_split {
@@ -624,7 +623,7 @@ index cb6c9e0ee2..a4afa2f387 100644
              } else {
                  ggml_backend_synchronize(split_backend);
              }
-@@ -3969,7 +4062,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -3968,7 +4061,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
          // measured +25%).
          auto wait_before_overwrite = [&]() {
              if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -633,7 +632,7 @@ index cb6c9e0ee2..a4afa2f387 100644
              } else {
                  ggml_backend_synchronize(split_backend);
              }
-@@ -4055,23 +4148,17 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4054,23 +4147,17 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
                  return false;
              }
  
@@ -667,7 +666,7 @@ index cb6c9e0ee2..a4afa2f387 100644
                  ids_tensor->buffer != NULL && !ggml_backend_buffer_is_host(ids_tensor->buffer) &&
                  split_backend->iface.moe_cache_remap != NULL &&
                  split_backend->iface.moe_cache_remap(split_backend, input, input_cpy, ids_tensor, true) &&
-@@ -4246,6 +4333,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4245,6 +4332,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
              if (input_backend != split_backend && input_backend->iface.event_wait != NULL &&
                  sched->events[split_backend_id][sched->cur_copy] != NULL &&
                  !(input->buffer != NULL && ggml_backend_buffer_is_host(input->buffer))) {
@@ -675,7 +674,7 @@ index cb6c9e0ee2..a4afa2f387 100644
                  ggml_backend_event_record(sched->events[split_backend_id][sched->cur_copy], split_backend);
                  ggml_backend_event_wait(input_backend, sched->events[split_backend_id][sched->cur_copy]);
              }
-@@ -4270,7 +4358,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4269,7 +4357,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
              if (host_src && dev_dst && !host_large && split_backend->iface.set_tensor_async != NULL &&
                  split_backend->iface.event_wait != NULL) {
                  if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -684,7 +683,7 @@ index cb6c9e0ee2..a4afa2f387 100644
                  } else {
                      ggml_backend_synchronize(split_backend);
                  }
-@@ -4298,7 +4386,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4297,7 +4385,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
              if (!copied && (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy))) {
                  ggml_backend_synchronize(input_backend);
                  if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -693,7 +692,7 @@ index cb6c9e0ee2..a4afa2f387 100644
                  } else {
                      ggml_backend_synchronize(split_backend);
                  }
-@@ -4708,7 +4796,7 @@ static enum ggml_status ggml_backend_sched_compute_split(ggml_backend_sched_t sc
+@@ -4707,7 +4795,7 @@ static enum ggml_status ggml_backend_sched_compute_split(ggml_backend_sched_t sc
          // this split, the allocator may have reused buffer regions across splits
          if (split->n_inputs == 0 && st.prev_backend_id >= 0 && st.prev_backend_id != split_backend_id) {
              if (sched->events[st.prev_backend_id][sched->cur_copy] != NULL) {
@@ -702,7 +701,7 @@ index cb6c9e0ee2..a4afa2f387 100644
              } else {
                  ggml_backend_synchronize(sched->backends[st.prev_backend_id]);
              }
-@@ -4892,7 +4980,11 @@ static enum ggml_status ggml_backend_sched_compute_split(ggml_backend_sched_t sc
+@@ -4891,7 +4979,11 @@ static enum ggml_status ggml_backend_sched_compute_split(ggml_backend_sched_t sc
  
          // record the event of this split
          if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -715,7 +714,7 @@ index cb6c9e0ee2..a4afa2f387 100644
          }
  
          st.prev_backend_id = split_backend_id;
-@@ -4906,6 +4998,36 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -4905,6 +4997,36 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
      sched_moe_register_tables(sched, sched->splits);
      ggml_backend_sched_clear_input_events(sched);
      ggml_backend_sched_pipe_begin(sched);
@@ -752,7 +751,7 @@ index cb6c9e0ee2..a4afa2f387 100644
      ggml_backend_sched_compute_state st;
      for (int split_id = 0; split_id < sched->n_splits; split_id++) {
          enum ggml_status ec = ggml_backend_sched_compute_split(sched, split_id, st);
-@@ -4929,6 +5051,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -4928,6 +5050,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
      GGML_ASSERT(ggml_backend_dev_type(ggml_backend_get_device(backends[n_backends - 1])) == GGML_BACKEND_DEVICE_TYPE_CPU);
  
      struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
@@ -760,7 +759,7 @@ index cb6c9e0ee2..a4afa2f387 100644
  
      const char * GGML_SCHED_DEBUG = GGML_ENV_STR("GGML_SCHED_DEBUG");
      sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
-@@ -4942,6 +5065,19 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -4941,6 +5064,19 @@ ggml_backend_sched_t ggml_backend_sched_new(
  
      sched->n_backends = n_backends;
      sched->n_copies = parallel ? GGML_SCHED_MAX_COPIES : 1;
@@ -780,7 +779,7 @@ index cb6c9e0ee2..a4afa2f387 100644
  
      // initialize hash table
      // FIXME: needs to be size*2 to account for leafs (do it in graph_split instead)
-@@ -5621,6 +5757,10 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+@@ -5620,6 +5756,10 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
      }
  }
  
@@ -2917,7 +2916,7 @@ index a342e246a1..ad6cbed1e6 100644
                                               // mapping and every GPU read is served through the bounded
                                               // pinned host pool (MOE_HOST_POOL_MIB/FRAC).  Costs some prefill
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 14437b5d69..1cc1675c8b 100644
+index e91b0b205b..2d5016a525 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -2971,6 +2971,14 @@ bool llama_context::set_adapter_cvec(
@@ -3282,7 +3281,7 @@ index 365b37eb71..16bc80d2a6 100644
      // evictions.  `LLAMA_KV_POOL_STATS=1` makes it one line at teardown (never default-on: reading the
      // counters back synchronises the device).
 diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
-index e7b6f04251..d7599379ca 100644
+index c192b84e23..567e1e5dd2 100644
 --- a/src/llama-memory-hybrid-idx.cpp
 +++ b/src/llama-memory-hybrid-idx.cpp
 @@ -114,6 +114,9 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
@@ -3460,7 +3459,7 @@ index 2db38a64de..add206e310 100644
      // env: LLAMA_LAZY_READER_STATS
      ~llama_model_qwen4exp() override {
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 5f57f46d66..ee5b45a5b7 100644
+index b0ad6cb09e..7df8f63784 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -740,6 +740,14 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
@@ -3530,7 +3529,7 @@ index 86de6a4a7e..71e101e1e4 100644
                          invalid_param = true;
                          break;
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index de219d9279..57d32ec95a 100644
+index 3fa0439bc8..6dcd6dda29 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -1,3 +1,4 @@
@@ -3538,21 +3537,7 @@ index de219d9279..57d32ec95a 100644
  #include "server-context.h"
  #include <atomic>
  #include <thread>
-@@ -45,6 +46,13 @@
- #include <windows.h>
- #endif
- 
-+// LLAMA_SERVER_WHOLE_UBATCH_ONLY=1: a continuing hybrid prompt takes whole ubatches only even when that leaves it no room
-+// (the release rule since r540); default 0 falls back to the room left (see update_slots)
-+static bool server_whole_ubatch_only() {
-+    static const bool v = [] { const char * e = getenv("LLAMA_SERVER_WHOLE_UBATCH_ONLY"); return e != nullptr && atoi(e) != 0; }();
-+    return v;
-+}
-+
- constexpr int HTTP_POLLING_SECONDS = 1;
- 
- static common_speculative_output_limits server_output_limits(const common_params & params) {
-@@ -4703,6 +4711,25 @@ private:
+@@ -4852,6 +4853,25 @@ private:
          std::vector<server_slot *> generating;
          std::vector<server_slot *> drafting;
  
@@ -3578,7 +3563,7 @@ index de219d9279..57d32ec95a 100644
          // determine which slots are generating and drafting
          iterate(slots, [&](server_slot & slot) {
              if (slot.state != SLOT_STATE_GENERATING || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
-@@ -4728,7 +4755,7 @@ private:
+@@ -4877,7 +4897,7 @@ private:
                  const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
                  const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
  
@@ -3587,22 +3572,7 @@ index de219d9279..57d32ec95a 100644
  
                  if (n_draft_max > 0) {
                      GGML_ASSERT(slot.can_speculate());
-@@ -5461,6 +5488,14 @@ private:
-                                 ? (int32_t) n_ubatch
-                                 : (n_prompt_budget / (int32_t) n_ubatch) * (int32_t) n_ubatch;
-                             n_prompt_budget = std::min(want, (room / (int32_t) n_ubatch) * (int32_t) n_ubatch);
-+                            // local: with -b equal to -ub (production) another slot's decode tokens always leave less
-+                            // than one ubatch of room, so the whole-ubatch rule gives 0 and the prompt waits until no
-+                            // other slot generates (a long reply stalled a 35K-token prompt behind it).  Take the room
-+                            // left instead -- the cut before r540; the solo-segmentation guarantee is then lost only
-+                            // for a prompt that shares its batch.  LLAMA_SERVER_WHOLE_UBATCH_ONLY=1 keeps the release rule.
-+                            if (n_prompt_budget == 0 && room > 0 && !server_whole_ubatch_only()) {
-+                                n_prompt_budget = std::min<int32_t>(prompt_budget[slot.id], room);
-+                            }
-                         }
-                     }
- 
-@@ -5502,7 +5537,16 @@ private:
+@@ -5659,7 +5679,16 @@ private:
                          slot.prompt.tokens.push_back(cur_tok);
  
                          // break at the last user message, or at user messages at least min step past the last checkpoint
