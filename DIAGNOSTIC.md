@@ -500,6 +500,7 @@ both weight classes) and `LLAMA_HC_MIX_PLANAR` (the planar output, both ops).  G
 | `LLAMA_KQ_MASK_DERIVED_MULTISEQ` | **on** | kill-switch | `0` restores the single-sequence rule: a ubatch holding several sequences takes the packed mask and re-reserves it.  On, sequence `k` of the ubatch has its cells and window shifted by `k * 2^23`, so one predicate keeps each token inside its own sequence's range.  Taken only with one KV stream, more than 32 tokens, every token in exactly one sequence, no cell carrying two of the batch's sequences, and every position below `2^23`; otherwise it latches and re-reserves once, so nothing grows mid-run.  **A/B reference arm** (`gate-prefill-logits.sh --ab "LLAMA_KQ_MASK_DERIVED_MULTISEQ=0"` measures 0.000000 / 100.000 %). |
 | `LLAMA_KQ_MASK_DERIVED_REUSE` | **on** | kill-switch / A/B | Whether the derived mask input may be reused when the graph's memory context wraps the attention cache it was built from (every Qwen3.x hybrid).  `0` restores the pre-r164 rejection, under which **every** single-sequence batch of more than 8 tokens rebuilt its graph (a long n-gram draft's verification, or an MTP verify at `--spec-draft-n-max >= 8`).  Reuse only — no arithmetic, no kernel; text and acceptance are byte-identical on and off.  iSWA keeps rejecting in both arms. |
 | `LLAMA_KQ_MASK_PACKED_RESERVE` | unset = auto | **A/B arm / safety valve** | Whether `sched_reserve()` sizes the compute buffers for the **packed** mask.  Auto reserves it for an alibi model, a context whose multi-sequence batches the derived form cannot serve, and an M-RoPE model that can actually receive 2-D positions; a **text-only** M-RoPE context therefore reserves the much smaller derived layout.  `1` = always reserve the packed mask for an M-RoPE context (the exact A/B base); `0` = never (derived only, growth path as the fallback).  Allocation sizes only. |
+| `GGML_CUDA_QSA_SCORE_WARP` | **on** | **A/B / kill-switch** | `0` sends the derived-cache pool rows back through the 256-thread `indexer_score_kernel` (one block per row) instead of the warp-per-row `indexer_score_derived_kernel`; the two are byte-identical (mean KLD 0.000000 / max 0.000060 run floor / same-top-p 100.000 % on Qwen4-35B-A3B at ctx 8192, W=4). Default on; the A/B arm for the derived-row kernel of the verify-band fused score (r543, PR #510). |
 | `GGML_CUDA_QSA_SCORE_LOG` | off | **diagnostic** | `1` prints one `indexer-score: fused-score launched …` line on stderr for the first 4 launches of the fused indexer-score op, and the same for the derived-cache fill.  The sparse QSA decode arm is env-forced and both ops are device-only, so a re-derivation that stops building the node is silent.  stderr, so it can never perturb the generated text; `scripts/gate-qwen4exp-quant-coherence.sh` section E asserts ≥ 1 line on the sparse arm and 0 on both the chain arm and the dense arm, so the census's sensitivity is proved every run. |
 | `GGML_QSA_TOPK_REGULAR` | **on** | kill-switch | `0` sends the QSA indexer top-k back to the cell-level block path.  The regular-layout fast path (one stream, derived visibility, a cache in position order) is validated by a device-side check kernel on every call; the fast path is bit-identical by construction and counts per BLOCK instead of per cell.  A cache that is not position-ordered DECLINES the check and takes the cell-level path, so the arm is inert rather than wrong there.  Gate `scripts/gate-qsa-topk-regular.sh`. |
 | `GGML_QSA_TOPK_REGULAR_LOG` | off | **diagnostic** | `1` prints one `indexer-topk regular: …` line on stderr per launch for the first 4, because the fast path's fallback is SILENT — a cache that stops being position-ordered takes the cell-level path and every text gate stays green while the whole win is gone.  The verdict is a device flag mirrored to mapped pinned memory by the check kernel itself (part of a captured graph, where a host sync is not legal), so the line reports the launch BEFORE it.  0 lines on a `TOPK_REGULAR=0` arm proves the census sensitive. |
@@ -2687,4 +2688,29 @@ unfolded chain.
 `GGML_CUDA_GDN_NG_LOG=1` (§49) still proves the GDN launch produced the gated norm.  Gate:
 `scripts/gate-gdn-verify-folds.sh` (gate 70) -- the Qwen4 census and every kill-switch stand-down, the same-seed
 MTP text across default and all-off, and the Flash-Next F32 arms on 2 devices.
+
+## 63. The server text-reuse splice (`LLAMA_SERVER_TEXT_REUSE`) — block `0016`, r544
+
+When a client sends a generated turn back as text, the server tokenizes it canonically, but the model may have
+sampled a different BPE split of the same bytes (`chunkZ`+`Near` vs `chunk`+`ZN`+`ear`).  The token prefix then
+ends inside the turn, and a hybrid/recurrent model falls back to the checkpoint before it and re-reads the whole
+turn.  `align_task_tokens()` in `tools/server/server-context.cpp` walks the idle slot's cached tokens over the
+request's bytes and splices the slot's tokens up to the last point that is also a token boundary of the request;
+a special token on either side must be the same token id at the same byte offset, and media in the suffix is
+skipped.  The splice runs only for `SERVER_TASK_TYPE_COMPLETION` / `INFILL` tasks with `cache_prompt` enabled, an
+idle lora-compatible slot that slot selection can actually pick, and a request whose token array validates
+first; `n_cmpl` children inherit the parent's spliced tokens and recomputed `message_spans`.
+
+| variable | default | class | what it does |
+|---|---|---|---|
+| `LLAMA_SERVER_TEXT_REUSE` | unset / `1` = on | **kill-switch / A/B** | `0` disables the byte-walk splice and restores token-prefix-only matching (the pre-r544 behaviour).  Any other non-zero value leaves it on.  It changes no arithmetic for a given token sequence, but a warm re-send may evaluate the slot's cached token split instead of the canonical one (which is the point).  Census: `-lv 4` INFO `text reuse: token prefix <p> -> <q> of <c> cached (prompt <n> -> <m> tokens)`; no line means no splice ran. |
+
+**Gate.**  `scripts/gate-server-text-reuse.sh` (gate 71): the default arm evaluates only the new tail and logs the
+splice while `LLAMA_SERVER_TEXT_REUSE=0` re-evaluates the full prompt; the special-token guard does not splice
+past a plain-text `<tool_call>`; `cache_prompt:false` keeps the canonical tokenization, greedy text and first-token
+logprob independent of idle slot state; an out-of-range token id returns HTTP 400 and leaves the server alive;
+the `n_cmpl:2` child path completes; a 2-slot `--no-kv-unified` arm splices only for the selected/pinned slot and
+not for a pin to another slot; concurrent two-slot and 4-slot `--kv-unified` requests all answer with a clean log;
+and an mmproj server still reuses text (the earlier `has_mtmd` early return disabled it for every prompt) while a
+real image request is served.
 

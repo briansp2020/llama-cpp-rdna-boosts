@@ -1,17 +1,17 @@
 {
-  "release": "v20-8e821c729-r542",
+  "release": "v20-8e821c729-r545",
   "base": "8e821c729",
   "base_tree": "746e9b3cf33c7fad20f3edc973d054c0e70f936f",
   "n_blocks": 20,
   "n_default": 21,
   "n_temporary": 1,
   "n_optional": 0,
-  "tip": "e67e6526c",
-  "tree": "a345d810baeaff9003d4f1e342f950b18703a34b",
+  "tip": "5c0a68813",
+  "tree": "263860adbb3ed340387c919573c44a448387682d",
   "optional_tree": "",
   "all_patch": {
     "name": "rdna-boosts-all.patch",
-    "sha256": "534658ba7bcaf2023742dd2d31df719598402d0c1a362fcb88289ea5b043ba3f"
+    "sha256": "6f7f4b3026d4722fb54c69415599b737f3c3623ee4995bd2e300e2070685f945"
   },
   "patches": {
     "0000-rdna-boosts-block-0000-foundational-iface-op-subtype.patch": "7970489ecf0ed7c9dced02a9d492ee4f16e86835fa1410702f4bfc15cbdc7d5a",
@@ -26,15 +26,15 @@
     "0009-rdna-boosts-block-0009-TQ1_0-TQ2_0-ternary-weights-o.patch": "e3f657b18da78a8bb74c4fe6dfd8623daedd97ecbdcd0b875990876391e08408",
     "0010-rdna-boosts-block-0010-the-qwen4exp-hyper-connection.patch": "ad4aed0d48ccb577a8cb62ae11e526ad26460fd2e4e1304b508f384769b23498",
     "0011-rdna-boosts-block-0011-the-fusion-extension-the.patch": "42bc3ae4f79595f324138ef9b59c38c65de1d9568875bf28cad154c9a488d7e9",
-    "0012-rdna-boosts-block-0012-the-model-loader-graph-contex.patch": "b273a2af7ecedde0fa1dcfbe271ca4373acb422f4b751709af0237d3e8cdea75",
-    "0013-rdna-boosts-block-0013-the-MTP-draft-family-adaptive.patch": "010fcff1c1aa57be2cd6289e22d3fe6b7c80c86df7ae0daaeec8b2ba3ce98fb4",
-    "0014-rdna-boosts-block-0014-the-streamed-KV-the-growable.patch": "bd329ac9dd80b8e782866d620ec619b521014ea70d31d67c7f63ec3502910fe0",
-    "0015-rdna-boosts-block-0015-the-UMA-GTT-expert-store-and.patch": "00a5edad96c7fb376eb5efcce82cc29ea200d92c52a81e12edd503fdeb5eb989",
-    "0016-rdna-boosts-block-0016-the-server-prompt-admission.patch": "459dc5facda563949529105a6676bff693c2eb87fcb01253e8ca45d1fc448bcd",
-    "0017-rdna-boosts-block-0017-the-CLI-args-surface-the-two.patch": "217d460ae024a050caf45a30ea65ce7803343fd31c9d221797054e5af504c15a",
-    "0018-rdna-boosts-block-0018-the-model-scan-data-a-loader-.patch": "55e311221126d6f919c515078b9be31b1cac5e8966fabd5489ebf530167a23f2",
-    "0019-rdna-boosts-block-0019-two-lane-prefill-for-a-draft-.patch": "ef26172d338e692d9db7c84ec78c1d690473bfa8f4e54e43204a8af850885d27",
-    "0300-rdna-boosts-block-0300-TEMPORARY-sm-relaxed-tensor.patch": "2c877480587f179809827a3c06879fe2cf2900cd030300010f76169fe6e871d7"
+    "0012-rdna-boosts-block-0012-the-model-loader-graph-contex.patch": "d3110cfbf685165de068a416c2543791e48bd13f0475b7f5c7255ca67df525ac",
+    "0013-rdna-boosts-block-0013-the-MTP-draft-family-adaptive.patch": "f7f3c82ee85f4984d4d3fc4a0de71cd588c4d6505db30166139abfe4c5b99160",
+    "0014-rdna-boosts-block-0014-the-streamed-KV-the-growable.patch": "45d2afb3aa824a8fa6a2c7e63988f74dbf2cb38ba27585e4c5245dd143e915d6",
+    "0015-rdna-boosts-block-0015-the-UMA-GTT-expert-store-and.patch": "105aa4eeeef93aee7dcb7f79876daf8b69e8016f1cc2bb46ff11fc4b1ef91077",
+    "0016-rdna-boosts-block-0016-the-server-prompt-admission.patch": "73ae135da7b37ca4e0fb6764b31214c7372fb6fd1d953d7979242b600e147179",
+    "0017-rdna-boosts-block-0017-the-CLI-args-surface-the-two.patch": "3b04407b9edc311c8f83ed72fb8002ede1a20db1aeb77e5f4ce53266f18afe90",
+    "0018-rdna-boosts-block-0018-the-model-scan-data-a-loader-.patch": "2b04169fdbc47f4152608aa0660d643ae07b9e1e6061869e38b0d6a79aacef42",
+    "0019-rdna-boosts-block-0019-two-lane-prefill-for-a-draft-.patch": "0c48a1d909cbac071c8f6a700276cb4acf3f98864dd1b0480ddd62587db4fbe7",
+    "0300-rdna-boosts-block-0300-TEMPORARY-sm-relaxed-tensor.patch": "e724af2da96d82162bc2745dc501dd25538dfbd62a4f7c4d78720bb0942cedf5"
   },
   "optional": {}
 }
