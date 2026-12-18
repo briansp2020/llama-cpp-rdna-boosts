@@ -353,6 +353,11 @@ bool llama_kv_cache::can_compact(llama_seq_id seq_id) const {
         return false;
     }
 
+    // already compact (every launch of a solo slot checks this): the checks below all hold
+    if (seq_is_compact(seq_id, n)) {
+        return true;
+    }
+
     // every cell of the sequence must belong to it alone and sit below the parked region
     for (const auto & [pos, i] : sp) {
         GGML_UNUSED(pos);
@@ -371,6 +376,10 @@ bool llama_kv_cache::can_compact(llama_seq_id seq_id) const {
     return true;
 }
 
+bool llama_kv_cache::seq_is_compact(llama_seq_id seq_id, uint32_t n) const {
+    return v_cells[0].seq_is_compact(seq_id, n);
+}
+
 bool llama_kv_cache::seq_compact(llama_seq_id seq_id) {
     if (!can_compact(seq_id)) {
         return false;
@@ -380,6 +389,11 @@ bool llama_kv_cache::seq_compact(llama_seq_id seq_id) {
     const auto & sp = cells.seq_pos_get(seq_id);
     const uint32_t n = sp.size();
     if (n == 0) {
+        return true;
+    }
+
+    // the identity layout: nothing to move (the general check below walks the position set)
+    if (seq_is_compact(seq_id, n)) {
         return true;
     }
 

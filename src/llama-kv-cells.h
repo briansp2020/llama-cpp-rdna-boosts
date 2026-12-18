@@ -460,6 +460,23 @@ public:
         return seq[i].test(seq_id);
     }
 
+    // cells [0, n) hold seq_id alone in position order, i.e. seq_pos_get(seq_id) is {(pos[i], i) : i < n} when it
+    // has n entries: one pass over the cell arrays instead of a walk of the position set
+    bool seq_is_compact(llama_seq_id seq_id, uint32_t n) const {
+        if (n > pos.size()) {
+            return false;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            if (is_empty(i) || !seq_has(i, seq_id) || seq_count(i) != 1) {
+                return false;
+            }
+            if (i > 0 && pos[i] <= pos[i - 1]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // the (pos, cell) pairs of sequence seq_id, ordered by position
     const std::set<std::pair<llama_pos, uint32_t>> & seq_pos_get(llama_seq_id seq_id) const {
         assert(seq_id >= 0);

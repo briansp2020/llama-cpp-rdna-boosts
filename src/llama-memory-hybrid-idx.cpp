@@ -531,6 +531,8 @@ void llama_memory_hybrid_idx::state_read(llama_io_read_i & io, llama_seq_id seq_
             // a restore that rewrites cells does it behind the pool layout's back
             if (!sinfos_attn.empty()) {
                 mem_idx_stale_set(seq_id, 0);
+                // the derived pool rows were computed from the cells' old contents
+                pool_invalidate_all();
             }
         }
 
@@ -589,7 +591,22 @@ bool llama_memory_hybrid_idx::attn_idx_in_step(llama_seq_id seq_id) const {
     }
 
     for (llama_seq_id s = 0; s < LLAMA_MAX_SEQ; ++s) {
-        if (cells_attn.seq_pos_get(s) != cells_idx.seq_pos_get(s)) {
+        const auto & sp_attn = cells_attn.seq_pos_get(s);
+        const auto & sp_idx  = cells_idx.seq_pos_get(s);
+        if (sp_attn.size() != sp_idx.size()) {
+            return false;
+        }
+        // both compact in [0, n): the sets are {(pos[i], i) : i < n}, so comparing positions compares the sets
+        const uint32_t n = sp_attn.size();
+        if (n > 0 && cells_attn.seq_is_compact(s, n) && cells_idx.seq_is_compact(s, n)) {
+            for (uint32_t i = 0; i < n; ++i) {
+                if (cells_attn.pos_get(i) != cells_idx.pos_get(i)) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        if (sp_attn != sp_idx) {
             return false;
         }
     }
@@ -662,6 +679,12 @@ bool llama_memory_hybrid_idx::seq_compact(llama_seq_id seq_id) {
     }
     if (!attn_idx_in_step(seq_id) || !mem_idx->can_compact(seq_id)) {
         return false;
+    }
+    // both caches already compact (the usual launch of a solo slot; attn_idx_in_step says they hold the same cells):
+    // nothing moves, so the pool layout and the derived pool rows stay valid
+    const uint32_t n = get_mem_attn()->get_cells(seq_id).seq_pos_get(seq_id).size();
+    if (n == 0 || (get_mem_attn()->seq_is_compact(seq_id, n) && mem_idx->seq_is_compact(seq_id, n))) {
+        return true;
     }
     if (!get_mem_attn()->seq_compact(seq_id)) {
         return false;

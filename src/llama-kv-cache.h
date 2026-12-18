@@ -186,6 +186,10 @@ public:
     bool can_compact(llama_seq_id seq_id) const;
     bool seq_compact(llama_seq_id seq_id);
 
+    // cells [0, n) hold seq_id alone in position order (the layout seq_compact produces): one pass over the cell
+    // arrays instead of walks of the position set; n is the sequence's cell count
+    bool seq_is_compact(llama_seq_id seq_id, uint32_t n) const;
+
     // whether this cache supports parking at all: one stream, cells it does not share, V not transposed, no sliding window
     bool can_park() const;
     void seq_add (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1, llama_pos shift) override;
