@@ -16,6 +16,193 @@ index below.  That is the whole roll-over: one move, one row.
 A reference written `WORKLOG.md` 261124.012 means entry `261124.012` — it is in this file if it is today's,
 otherwise look its day up in the index.
 
+## 261217.021 (r551) -- Clef-2 validation retired TODO #478: derive the QSA kpool fields for clef-2, give the no-memory GDN zero state a head split, and mirror the clef lexical output weight, blocks `0000` + `0012`
+
+**What was found.**  The first Clef-2 GGUF on this box (`/llm/models/Clef-2/Q4_K_M/Clef-2-Q4_K_M.gguf`)
+did not load on r550: `src/models/clef2.cpp` asserted `hparams.indexer_kpool > 0` because the delivery's
+cached-QSA rewrite of `qwen4exp` (r451 block `0012`) dropped upstream's derivation of the kpool layout
+fields, while clef-2's no-memory graph is upstream's kpool form.  After deriving them, `-sm tensor` hit two
+more meta-split asserts: the no-memory GDN zero state was `MIRRORED` while q/k/v/g/beta split on the head axis
+(`handle_gated_delta_net` `src_ss[5]` assert), and `output.weight` (the clef head's lexical embedding table
+read by `GET_ROWS`, not an LM head) was placed on the LM-head axis-1 split.
+
+**What landed.**  Block `0012`: `llama_model_clef2::load_arch_hparams` derives `indexer_kpool`/`_row`/
+`_by_order`/`_select_tail` from `dsv4_compress_ratios` (one shared ratio > 1 dividing `indexer_top_k`) without
+changing the delivery qwen4exp cached-QSA path; the no-memory GDN zero state in `qwen4exp.cpp` and the clef
+backbone's analogous state in `clef.cpp` are built from a 2-D `[n_embd_s, n_seqs]` template named
+`cache_s_l%d` and reshaped 4-D, so the tensor split policy gives every device its head slice.  Block `0000`:
+`output.weight` is mirrored for `LLM_ARCH_CLEF`/`LLM_ARCH_CLEF2`.  Blocks `0001`-`0011` and `0013`-`0300`
+replay strictly; 21 default patches, no block added.
+
+**Validation here (tree `9361097f5c14fa28a1c5788d1a18365171f092aa`, derived tip `859a17783`; gfx1201, ROCm
+10.2).**  Clef-2 Q4_K_M `llama-server` `/v1/systemone` on 3 GPUs `-sm tensor` read one identical response
+across 3 fresh processes (sha256 `630b1d9141de5f5cdfdd68fce28ed1c5bbc9f1dfe4ad84bb6e53412403b153e9`;
+route=billing confidence 0.997728, urgency 2.317328, angry 0.709861, 330 input tokens), with `-sm layer`
+(0.997834 / 2.316681 / 0.700412) and 2-GPU `-sm tensor` (0.997658 / 2.286537 / 0.711473) agreeing closely;
+`gate-qsa-multiseq-purity.sh` PASS 21/21; `gate-qwen4exp-quant-coherence.sh` PASS (IQ4_NL `df389355f5e8`,
+IQ4_XS `98c1b39a5be8`, sparse fused == chain `13406dc51399`, dense `3098a0b3693c`); `test-backend-meta-plan`
+32/32; `test-llama-archs -a clef2` executes no test (all SKIP); coherence Qwen3.5-4B Q8_0 seed 42 n20
+`1c5d32ac537d` / n24 `7e6229b260f6` on 3-GPU tensor; `validate-set.sh` PASS (strict 21/21 fresh tarball, tree
+match, closure 0, syntax 66, credit 57 handles / 162 rows / 0 debt, rung 0 unexplained); whole-set
+`~/bin/build-llama-rocm` `all` build rc 0; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; GPU journal
+and arm logs clean.  Evidence recorded in the ledger for the tree.  TODO #478 retired.
+
+Record: `patches/README.md` 261217.021; `INVARIANTS.md` r551; `archive/work/clef2-validation-r551/`.
+
+## 261217.020 (r550) -- release actions: tag `v20-c4b6890f8-r550`, delivery push, fork re-cut (tip `8bdbfb99d`, tree `ecd2845a`)
+
+**What was published.**  The r550 fold commit `4be659ce` (tree `ecd2845a744a5ed0cde93f2be67d641479052b5c`,
+`validate-set.sh` PASS) carries `release.json` `release=v20-c4b6890f8-r550` (base `c4b6890f8`, base_tree
+`01be837a958aa01f008cc1a8e4cd44f7a7b6775f`, 20 official + 1 temporary = 21 default, 0 optional, derived tip
+`8bdbfb99d`, tree `ecd2845a744a5ed0cde93f2be67d641479052b5c`).  Annotated tag **`v20-c4b6890f8-r550`** was
+placed on `4be659ce` and pushed with `main` to `origin` (`github.com:stew675/llama-cpp-rdna-boosts`); `main` fast-
+forwarded `6bb32458..4be659ce` and the tag ref resolves at `52e47780`.  The personal fork's `rdna-boosts` branch
+was re-cut at `.base` (`c4b6890f8`) by `scripts/fork-refresh.sh --push --yes`: strict 21/21 apply, applied tree
+`ecd2845a744a5ed0cde93f2be67d641479052b5c` == `release.json`, deterministic tip `8bdbfb99d`; the force-with-lease
+push replaced `2d6bb505f` and `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` matches.
+
+**Container images.**  The `radiance` container watcher polls for the tag and builds the ROCm 10.2 images off-
+host; `scripts/build-containers.sh --verify-only` read 3/6 tags present and the three r550 tags missing
+(`full-rocm-10.2-v20-c4b6890f8-r550`, `rocm-10.2-v20-c4b6890f8-r550`, module coverage; moving tags still on the
+previous release digest `sha256:66e1d4df13da`) -- re-run `--verify-only` once the worker reports.
+
+## 261217.019 (r550) -- pre-existing `GGML_CUDA_GRAPH_OPT=1` segfault fixed: base-relative `is_valid()`, branch-stream fork wait and cross-stream pair-fusion guards, blocks `0000` + `0003` + `0007` + `0011` + `0016`
+
+**What landed.**  The pre-existing gate-graph-opt-streams failure recorded in 261217.017/261217.018 is fixed in
+blocks `0000`, `0003`, `0007`, `0011` and `0016` (21 default patches, no new block; those blocks amended,
+the others replayed strictly).  `ggml/src/ggml-cuda/graph.cuh`: `ggml_cuda_concurrent_event::is_valid()` indexes
+`write_ranges` relative to `GGML_CUDA_STREAM_BRANCH_BASE` with a range assert and uses the same base for the
+self-skip test -- the r251 fix was lost at the r278 re-base, and `stream - 1` wrote out of bounds with the 5..7
+branch mapping (the SIGSEGV in `std::sort` inside `is_valid()`).  `ggml/src/ggml-cuda/ggml-cuda.cu`:
+`try_launch_concurrent_event()` waits on branch streams `GGML_CUDA_STREAM_BRANCH_BASE + i`, not copy streams
+1..n_streams (the join event record already used the base).  `ggml/src/ggml-cuda/mmvq.cu`:
+`ggml_cuda_mul_mat_row_concat_try_fuse` and `ggml_cuda_mul_mat_dual_output_try_fuse` decline while
+`stream_context().concurrent_events` is non-empty, because their pair can fuse V (stream 6) and K (stream 7)
+projections across concurrent branch streams and run the fused launch on only one of them.  The same guard is
+carried on the other independent pair fusions that can share an input across branches: the Q8_0 and BF16
+gate/beta pairs (`mmvq.cu`, `mmvf.cu`), the MMQ matmul pair (`mmq.cu`), the GDN epilogue pair
+(`ggml-cuda-gdn-arms.cu`), the L2-norm view pair (`norm.cu`), and the TQ matmul pair, gate+up pair,
+RMS_NORM+SCALE view pair and L2-clip K/V fold (`ggml-cuda-try-fuse.cu`).  Default path (`GGML_CUDA_GRAPH_OPT`
+unset, no concurrent events) is unchanged.
+
+**Diagnosis.**  Reproduced on r549/r548: `text_opt1` exit 139 in `is_valid()`, census still printed the 5..7
+branch range.  gdb showed the write into the `write_ranges` vector from `stream - 1` with stream 5.  After the
+base-relative fix the arm ran but text was nondeterministic (135/137/146/149/158 chars across fresh processes);
+tracing fused nodes found the fork wait still on copy streams 1..3 and the V/K row-concat/dual-output pair
+fused across streams 6 and 7 (the only cross-stream fusions in the decode graph).  With all three fixed, the
+opt=1 text is deterministic and equals unset.
+
+**Where it landed / tree.**  Tree `ecd2845a744a5ed0cde93f2be67d641479052b5c`, derived deterministic tip
+`8bdbfb99d`; `release.json` re-derived to `v20-c4b6890f8-r550`; `validate-set.sh` PASS (strict 21/21 fresh
+tarball, tree match, closure 0, syntax 66, credit 57 handles / 162 rows / 0 debt, rung 0 unexplained).  No tag,
+push or release action was performed (maintainer authorization gate).
+
+**Validation here (tree `ecd2845a744a5ed0cde93f2be67d641479052b5c`; gfx1201, ROCm 10.2).**
+`scripts/gate-graph-opt-streams.sh` PASS with GPU fault scan: unset == opt=1 `147 chars sha=b065f37593b3`,
+census `fork attn_norm-31, 3 branches -> branch streams 5..7; copy streams 1..4 are reserved (copy_stream() =
+1)`; coherence Qwen3.5-4B Q8_0 seed 42 n20 `1c5d32ac537d`, n24 `7e6229b260f6` on default and `GRAPH_OPT=1`,
+n32 `b065f37593b3`; whole-set `~/bin/build-llama-rocm` `all` build rc 0; `check-shlib-symbols.sh` 16/16;
+`check-gen-docs.sh` OK; `validate-set.sh` PASS; GPU journal and gate logs clean.  Evidence recorded in the
+ledger for the tree: `gate-graph-opt-streams`, `validate-set`, `check-shlib-symbols`, `check-gen-docs`, `build`,
+`coherence`, `gpu-faults`.
+
+Record: `patches/README.md` 261217.019; `INVARIANTS.md` r550; `archive/work/graph-opt-branch-streams-r550/`.
+
+## 261217.018 (r549) -- release actions: tag `v20-c4b6890f8-r549`, delivery push, PR #550 closed as folded, fork re-cut (tip `2d6bb505f`, tree `7170cd0a`)
+
+**What was published.**  `release.json` re-derived to `release=v20-c4b6890f8-r549` (base `c4b6890f8`, base_tree
+`01be837a958aa01f008cc1a8e4cd44f7a7b6775f`, 20 official + 1 temporary = 21 default, 0 optional, derived tip
+`2d6bb505f`, tree `7170cd0a79d3955ffe0444494b392e0e38d0dcaa`), committed `35c779b2`; `validate-set.sh` **PASS**;
+annotated tag **`v20-c4b6890f8-r549`** placed on `35c779b2` and pushed with `main` to `origin`
+(`github.com:stew675/llama-cpp-rdna-boosts`).  The tag-triggered `Release patch set` and `Validate delivery set`
+workflows were triggered on that commit.  The personal fork's `rdna-boosts` branch was re-cut at `.base`
+(`c4b6890f8`) by `scripts/fork-refresh.sh --push --yes`: strict 21/21 apply, applied tree
+`7170cd0a79d3955ffe0444494b392e0e38d0dcaa` == `release.json`, deterministic tip
+`2d6bb505f81e38927fcaae9efed0aad32f8de364`; `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha`
+reads the same (lease replaced `64d51e24a`).  PR #550 was answered with the assessment/fold notes and closed as
+folded; the submission is archived at `archive/work/mmb-act-cache-stream-subnormal-r549/`.
+
+**Container images.**  The `radiance` container watcher polls for the tag and builds the ROCm 10.2 images off-host;
+`scripts/build-containers.sh --verify-only` at release-action time read 3/6 tags present and the three r549 tags
+missing (`full-rocm-10.2-v20-c4b6890f8-r549`, `rocm-10.2-v20-c4b6890f8-r549`, module coverage; moving tags still on
+the previous release digest, sha `07ec90db19cc`) — re-run `--verify-only` once the worker reports.
+
+## 261217.017 (r549) -- PR #550 folded: MMB activation-cache stream keying, overlap invalidation and subnormal quantizer guard, block `0006`
+
+**What landed.**  Contributor PR #550 (`@zhq445078388`, register in `CONTRIBUTORS.md`) is folded into block `0006`
+(no new block; 21 default patches unchanged in count).  `ggml/src/ggml-cuda/mmb.cu` (+295/-124 vs r548) keys
+`g_mmb_fp8_act` (the shared Q8_1-PER32 / FP8 / I8-FWHT256 activation cache) by `(ctx, ctx.curr_stream_no)`; an MMB
+op writing `dst`/`glu` and a buffer/range invalidation mark overlapping entries stale across streams, with foreign
+streams zombie-marked only (never `pool_stack_kill`ed from another stream) and reclaimed on their owning stream's
+next acquire or at graph end/teardown.  `mmb_fp8_act_root()` walks only view/no-op wrappers, `mmb_tensor_span_bytes()`
+adds a saturating dim0-stride-aware span, `g_mmb_fp8_act_nonempty` resets with the map, and
+`mmb_q80_quant_act_kernel` guards `amax >= 127.0f * FLT_MIN` so `d_inv`/`d` stay finite normal and the
+`float -> int8` conversion never sees `Inf`/`NaN` (bit-identical to stock MMQ above the threshold).  The fold
+corrected the subnormal guard's in-code comment to state the actual defect (undefined conversion, not an
+observable NaN — the old `d` was already 0); blocks `0007`-`0300` replay strictly and no block is added.
+
+**Assessment and corrections.**  The cache hardening is sound and matches the repo's existing per-stream caches
+(`q8_1_cache_get`, the BF16 producer cache), but the submission's reachability claim is overstated: `two-lane-prefill`
+shares each backend's in-order stream and does not rotate `curr_stream_no`; branch streams exist only under the
+opt-in `GGML_CUDA_GRAPH_OPT=1` scheduler, and its fork/join optimizer only builds concurrent events for single-token
+(`ggml_nrows(node) <= 1`) graphs while these MMB activation paths require `T >= 128`.  The change is therefore
+defensive hardening and moves no default-path arithmetic.  The subnormal guard is real but prevents UB, not a NaN
+output (the old block scaled by `d = 0`), and stock `quantize_mmq_q8_1` has no guard, so the bit-exact parity holds
+above the threshold only.  The submission's `test-backend-ops MUL_MAT` 3042/3042 (with its Windows-only outlier and
+subnormal cases) is their Windows ROCm 7.2 count; this box reads 3068/3068.  Their Windows/2x R9700 arms are theirs.
+
+**Where it landed / tree.**  Block `0006` amended in the working chain; blocks `0007`-`0300` replayed strictly; tree
+`7170cd0a79d3955ffe0444494b392e0e38d0dcaa`, derived deterministic tip `2d6bb505f`; `release.json` re-derived to
+`v20-c4b6890f8-r549`.
+
+**Validation here (tree `7170cd0a79d3955ffe0444494b392e0e38d0dcaa`; gfx1201, ROCm 10.2 unless noted).**  Coherence
+Qwen3.5-4B Q8_0 seed 42 n24 `7e6229b260f6` on 1/2/3 GPUs `-sm tensor`, n20 `1c5d32ac537d`; prefill logits canonical
+**0.000017 / 99.922 %** and 3-GPU `-sm tensor` **0.000564 / 98.794 %** (unchanged from r548);
+`gate-mmb-i8.sh --skip-kld` PASS (14 passed / 0 failed / 4 skipped; default `f89b858b7fbd`, `I8=1` census
+`gemms=396 glu_pairs=63 act_cvt=253 act_hit=80`); `gate-mmb-fp8.sh --skip-kld` PASS (default `97799798a6b1`,
+`FP8=1` census `gemms=1188 glu_pairs=189 act_cvt=759 act_hit=240`); `test-backend-ops -b ROCm0 -o MUL_MAT`
+**3068/3068 PASS**; gfx1100 (`fingon`) and gfx1151 (`halo`) `all` builds rc 0 with 0 `mmb.cu` warnings, Qwen3.5-9B
+Q8_0 seed 42 n24 `0fcee4c7c9cb` on all three arches and default == `GGML_CUDA_MMB_Q80_I8=0` on both remote arches.
+
+**Gates on tree `7170cd0a79d3955ffe0444494b392e0e38d0dcaa`.**  `validate-set.sh` **OK** (strict 21/21 fresh
+tarball, tree match, closure 0, syntax 66 == ratchet, credit clean, rung 0 unexplained); whole-set `all` build clean;
+`check-shlib-symbols.sh` **16/16**; `check-gen-docs.sh` OK; `gate-optional-build.sh` SKIP (0 optional);
+`build-containers.sh --check-module --force` covers all 11 image arches; GPU fault scan clean.
+
+**Unrelated pre-existing observation.**  `scripts/gate-graph-opt-streams.sh` fails on the r548 baseline tree as well
+as the folded tree (`GGML_CUDA_GRAPH_OPT=1` segfaults in `ggml_cuda_concurrent_event::is_valid()` via
+`ggml_cuda_graph_evaluate_and_capture`); this change does not touch the stream layout or the concurrent-event
+scheduler and does not fix it.  No TODO filed (needs the maintainer's decision).
+
+Record: `patches/README.md` 261217.017; `INVARIANTS.md` r549; `CONTRIBUTORS.md` (PR #550);
+`archive/work/mmb-act-cache-stream-subnormal-r549/`.
+
+## 261217.016 (r548) -- release actions: tag `v20-c4b6890f8-r548`, delivery push, PR #546 closed as folded, fork re-cut (tip `64d51e24a`, tree `2b71fc21`)
+
+**What was published.**  `release.json` re-derived to `release=v20-c4b6890f8-r548` (base `c4b6890f8`, base_tree `01be837a958aa01f008cc1a8e4cd44f7a7b6775f`, 20 official + 1 temporary = 21 default, 0 optional, derived tip `64d51e24a`, tree `2b71fc210005a35646e1ebed5e6d0e194c702c56`), committed `3924178d`; `validate-set.sh` **PASS**; annotated tag **`v20-c4b6890f8-r548`** placed on `3924178d` and pushed with `main` to `origin` (`github.com:stew675/llama-cpp-rdna-boosts`).  The tag-triggered `Release patch set` and `Validate delivery set` workflows were triggered on that commit.  The personal fork's `rdna-boosts` branch was re-cut at `.base` (`c4b6890f8`) by `scripts/fork-refresh.sh --push --yes`: strict 21/21 apply, applied tree `2b71fc210005a35646e1ebed5e6d0e194c702c56` == `release.json`, deterministic tip `64d51e24a64faf80155050455cb15e35132b55ef`; `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads the same (lease replaced `88d3012ea`).  PR #546 was answered with the assessment/fold notes and closed as folded; the submission is archived at `archive/work/meta-subgraph-boundary-r548/`.
+
+**Container images.**  The `radiance` container watcher polls for the tag and builds the ROCm 10.2 images off-host; `scripts/build-containers.sh --verify-only` at release-action time read 2/6 tags present and the four r548 tags missing (`full-rocm-10.2-c4b6890f8`, `full-rocm-10.2-v20-c4b6890f8-r548`, `rocm-10.2-v20-c4b6890f8-r548`, module coverage; moving tags still on the previous release digest) — re-run `--verify-only` once the worker reports.
+
+## 261217.015 (r548) -- PR #546 folded: Meta tensor-parallel subgraph-boundary collectives and non-contiguous mirrored async set, block `0016` + `0300`
+
+**What landed.**  Contributor PR #546 (`@zhq445078388`, register in `CONTRIBUTORS.md`) is folded into block `0016` (no new block; 21 default patches unchanged in count; block `0300` re-cut onto it).  `ggml/src/ggml-backend-meta.cpp`: removes the stale `#19378` host-leaf view early-continues (they skipped trailing nodes and aborted at `GGML_ASSERT(i_start == cgraph->n_nodes)` at `-sm tensor -ngl 20/24 -ncmoe 40/48`, and skipped `is_gather`), guards the host-buffer passthrough with `!ggml_backend_buffer_is_meta`, tracks per-subgraph reduction endpoints (`reduce_nodes`) instead of gating AllReduce on `i < n_subgraphs - 1` so a split ending on a `PARTIAL`/delayed-partial node AllReduces, asserts `n_nodes > 0` in `comm_allreduce`/`allreduce_fallback` and skips empty collective-only subgraphs, tracks per-tensor runtime `PARTIAL` sync state (`UNREDUCED`/`REDUCED` with an `nbtc` header snapshot on the Meta buffer context; delayed intermediates, reduce-scatter sources and pending endpoints marked `UNREDUCED`, flipped `REDUCED` only after AllReduce) so `split_plan()`/`all_gather()` accept `assume_sync = true` only for genuinely reduced tensors and abort loudly on unreduced partials/views, guards delay on `n_used == 1` and `GGML_TENSOR_FLAG_OUTPUT` (keeping mandatory `PER_DEVICE` MoE amax absorption), handles standalone/node-0/consecutive `ALL_GATHER` and `i_src < 0` via `simple_tensor`, stops `skip_unrelated`/`get_i_delayed` at `ALL_GATHER` and runs gather after a subgraph's AllReduce, and relaxes `set_tensor_async()`'s contiguity assert to `MIRRORED` after the `size == 0` guard.  `tests/test-backend-meta-plan.cpp`: six CPU-Meta collective/boundary cases plus five subprocess abort probes (32/32).  All hunks fold into block `0016` (the current Meta context/graph rung; the submission's r542 `0000`+`0012` split predates the HOP-12 re-cut), with block `0300`'s `PER_DEVICE` branch re-cut onto the new `MIRRORED` guard; blocks `0017`-`0019` replayed strictly.
+
+**Assessment and corrections.**  The submission's root causes and fix are accurate.  Pre-fix Qwen4-35B-A3B Q4_K_M `-sm tensor -ngl 20 -ncmoe 40` aborts on the `i_start == n_nodes` assert; the folded tree exits 0, matches the full-offload reference (`-sm tensor -ngl 99 -ncmoe 40`) on greedy text, and `GGML_CUDA_ALLREDUCE=none` matches default.  Three record corrections: (1) the PR's greedy parity table says tensor partial == `-sm layer -ngl 20 -ncmoe 40`; on this r547 Linux tree the layer partial arm differs from full-offload/tensor (the same pre-existing layer-split partial defect the PR itself reports as `PPL = 248320`), so the full-offload reference is the correct oracle and the tensor partial arm matches it; (2) the PR body is the stale 1-file/14-hunk cut while the updated in-PR README carries the 2-file/+962/-73 patch (the archived submission is the updated patch, sha256 `c30d93e1...`); (3) the non-delayed `PARTIAL` -> `ALL_GATHER` boundary is covered by the added test, and the delayed case is prevented by the `next_is_gather` skip.  The PR's Windows 11 / 2x R9700 arms are theirs.
+
+**Where it landed / tree.**  Block `0016` amended (`ggml/src/ggml-backend-meta.cpp` +258/-72 and tests +704/-1 as submitted, plus commit-message note), block `0300` re-cut, blocks `0017`-`0019` replayed strictly; tree `2b71fc210005a35646e1ebed5e6d0e194c702c56`, derived deterministic tip `64d51e24a`; `release.json` re-derived to `v20-c4b6890f8-r548`; `patches/FILE-SET-RETIREMENTS.tsv` needs no row (0 unexplained).
+
+**Validation here (tree `2b71fc210005a35646e1ebed5e6d0e194c702c56`; gfx1201, ROCm 10.2 unless noted).**  `test-backend-meta-plan` **32/32** on gfx1201, gfx1100 (`fingon`) and gfx1151 (`halo`).  Flash-Next GSQ-RCO-IQ3_S `-sm tensor -ngl 24 -ncmoe 48 -c 512 -b 512 --chunks 2` PPL **2.5063 +/- 0.22009** vs `-sm layer` **2.4778 +/- 0.21527** (pre-fix abort); Qwen4 multi-seq `llama-perplexity -sm tensor -ngl 20 -ncmoe 40 -c 256 --chunks 2` (`n_seq=8`) exits 0 (PPL 6.7442); `LLAMA_SEQPAR=1` Qwen4 full offload executes reduce-scatter 1 / token all_gather 2 through the comm backend copy engine; 3-GPU full offload Qwen4 default == `ALLREDUCE=none`; dense 4B Q8_0 reads `1c5d32ac537d` (n20) / `7e6229b260f6` (n24) across 1/2/3 devices and with `ALLREDUCE=none`; gfx1100 partial offload rc 0 (Flash-Next IQ3_XXS `-ngl 24 -ncmoe 48`), gfx1151 dense 4B tensor `1c5d32ac537d` and Qwen4 Q8_0 full-offload tensor rc 0.
+
+**Gates on tree `2b71fc210005a35646e1ebed5e6d0e194c702c56`.**  `validate-set.sh` **OK** (strict 21/21 fresh tarball, tree match, closure 0, syntax 66 == ratchet, credit 57 handles / 161 rows / 0 debt, rung 0 unexplained, Windows portability/system headers/tree hygiene clean); whole-set `all` build clean (gfx1201, and gfx1100/gfx1151 remote builds rc 0 on the same 3-file delta); `check-shlib-symbols.sh` **16/16**; `check-gen-docs.sh` OK; `check-offline-tests.sh` **PASS**; `gate-optional-build.sh` SKIP (0 optional); `build-containers.sh --check-module` covers all 11 image arches; `gate-meta-slot.sh` **PASS** (plain == draft-mtp == chain `c6d8d892dce4` / `f8a0cbfa5745`, role arm diverges); `gate-meta-seg-drain.sh` **PASS** (90 drains, text `e2dde701fc04`, 4/4 loads); `gate-prefill-logits.sh` **0.000017 / 99.922 %** canonical and **0.000564 / 98.794 %** 3-GPU `-sm tensor`; `gate-qsa-multiseq-purity.sh` **PASS 21/21**; `gate-qwen4exp-quant-coherence.sh` **PASS**; `gate-mtp-hnorm.sh` **PASS** (`b5a372227fa8`); coherence 4B Q8_0 3-GPU tensor `7e6229b260f6`; `check-gpu-faults.sh` clean.
+
+Record: `patches/README.md` 261217.015; `INVARIANTS.md` r548; `CONTRIBUTORS.md` (PR #546); `archive/work/meta-subgraph-boundary-r548/`.
+
+## 261217.014 (r547) -- release actions: tag `v20-c4b6890f8-r547`, delivery push, PR #545 closed as folded, fork re-cut (tip `88d3012ea`, tree `08a2fa41`)
+
+**What was published.**  `release.json` re-derived to `release=v20-c4b6890f8-r547` (base `c4b6890f8`, base_tree `01be837a958aa01f008cc1a8e4cd44f7a7b6775f`, 20 official + 1 temporary = 21 default, 0 optional, derived tip `88d3012ea`, tree `08a2fa41ba83d66acc7e059e69510f9cc1bad19b`), committed `cd3ec183`; `validate-set.sh` **PASS**; annotated tag **`v20-c4b6890f8-r547`** placed on `cd3ec183` and pushed with `main` to `origin` (`github.com:stew675/llama-cpp-rdna-boosts`).  The tag-triggered `Release patch set` and `Validate delivery set` workflows were triggered on that commit.  The personal fork's `rdna-boosts` branch was re-cut at `.base` (`c4b6890f8`) by `scripts/fork-refresh.sh --push --yes`: strict 21/21 apply, applied tree `08a2fa41ba83d66acc7e059e69510f9cc1bad19b` == `release.json`, deterministic tip `88d3012eaee1885288dd1f9740d7799948ace538`; `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads the same (lease replaced `e21971323`).  PR #545 was answered with the assessment/fold notes and closed as folded; the submission is archived at `archive/work/qwen4exp-qsa-mixed-offload-r547/`.
+
+**Container images.**  The `radiance` container watcher polls for the tag and builds the ROCm 10.2 images off-host; `scripts/build-containers.sh --verify-only` at release-action time read 2/6 tags present and the four r547 tags missing (`full-rocm-10.2-c4b6890f8`, `full-rocm-10.2-v20-c4b6890f8-r547`, `rocm-10.2-v20-c4b6890f8-r547`, module coverage; moving tags still on the previous release digest) — re-run `--verify-only` once the worker reports.
+
 ## 261217.013 (r547) -- PR #545 folded: mixed-device partial-offload QSA derived visibility (`qwen4exp`), block `0012`
 
 **What landed.**  Contributor PR #545 (`@zhq445078388`, register in `CONTRIBUTORS.md`) is folded into block `0012` (no new block; 21 default patches unchanged in count).  `llm_graph_input_qsa` is shared per compress ratio while `qsa_derived_vis_supported()` is per layer; under partial GPU offload or heterogeneous `-ot` placement a CPU layer sharing a ratio with a GPU layer left `cell_vis`/`q_vis` NULL when the CPU layer built the input first (the later GPU layer's top-k dereferenced them: `0xC0000005` / SIGSEGV), or let a later CPU layer inherit the GPU layer's derived-visibility FA form or trimmed score strips.  Under opt-in `fused_kv_rows`, QSA also indexed the row-indexed `self_attn_mask.raw` by cell ID and disagreed across layer orders on `blk_bias`; `can_reuse()` skipped `qsa_vis_columns_ok()`.  The fold upgrades the shared per-ratio input in place (`derived_vis`/`vis_supported` mutable; one input per ratio keeps `set_input_qsa()`'s derived-pool watermark advance single), gates `build_attn_qsa()` and the trimmed score strips per layer, re-checks the visibility-column gate on reuse, and adds a lazily-created cell-indexed `llm_graph_input_qsa_mask` used only when `fused_kv_rows` makes the attention mask row-indexed (left unallocated when every QSA layer uses derived visibility, so the pure-GPU mask elision is unchanged).  A stale comment referencing the removed `qwen4exp_want_derived_vis()` was cleaned up; no behaviour change.

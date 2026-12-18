@@ -54,6 +54,84 @@ tree equals `release.json.tree` on the strict path.  `beta/` is empty at r420 (t
 `archive/work/prefill-decode-arms/artifact-r382/` and is never applied — its campaign is
 `wip/prefill-decode-arms-v2/`; the Qwen4 candidate was promoted to `0301`).
 
+### 261217.021 amendment: Clef-2 load and tensor-split support, blocks `0000` + `0012`
+
+**What it carries.**  Block `0012`: `llama_model_clef2::load_arch_hparams` derives the QSA kpool fields
+(`indexer_kpool`, `indexer_kpool_row`, `indexer_kpool_by_order`, `indexer_kpool_select_tail`) from
+`dsv4_compress_ratios` (one shared ratio > 1 dividing `indexer_top_k`), because the delivery's cached-QSA
+`qwen4exp` path leaves them unset while the clef-2 no-memory graph is upstream's kpool form; the no-memory GDN
+zero state in `qwen4exp.cpp` (and the same construction in `clef.cpp`) is now a 2-D `[n_embd_s, n_seqs]`
+template named `cache_s_l%d` reshaped to 4-D, so the tensor split policy gives every device its head slice
+instead of a mirrored copy.  Block `0000`: `output.weight` is mirrored for `LLM_ARCH_CLEF`/`LLM_ARCH_CLEF2`,
+where it is the clef head's lexical embedding table read by `GET_ROWS`, not an LM head.  Blocks `0001`-`0011`
+and `0013`-`0300` replay strictly; 21 default patches, no block added.
+
+**Verified here (tree `9361097f5c14fa28a1c5788d1a18365171f092aa`, gfx1201, ROCm 10.2).**  Clef-2 Q4_K_M
+`/v1/systemone` on 3 GPUs `-sm tensor` reads one identical response across 3 fresh processes (sha256
+`630b1d9141de5f5cdfdd68fce28ed1c5bbc9f1dfe4ad84bb6e53412403b153e9`; route=billing confidence 0.997728,
+urgency 2.317328, angry 0.709861); `-sm layer` (0.997834 / 2.316681 / 0.700412) and 2-GPU `-sm tensor`
+(0.997658 / 2.286537 / 0.711473) agree closely.  `gate-qsa-multiseq-purity.sh` PASS 21/21;
+`gate-qwen4exp-quant-coherence.sh` PASS (IQ4_NL `df389355f5e8`, IQ4_XS `98c1b39a5be8`, sparse fused == chain
+`13406dc51399`); `test-backend-meta-plan` 32/32; coherence Qwen3.5-4B Q8_0 n20 `1c5d32ac537d` / n24
+`7e6229b260f6`; `validate-set.sh` PASS, `all` build rc 0, `check-shlib-symbols.sh` 16/16, `check-gen-docs.sh`
+OK, GPU faults clean.
+
+Record: `WORKLOG.md` 261217.021; `INVARIANTS.md` r551; `archive/work/clef2-validation-r551/`.
+
+### 261217.019 amendment: `GGML_CUDA_GRAPH_OPT=1` branch-stream segfault and cross-stream race fixes, blocks `0000` + `0003` + `0007` + `0011` + `0016`
+
+**What it carries.**  Block `0016`: `ggml_cuda_concurrent_event::is_valid()` indexes `write_ranges` by
+`stream - GGML_CUDA_STREAM_BRANCH_BASE` with a range assert (the branch mapping is streams 5..7, not 1..3;
+the r251 fix was lost at the r278 re-base and `stream - 1` wrote out of bounds), and
+`try_launch_concurrent_event()` waits on branch streams `GGML_CUDA_STREAM_BRANCH_BASE + i` instead of copy
+streams 1..3 (the join event record already used the base).  Block `0000`:
+`ggml_cuda_mul_mat_row_concat_try_fuse` and `ggml_cuda_mul_mat_dual_output_try_fuse` decline while
+`stream_context().concurrent_events` is non-empty, because their pair can be two nodes assigned to different
+concurrent branch streams (the V and K projections share `attn_norm`); the fused launch runs on node i's
+stream while the skipped node's branch continues on another stream, which is event-ordered, not
+stream-ordered.  The same guard covers the other independent pair fusions reachable with a shared input
+across branches: Q8_0/BF16 gate/beta (`mmvq.cu` block `0000`, `mmvf.cu` block `0003`), MMQ matmul pair
+(`mmq.cu` block `0003`), GDN epilogue pair (`ggml-cuda-gdn-arms.cu` block `0007`), L2-norm view pair
+(`norm.cu` block `0011`), and the TQ matmul pair, gate+up pair, RMS_NORM+SCALE view pair and L2-clip K/V
+fold (`ggml-cuda-try-fuse.cu` blocks `0011`/`0016`).  The remaining blocks replay strictly; 21 default
+patches, no block added.
+
+**Assessment and evidence.**  The pre-existing gate failure in `WORKLOG.md` 261217.017 (`is_valid()` SIGSEGV on
+r548/r549) reproduced here; gdb showed the out-of-bounds `std::sort` write from `write_ranges[stream - 1]` with
+stream 5.  After the `is_valid()` fix the arm ran but produced nondeterministic text; tracing fused nodes found
+the missing fork wait and the V/K matmul-pair fusion spanning stream 6 and stream 7.  The changes touch only the
+`GGML_CUDA_GRAPH_OPT=1` concurrent-event path: default `GGML_CUDA_GRAPH_OPT` unset keeps `concurrent_events`
+empty, so the fusion guards, `is_valid()` and the fork-wait loop are inert.
+
+**Verified here (tree `ecd2845a744a5ed0cde93f2be67d641479052b5c`, gfx1201 ROCm 10.2).**
+`gate-graph-opt-streams.sh` **PASS** with GPU fault scan (`unset == opt1` `147 chars sha=b065f37593b3`; census
+`fork attn_norm-31, 3 branches -> branch streams 5..7; copy streams 1..4 are reserved (copy_stream() = 1)`);
+coherence Qwen3.5-4B Q8_0 seed 42 n20 `1c5d32ac537d`, n24 `7e6229b260f6` on default and `GRAPH_OPT=1`, n32
+`b065f37593b3`; `validate-set.sh` PASS (strict 21/21, tree match, closure 0, syntax 66, rung 0 unexplained);
+whole-set `all` build rc 0; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; GPU faults clean.
+
+Record: `WORKLOG.md` 261217.019; `INVARIANTS.md` r550; `archive/work/graph-opt-branch-streams-r550/`.
+
+### 261217.017 amendment: MMB activation-cache stream keying, overlap invalidation and subnormal quantizer guard (contributor PR #550, `@zhq445078388`), block `0006`
+
+**What it carries.**  `g_mmb_fp8_act` (the shared Q8_1-PER32 / FP8 / I8-FWHT256 activation cache in block `0006`) is keyed by `(ctx, ctx.curr_stream_no)` instead of `(ctx)`; MMB ops invalidate overlapping entries across all streams when they write `dst`/`glu`, and `ggml_cuda_mmb_fp8_invalidate_buffer`/`_range` mark overlapping entries stale, with foreign-stream entries zombie-marked only (never `pool_stack_kill`ed from another stream) and reclaimed on their owning stream's next acquire or at graph end/teardown.  `mmb_fp8_act_root()` walks only view/no-op wrappers, `mmb_tensor_span_bytes()` computes a saturating dim0-stride-aware span, and `g_mmb_fp8_act_nonempty` resets when the map empties.  `mmb_q80_quant_act_kernel` guards `amax >= 127.0f * FLT_MIN` so `d_inv`/`d` stay finite normal and the `float -> int8` conversion never sees `Inf`/`NaN`; above the threshold the expression is unchanged (bit-identical to stock MMQ).  All hunks fold into block `0006`; blocks `0007`-`0300` replay strictly and no block is added.
+
+**Assessment.**  The cache hardening is sound and consistent with the other per-stream caches (`q8_1_cache_get`, the BF16 producer cache), but the submission's reachability claim is overstated: two-lane prefill does not rotate `curr_stream_no` (its lanes share each backend's in-order stream); branch streams exist only under opt-in `GGML_CUDA_GRAPH_OPT=1`, and that fork/join optimizer builds concurrent events only for single-token (`ggml_nrows(node) <= 1`) graphs while these MMB paths require `T >= 128`.  The change is therefore defensive hardening and moves no default-path arithmetic.  The subnormal guard is real, but it removes the undefined `float -> int8` conversion (the old `d` was already 0, so the block contribution stayed zero) rather than an observable NaN output, and stock `quantize_mmq_q8_1` has no guard, so parity holds above the threshold only; the in-code comment was corrected at the fold.  Their `test-backend-ops MUL_MAT` 3042/3042 is their Windows ROCm 7.2 count; this box reads 3068/3068.
+
+**Verified here (tree `7170cd0a79d3955ffe0444494b392e0e38d0dcaa`, gfx1201 ROCm 10.2; gfx1100/gfx1151).**  Coherence Qwen3.5-4B Q8_0 seed 42 n24 `7e6229b260f6` on 1/2/3 GPUs `-sm tensor`, n20 `1c5d32ac537d`; prefill logits canonical **0.000017 / 99.922 %** and 3-GPU `-sm tensor` **0.000564 / 98.794 %** (unchanged); `gate-mmb-i8.sh --skip-kld` PASS (14/0/4) and `gate-mmb-fp8.sh --skip-kld` PASS; `test-backend-ops -b ROCm0 -o MUL_MAT` **3068/3068**; gfx1100 (`fingon`) and gfx1151 (`halo`) `all` builds rc 0, 0 `mmb.cu` warnings, Qwen3.5-9B Q8_0 seed 42 n24 `0fcee4c7c9cb` on all three arches and default == `GGML_CUDA_MMB_Q80_I8=0` on both remote arches; `validate-set.sh` PASS, `check-shlib-symbols.sh` 16/16, `check-gen-docs.sh` OK, `gate-optional-build.sh` SKIP, module coverage 11 arches, GPU faults clean.
+
+Record: `WORKLOG.md` 261217.017; `INVARIANTS.md` r549; `CONTRIBUTORS.md` (PR #550); `archive/work/mmb-act-cache-stream-subnormal-r549/`.
+
+### 261217.015 amendment: Meta tensor-parallel subgraph-boundary collectives and non-contiguous mirrored async set (contributor PR #546, `@zhq445078388`), block `0016` + `0300`
+
+**What it carries.**  `ggml/src/ggml-backend-meta.cpp` gains the subgraph-boundary collective fix: removes the stale `#19378` host-leaf view early-continues (trailing-node abort at `GGML_ASSERT(i_start == cgraph->n_nodes)` / skipped `is_gather`), guards the host-buffer passthrough with `!ggml_backend_buffer_is_meta`, tracks per-subgraph reduction endpoints (`reduce_nodes`) instead of gating AllReduce on `i < n_subgraphs - 1` (a split ending on `PARTIAL`/delayed-partial now AllReduces; empty collective-only subgraphs are skipped and `n_nodes > 0` asserted), tracks per-tensor runtime `PARTIAL` sync state (`UNREDUCED`/`REDUCED` with `nbtc` header snapshot on the Meta buffer context) so `split_plan()`/`all_gather()` allow `assume_sync = true` only for genuinely reduced tensors and abort loudly on unreduced delayed intermediates/views and reduce-scatter sources, guards delayed AllReduce on `n_used == 1` and `GGML_TENSOR_FLAG_OUTPUT` (keeping mandatory `PER_DEVICE` MoE amax absorption), handles standalone/node-0/consecutive `ALL_GATHER` (and `i_src < 0` via `simple_tensor`), stops `skip_unrelated`/`get_i_delayed` at `ALL_GATHER`, runs gather after a subgraph's AllReduce, and relaxes `set_tensor_async()`'s contiguity assert to `MIRRORED` after the `size == 0` guard.  Six CPU-Meta collective/boundary tests and five subprocess abort probes are added to `tests/test-backend-meta-plan.cpp` (32/32).  All hunks fold into block `0016` (the current Meta context/graph rung; the submission's r542 `0000`+`0012` split predates the HOP-12 re-cut), with block `0300`'s `PER_DEVICE` branch re-cut onto the new `MIRRORED` guard; blocks `0017`-`0019` replay strictly, no block is added, and file-set reconciliation is 0 unexplained.
+
+**Assessment.**  The PR's root causes and fix are accurate.  The r547 pre-fix repro aborts at `-sm tensor -ngl 20 -ncmoe 40` and the fold resolves it; Qwen4 tensor partial greedy now matches the full-offload reference exactly (`-sm tensor -ngl 99 -ncmoe 40`), `GGML_CUDA_ALLREDUCE=none` matches default, Flash-Next partial PPL is 2.5063 vs layer 2.4778, `n_seq=8` perplexity exits 0, and `LLAMA_SEQPAR=1` executes its reduce-scatter/all-gather through the copy engine.  One verification caveat corrected here: the submission's greedy parity table says the tensor partial arm is identical to `-sm layer -ngl 20 -ncmoe 40`; on this r547 Linux tree `-sm layer` partial differs from the full-offload/tensor text (the pre-existing layer-split partial issue the PR itself reports as `PPL = 248320` on the layer arm), so the correct oracle is the full-offload reference, which the tensor partial arm matches.  The non-delayed `PARTIAL` -> `ALL_GATHER` boundary is covered by the added unit test; the delayed case is prevented by the `next_is_gather` skip.
+
+**Verified here (tree `2b71fc210005a35646e1ebed5e6d0e194c702c56`, gfx1201, ROCm 10.2; gfx1100/gfx1151).**  `test-backend-meta-plan` 32/32 on all three arches; Qwen4 Q4_K_M partial offload rc 0 and greedy == full offload, Flash-Next partial PPL 2.5063, multi-seq `n_seq=8` perplexity rc 0, 3-GPU full offload default == `ALLREDUCE=none`, dense 4B Q8_0 `1c5d32ac537d`/`7e6229b260f6` across 1/2/3 devices; gfx1100 (`fingon`) partial offload rc 0 and gfx1151 (`halo`) dense/Qwen4 tensor splits rc 0.  Gates: `validate-set.sh` PASS, whole-set `all` build clean, `check-shlib-symbols.sh` 16/16, `check-gen-docs.sh` OK, `check-offline-tests.sh` PASS, `gate-optional-build.sh` SKIP, module coverage 11 arches, `gate-meta-slot.sh` PASS, `gate-meta-seg-drain.sh` PASS, `gate-prefill-logits.sh` **0.000017 / 99.922 %** canonical and **0.000564 / 98.794 %** 3-GPU `-sm tensor`, `gate-qsa-multiseq-purity.sh` 21/21, `gate-qwen4exp-quant-coherence.sh` PASS, `gate-mtp-hnorm.sh` PASS, coherence 4B Q8_0 3-GPU tensor `7e6229b260f6`, GPU faults clean.
+
+Record: `WORKLOG.md` 261217.015; `INVARIANTS.md` r548; `CONTRIBUTORS.md` (PR #546); `archive/work/meta-subgraph-boundary-r548/`.
+
 ### 261217.013 amendment: mixed-device partial-offload QSA derived visibility and `fused_kv_rows` mask handling, block `0012` (contributor PR #545, `@zhq445078388`)
 
 **What it carries.**  `llm_graph_input_qsa` is shared per compress ratio across layers, but `qsa_derived_vis_supported()` is a per-layer device predicate.  Under partial GPU offload or heterogeneous layer placement, a CPU layer and a GPU layer sharing a ratio disagreed: a CPU-first then GPU-second order left the shared input's `cell_vis`/`q_vis` NULL and the later GPU top-k dereferenced them (`0xC0000005` / SIGSEGV); a GPU-first then CPU-second order could hand the derived-visibility FA form or trimmed score strips to the CPU layer; and under opt-in `fused_kv_rows` QSA indexed the row-indexed `self_attn_mask.raw` by cell ID while the two orders disagreed on `blk_bias`.  The fold upgrades the shared per-ratio input in place when a later layer supports derived visibility (keeping one `llm_graph_input_qsa` per ratio so `set_input_qsa()` advances the derived-pool watermark once), gates `build_attn_qsa()` and the trimmed score strips on the current layer's support, re-checks `qsa_vis_columns_ok()` in `can_reuse()`, and adds a lazily-created cell-indexed `llm_graph_input_qsa_mask` used only when `fused_kv_rows` makes `self_attn_mask` row-indexed (left unallocated when every QSA layer uses derived visibility, so the pure-GPU mask elision is unchanged).  All hunks fold into block `0012`; blocks `0013`-`0300` replay strictly and no block is added.
