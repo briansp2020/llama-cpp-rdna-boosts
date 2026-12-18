@@ -1157,3 +1157,14 @@ release blocker).  The record moved whole to
 ubatch isolation, and the arg reset; `scripts/gate-park-idle-slots.sh` now drives the concurrent/solo-compaction
 arm.  Record moved whole to [`../archive/work/issue-538/`](../archive/work/issue-538/README.md), no stub left.
 See `WORKLOG.md` 261215.026/.027.
+
+**Closed (r546, 2026-12-17).**  `upstream-rebase-261216/` — the re-base of the r545 delivery onto `c4b6890f8`
+(348 upstream commits across 12 hops, HOP-0..HOP-12) — was released as **`v20-c4b6890f8-r546`** and left `wip/`:
+the 21-block set was re-cut at `c4b6890f8` (20 official `0000`-`0019` + temporary `0300`, tree
+`823d2080b8ee66c26d271090a3b601591092d192`, deterministic tip `e21971323`), `0301` stayed retired (D301/D201/D203),
+upstream's MoE cache stayed separate/dormant (D302), qwen4exp kept the delivery graph with upstream additions
+unioned on measurement (D303), the final ladder was green on gfx1201/gfx1151/gfx1100, the personal fork's
+`rdna-boosts` branch was re-cut to `e21971323` and pushed, and the campaign record moved whole to
+[`../archive/work/upstream-rebase-261216/`](../archive/work/upstream-rebase-261216/README.md) — it is not kept
+here as a stub.  Follow-up open item: `TODO` #443 (`gate-arch-variants.sh` at the final tree, `build-dl` done,
+foreign gfx1100 library/gate owed).  See `WORKLOG.md` 261217.008-.011.

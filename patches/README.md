@@ -54,6 +54,51 @@ tree equals `release.json.tree` on the strict path.  `beta/` is empty at r420 (t
 `archive/work/prefill-decode-arms/artifact-r382/` and is never applied — its campaign is
 `wip/prefill-decode-arms-v2/`; the Qwen4 candidate was promoted to `0301`).
 
+### 261217.013 amendment: mixed-device partial-offload QSA derived visibility and `fused_kv_rows` mask handling, block `0012` (contributor PR #545, `@zhq445078388`)
+
+**What it carries.**  `llm_graph_input_qsa` is shared per compress ratio across layers, but `qsa_derived_vis_supported()` is a per-layer device predicate.  Under partial GPU offload or heterogeneous layer placement, a CPU layer and a GPU layer sharing a ratio disagreed: a CPU-first then GPU-second order left the shared input's `cell_vis`/`q_vis` NULL and the later GPU top-k dereferenced them (`0xC0000005` / SIGSEGV); a GPU-first then CPU-second order could hand the derived-visibility FA form or trimmed score strips to the CPU layer; and under opt-in `fused_kv_rows` QSA indexed the row-indexed `self_attn_mask.raw` by cell ID while the two orders disagreed on `blk_bias`.  The fold upgrades the shared per-ratio input in place when a later layer supports derived visibility (keeping one `llm_graph_input_qsa` per ratio so `set_input_qsa()` advances the derived-pool watermark once), gates `build_attn_qsa()` and the trimmed score strips on the current layer's support, re-checks `qsa_vis_columns_ok()` in `can_reuse()`, and adds a lazily-created cell-indexed `llm_graph_input_qsa_mask` used only when `fused_kv_rows` makes `self_attn_mask` row-indexed (left unallocated when every QSA layer uses derived visibility, so the pure-GPU mask elision is unchanged).  All hunks fold into block `0012`; blocks `0013`-`0300` replay strictly and no block is added.
+
+**Assessment.**  The PR's root cause is accurate: the r546 tree crashes at `-sm tensor -ngl 24` on gfx1201, gfx1100 (`fingon`) and gfx1151 (`halo`), and the fix resolves it in both layer orders, on `llama-fit-params`, on MTP verify-band QSA and with `fused_kv_rows` enabled.  One verification caveat: the submission's arms set `LLAMA_QSA_DENSE_DECODE_UNTIL=0`, which makes the reserve probe build the QSA sparse arm and observe no rows node, so `resolve_fused_ops()` declines the opt-in `LLAMA_KV_ROWS_DISABLE=0` form; the fold re-ran the `fused_kv_rows` arms without that override (the probe logs `Flash Attention over K/V rows enabled`) and confirmed parity.  A stale comment referencing the removed `qwen4exp_want_derived_vis()` was updated at the fold; no behaviour change.
+
+**Verified here (tree `08a2fa41ba83d66acc7e059e69510f9cc1bad19b`, gfx1201, ROCm 10.2; gfx1100 and gfx1151).**  Full-offload greedy text bit-identical to r546 (`170 chars sha=5b36e7b1d16e` on Flash-Next GSQ-RCO-IQ3_S) and derived-visibility on/off identical on full and partial arms; partial-offload arms pass on gfx1201 and gfx1100 with identical derived on/off text; gfx1151 full offload derived on/off identical and `all` build rc 0 on both remote arches (gfx1151 partial offload hits an unrelated pre-existing `ggml_backend_buft_is_cuda` assertion on dense models too, with derived visibility off).  `fused_kv_rows` full and partial server arms (probe logged enabled) match the default text; `llama-fit-params -sm tensor -c 1048576 -ctk q8_0 -ctv q8_0` exits 0; MTP verify-band sparse QSA server arm drafts/accepted 23/23.  Gates: `gate-qsa-multiseq-purity.sh` 21/21, `gate-qwen4exp-quant-coherence.sh` PASS, `gate-prefill-logits.sh` **0.000017 / 99.922 %**, `gate-mtp-hnorm.sh` PASS, coherence 4B Q8_0 3-GPU tensor `7e6229b260f6`, `check-shlib-symbols.sh` 16/16, `check-gen-docs.sh` OK, `gate-optional-build.sh` SKIP (0 optional), module coverage check OK, GPU faults clean.
+
+Record: `WORKLOG.md` 261217.013; `INVARIANTS.md` r547; `CONTRIBUTORS.md` (PR #545); `archive/work/qwen4exp-qsa-mixed-offload-r547/`.
+
+### 261217.008 amendment: the 261216 upstream re-base (HOP-1..HOP-12) carried into the 21-block set; final re-cut at `c4b6890f8`
+
+The delivery set is re-cut on upstream snapshot `c4b6890f8` (348 commits across `8e821c729..c4b6890f8`), still
+20 official (`0000`-`0019`) + 1 temporary (`0300`) = 21 default blocks, 0 optional.  Final tree `823d2080`; every
+carried upstream capability was merged by union (the carry/decision record is `archive/work/upstream-rebase-261216/`).  Block
+content notes for this re-base:
+* **Block `0000` / `0001` (common.cuh split, HOP-10):** took upstream #280's `common.cuh` header split intact and
+  re-homed every delivery addition into the matching `common-*.cuh`/`mm.cu`/`mmq-config.cuh` headers; RDNA2 NAVI21
+  and RDNA3_5/RDNA4_M split kept, staged uploads unioned.
+* **Block `0004` (FA):** upstream q4_0/q8_0 tile K/V instances (T-88) carried; delivery mixed-K/V dispatch and
+  retired-instance policy kept.
+* **Block `0005` / `0007` (GDN/SSM, norm, rope):** HOP-11 BF16 `SSM_CONV` and GDN q/k/v `T` templating carried with all
+  delivery arms; chunked prefill remains F32-q/k/v only (`if constexpr (T == float)`), prologue F32-only; HOP-10
+  BF16 rope/norm fusion and verify-band Q8_1 norm-fusion alloc deps/range checks kept (blocks `0007`/`0011`/`0016`).
+* **Block `0006` / `0011` / `0012` / `0014` (MoE, fusion, scheduler/context, KV):** `d316259b1` shared draft/target
+  compute-buffer pool/generation/child schedulers unioned with delivery probe/layout-valid/drop-buffers, alt/lane/meta
+  schedulers and Meta view-slot ownership; `b3f8560b5` MUL_MAT_ID tile-by-col + hash quantizer unioned with delivery
+  per-expert `tile_spec`, `expert_bounds`, two-dst pair fusion, 512-expert fast path and retile; `4530d1c83` per-expert
+  tile indexing ported into `mm_ids_write_tile_spec`; `96ffc6887` matcher/guards ported to `ggml-cuda-try-fuse.cu`
+  keeping the HOP-8 F32-result convention; `ad745b609` Inkling depth-mix match ported to `ggml-cuda-try-fuse.cu`
+  (`fusion.cu/.cuh` stay deleted); `3f4c934b9` BF16 GDN/SSM as above.
+* **Block `0010` / `0012` / `0016` / `0017` / `0018` (qwen4exp, server, CLI, model scan):** `6d44fea7e` Qwen4
+  Dflash2 attention tap unioned into delivery `qwen4exp.cpp` (D303); `571cefad8` server disk cache + `859587afd` typed
+  d1 answers/options unioned with delivery admission/parking/compaction/cache-ram accounting; `81a22ceb7` etc. carried;
+  D201's two `qwen4exp.cpp` adaptations remain present in block `0012`'s qwen4exp loader segment; generated docs
+  regenerated and `check-gen-docs` PASS at the final tree.
+* **Block `0013` / `0019` / `0300`:** MTP/adaptive and two-lane prefill carried through the union; `0300` unchanged;
+  upstream's MoE cache engine (`src/llama-moe-cache.cpp`) stays separate and default-off (D302).
+
+Re-cut attribution caveat (`TODO` #479): HOP-10 deferred 12 files wholesale to block `0000` for syntax closure;
+the HOP-12 re-cut preserves that layer attribution, `patches/FILE-SET-RETIREMENTS.tsv` explains 77 transition rows and
+`patches/BLOCK-CLOSURE-ALLOW.tsv` carries 219 accepted line-layer rows (closure 0, stale rows pruned); the final tree
+is byte-identical to carry.  Maintainer sign-off is owed before any release/tag/push.  Record: `WORKLOG.md`
+261217.008, `archive/work/upstream-rebase-261216/LEDGER.md` HOP-12.
+
 ### 261216.005 amendment: issue #547 -- `-b == -ub` prompt progress fallback, the stray scheduler input copy, and deterministic test-model seeds, blocks `0016` + `0019` + `0012`
 
 **What it carries.**  (1) Block `0016` (`tools/server/server-context.cpp`): on a hybrid/recurrent model (`model_recurrent`) the r540 whole-ubatch prompt budget `(room / n_ubatch) * n_ubatch` is 0 whenever another slot's decode/verify rows leave less than one ubatch of room (the `-b == -ub` shape); the server now falls back to `min(n_prompt_budget, room)` when that budget is 0, so a continuing prompt progresses while the decoder runs.  When at least one whole ubatch fits, the whole-ubatch alignment is unchanged.  (2) Block `0019` (`ggml/src/ggml-backend.cpp`): remove the stray unconditional `ggml_backend_tensor_copy(input, input_cpy)` after the async/sync user-input branch in `ggml_backend_sched_copy_input`; the sync arm already copies and the async arm enqueues `ggml_backend_tensor_set_async`.  (3) Block `0012` (`tests/CMakeLists.txt`): pass `-s 1` to `test-generate-models`, so the dummy model fixtures are deterministic instead of seeded from `std::random_device`; `check-offline-tests.sh` was flaking `test-llama-context` and `test-recurrent-state-depth` on different draws.

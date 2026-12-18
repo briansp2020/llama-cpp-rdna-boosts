@@ -31,16 +31,20 @@ still means the same subject after that item is closed and removed from this fil
 
 ## The open list
 
-**Next free handle: `#475`** — take this number for a new row and increment this line.  It is a bookmark, not an
+**Next free handle: `#483`** — take this number for a new row and increment this line.  It is a bookmark, not an
 item: it has no row and no detail section, and the number is a real handle the moment a row takes it.
 
 | # | subject | kind | status |
 |---|---|---|---|
 | **378** | the two-arm server corrupts output under heavy concurrent load | beta candidate / correctness | **OPEN** — suspect 1 (the attendance pool's stale pages) is fixed at r363; suspect 2 (the pair itself) still needs a reproducer — §378 |
 | **441** | a `promote-patch.py` tool that executes a promotion re-cut's mechanics from a hand-written placement table | tooling / parked | **PARKED** — the placement judgement stays manual; two automation attempts failed on it — §441 |
-| **443** | `gate-arch-variants.sh` has not been run since r441 | verification debt / waiting on the checkpoint | **WAITING** — not owed while the variant loader is byte-identical; re-bought at the next major checkpoint — §443 |
+| **443** | `gate-arch-variants.sh` follow-up at the HOP-12 final checkpoint (tree `823d2080`) | verification debt / open | **OPEN** — `build-dl` finished (rc 0, gfx1201); foreign `libggml-hip` gfx1100 build + gate run owed — §443 |
 | **472** | native FP8 E4M3 for RDNA4: an FP8 weight type (`GGML_TYPE_F8_E4M3`) plus its WMMA GEMM, the activation staging, `GET_ROWS` and the HF conversion path | parked project (feature) (`wip/fp8-support/`) | **PARKED** — builds and is RDNA4-gated, gate 2 fails (0.69x Q8_0); nothing in `patches/` — §472 |
 | **474** | correctness-divergence audit follow-up (campaign `wip/correctness-audit-2026-12-15/`): triage Tier A A1-A7, fix or decide A8 (non-RDNA4 generic BF16 MMB dense), reconcile the record contradictions and set the default-on numeric policy | correctness audit / policy | **OPEN** — re-audit at r542: A1-A7 unchanged and untriaged, A8 opened (measured FAIL on gfx1100/gfx1151), all §6 recommendations outstanding — §474 |
+| **476** | D303: measure upstream's qwen4exp direct depthwise PLE conv (`CONV_2D_DW`) against the delivery r441 fold | D303 measurement / open | **OPEN** — generic op carried, qwen4exp branch left off; A/B owed before adoption — §476 |
+| **477** | D303: upstream QSA K/V row-list selection vs the delivery QSA dense fallback | D303 measurement / parked candidate | **PARKED** — delivery QSA path stays default; integrate only after an op-level/e2e measurement — §477 |
+| **478** | clef-2 text validation gap: no clef-2 GGUF on this box | verification debt / waiting on a model | **WAITING** — build/registry/unchanged qwen4exp gates pass; clef-2-specific text unvalidated — §478 |
+| **480** | `gate-gdn-epi.sh` Q4_K `ssm_alpha` arm: no K-quant `ssm_alpha` GGUF at the gate's model path | verification debt / waiting on a model | **WAITING** — f32+merged arms PASS; Q_ARM=0 arm REPORTED — §480 |
 
 **Two allocation mistakes are on the record, and both are left in place because renumbering would break the dated
 records** (the commit messages that cite them are immutable).  The r187-r189 sessions allocated `#190`-`#196` (and
@@ -134,10 +138,16 @@ differing from r443 by exactly those added lines), so the gate was **judged not 
 loader body, the arch filter and `ggml_backend_score()` are byte-identical.  The maintainer's ruling
 (2026-12-06) is that the gate is re-bought at the **next major checkpoint** rather than per hop.
 
+**State at HOP-12 (2026-12-17, final checkpoint tree `823d2080`).**  `build-dl` was built for gfx1201 at tree
+`823d2080` (`GGML_BACKEND_DL=ON`, rc 0, `/tmp/hop12-build-dl.rc`); the foreign gfx1100 `libggml-hip` build was
+stopped before completion at the session checkpoint (or use fingon's gfx1100 `libggml-hip.so` built from the same
+tree).  The gate itself has not yet run.
+
 **Acceptance.**  `gate-arch-variants.sh` on the current tip, arms 1-4, 6 and 7 PASS (arm 5 needs a mixed-arch
 box and is never PASSed without one), recorded with `scripts/gate-evidence.sh record --tree <tip tree>`.  Any
 hop that *does* move the variant loader (a hunk inside `ggml_backend_load_all_variants`,
 `ggml_backend_variant_serves`, `ggml_backend_visible_arches` or `ggml_cuda_device_served`) buys it in that hop.
+Command: `scripts/gate-arch-variants.sh --build ~/llama.cpp/build-dl --foreign-lib <gfx1100 libggml-hip.so>`.
 
 ---
 
@@ -227,6 +237,72 @@ reconciled in one table per item; and the policy plus instrumentation exist and 
 
 **Record.**  `wip/correctness-audit-2026-12-15/AUDIT.md` (r527), `AUDIT-r542.md` (r542), `README.md`;
 `wip/rdna3-mmb-bf16-precision/README.md`; `WORKLOG.md` 261215.001-.034.
+
+---
+
+### 476. D303: measure upstream's qwen4exp direct depthwise PLE conv (`CONV_2D_DW`) against the delivery r441 fold
+
+**What it is.** HOP-5 carried upstream `d820375bd`'s generic `CONV_2D_DW` BF16 support (CPU/Metal), the
+`LLM_FUSED_OP_CONV_2D_DW` probe/enum/cparams and `llama-context` probe. The qwen4exp graph branch that would
+use `ggml_conv_2d_dw_direct` was left off: on this tree it displaced the delivery's r441 shifted-copy PLE fold
+and made `gate-ple-conv.sh` fail on all three device arms. `cparams.fused_conv_2d_dw`/`auto_fcdw` are false
+and the delivery fold remains the only qwen4exp path.
+
+**Next action.** If adopting upstream's direct conv is wanted, run an op-level and end-to-end A/B against the
+r441 fold on Qwen4-35B-A3B, 3 GPUs `-sm tensor`; adopt only on a measured win under D303 (D203 method), and
+re-run `gate-ple-conv.sh`. Otherwise keep the delivery fold and record the decision.
+
+**Re-entry.** A proposed switch to/measurement of the direct-conv branch, or a change in the r441 fold.
+Record: `archive/work/upstream-rebase-261216/DECISIONS.md` D303 amendment (HOP-5), `LEDGER.md` HOP-5.
+
+---
+
+### 477. D303: upstream QSA K/V row-list selection vs the delivery QSA dense fallback
+
+**What it is.** HOP-5 carried upstream `d521ac526`'s generic `ggml_internal_top_k_rows` op, kernels and tests
+(57/57) and the `llama-graph.cpp` `fused_kv_rows && kv_unified` merge; the delivery's KV-rows opt-in policy is
+kept. Upstream's qwen4exp `sel_group`/`sel_rows`/`build_qsa_sel` branch was not integrated because the delivery
+rewrote its QSA path (`build_qsa_top_k`, derived visibility, fused sparse FA, `llm_graph_input_qsa`) and has no
+`llm_graph_input_kpool`/`build_qsa_sel` shape.
+
+**Next action.** If integrating row lists into the dense fallback is wanted, treat it as a measurement/promotion
+under D303 (op-level and end-to-end A/B against the delivery QSA path, then promotion decision); otherwise park
+this item.
+
+**Re-entry.** A measured win, maintainer request, or upstream change to the row-list shape.
+Record: `archive/work/upstream-rebase-261216/DECISIONS.md` D303 amendment (HOP-5), `LEDGER.md` HOP-5.
+
+---
+
+### 478. clef-2 text validation gap: no clef-2 GGUF on this box
+
+**What it is.** HOP-9 carried upstream `19e27494b` clef-2 support. `clef2.cpp` was adapted to the delivery
+`build_hc_mix`/`build_hc_combine` API; the delivery's cached QSA machinery remains the default and a parallel
+no-memory `llm_graph_input_kpool` path is used only by clef-2. Build, registry/unit tests,
+`gate-qsa-multiseq-purity.sh` (21/21) and `gate-qwen4exp-quant-coherence.sh` pass, but there is no clef-2 GGUF
+on this box, so clef-2-specific greedy text remains unvalidated.
+
+**Next action.** When a clef-2 GGUF is available, run same-seed greedy text plus the relevant QSA/qwen4exp
+gates and record the result; until then keep the gap recorded as an accepted limitation.
+
+**Re-entry.** Any clef-2 GGUF on this box or a remote worker.
+Record: `archive/work/upstream-rebase-261216/DECISIONS.md` D303 HOP-9 amendments, `LEDGER.md` HOP-9.
+
+---
+
+### 480. `gate-gdn-epi.sh` Q4_K `ssm_alpha` arm: no model at the gate's path
+
+**What it is.** At HOP-3/4 `gate-gdn-epi.sh` passed its f32 and merged arms but recorded the Q_ARM=0 K-quant
+`ssm_alpha` arm as REPORTED: the box no longer has a K-quant `ssm_alpha` GGUF at the gate's `MODEL_Q` path
+(Q8_0 is not `mmvq_gdn_epi_type`, and the earlier b3a1f137 PASS covered that arm). This overlaps the existing
+accepted limitation `#343` for Q5_K/Q6_K/IQ4_XS `ssm_alpha` projections with no local GGUF.
+
+**Next action.** Supply or quantize a GDN model whose `ssm_alpha`/`ssm_beta` use Q4_K (or Q5_K/Q6_K/IQ4_XS),
+then run `scripts/gate-gdn-epi.sh MODEL_Q=<that file>` and check the mechanism line; or record the arm as an
+accepted limitation alongside `#343`.
+
+**Re-entry.** A suitable GGUF at `MODEL_Q`, or a gate model-path update.
+Record: `LEDGER.md` HOP-3/4, `TODO.md` accepted limitation `#343`.
 
 ---
 
