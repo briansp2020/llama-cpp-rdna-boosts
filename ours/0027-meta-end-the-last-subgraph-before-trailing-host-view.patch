@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Fri, 18 Dec 2026 05:45:58 +0000
+Subject: [PATCH 27/27] meta: end the last subgraph before trailing host views
+
+The subgraph loop skips views of host-resident tensors, but only closed its
+last subgraph at node n_nodes - 1. A graph that ends on such a view (the
+r547 DSpark input block: tok_norm on the anchor rows, then a view of the host
+mask_embd weight) never closed it and hit GGML_ASSERT(i_start == n_nodes) on
+the first draft decode (Inkling-2-Mini + DSpark, -sm tensor). Close the last
+subgraph at the last node that is not a host view; the trailing views fall into
+it (its range runs to n_nodes). Graphs without trailing host views are unchanged.
+---
+ ggml/src/ggml-backend-meta.cpp | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
+index 7e79285712..eaa29261f7 100644
+--- a/ggml/src/ggml-backend-meta.cpp
++++ b/ggml/src/ggml-backend-meta.cpp
+@@ -4733,6 +4733,16 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
+                 return i_delayed;
+             };
+ 
++            // host views are skipped below, so the last subgraph ends at the last node that is not one (a
++            // DSpark input block can end on a view of a host-resident weight); trailing views fall into it
++            auto is_host_view = [](const ggml_tensor * node) {
++                return node->view_src != nullptr && node->view_src->op == GGML_OP_NONE && ggml_backend_buffer_is_host(node->view_src->buffer);
++            };
++            int n_end = cgraph->n_nodes;
++            while (n_end > 0 && is_host_view(cgraph->nodes[n_end - 1])) {
++                n_end--;
++            }
++
+             int i_start = 0;
+             std::vector<int> gather_nodes_new;
+             std::vector<int> scatter_nodes_new;
+@@ -4740,7 +4750,7 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
+             int n_seqpar_rs = 0;
+             for (int i = 0; i < cgraph->n_nodes; i++) {
+                 ggml_tensor * node = cgraph->nodes[i];
+-                if (node->view_src != nullptr && node->view_src->op == GGML_OP_NONE && ggml_backend_buffer_is_host(node->view_src->buffer)) {
++                if (is_host_view(node)) {
+                     continue;
+                 }
+                 const ggml_backend_meta_split_state split_state = ggml_backend_meta_get_split_state(node, /*assume_sync =*/ false);
+@@ -4752,7 +4762,7 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
+                 // starts after it.  Without the cut the per-device kernels would each write their own slice
+                 // into the front of their copy.
+                 const bool is_gather = i + 1 < cgraph->n_nodes && cgraph->nodes[i + 1]->op == GGML_OP_ALL_GATHER;
+-                const bool new_subgraph = i + 1 == cgraph->n_nodes || split_state.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL || is_gather;
++                const bool new_subgraph = i + 1 == n_end || split_state.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL || is_gather;
+                 if (!new_subgraph) {
+                     continue;
+                 }
+@@ -4805,7 +4815,7 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
+                 n_subgraphs++;
+                 i_start = i + 1;
+             }
+-            GGML_ASSERT(i_start == cgraph->n_nodes);
++            GGML_ASSERT(i_start == n_end);
+             backend_ctx->gather_nodes  = std::move(gather_nodes_new);
+             backend_ctx->scatter_nodes = std::move(scatter_nodes_new);
+ 
+-- 
+2.53.0
+

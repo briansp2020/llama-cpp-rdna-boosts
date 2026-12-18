@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 8 Dec 2026 15:45:47 +0000
-Subject: [PATCH 22/26] qwen4exp: LLAMA_QWEN4EXP_DFLASH_TAP_MIX taps the
+Subject: [PATCH 22/27] qwen4exp: LLAMA_QWEN4EXP_DFLASH_TAP_MIX taps the
  post-mix attention input for DFlash drafters
 
 A DFlash drafter conditions on the target's hidden state at its target_layer_ids. qwen4exp exports the
@@ -17,42 +17,44 @@ Qwen4-35B-A3B Q4_K_M, 2x R9700 -sm tensor, RadixArk drafter (our BF16 GGUF), n-m
 axes at 3000 tokens: stream mean 150 t/s (acceptance 0.22); post-mix tap 243 t/s (0.51), against
 MTP-3 232 t/s. The tensor of layer i + 1 instead measured worse (0.15).
 ---
- src/models/qwen4exp.cpp | 15 ++++++++++++++-
- 1 file changed, 14 insertions(+), 1 deletion(-)
+ src/models/qwen4exp.cpp | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
 
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 1c3c826c82..5de4a39f96 100644
+index 0215dae6e3..270bdd07b8 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -1335,7 +1335,10 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
-         // target_layers): the tap wants the n_embd-wide mean over the hc streams, not the wide residual
+@@ -1345,8 +1345,13 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
          // (upstream #30927 lands the same collapse as hc_stream_mean).  Gated, so a graph that taps
          // nothing (plain decode, MTP, QSA) gains no node at all.
--        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+         const bool tap_layer_inp = (size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il];
 +        // LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1: the tap is instead this layer's attention input after the hc mix and its
-+        // norm (set after build_hc_mix below), the hidden state RadixArk's Qwen4-35B-A3B DFlash2 drafter was trained on
++        // norm, the hidden state RadixArk's Qwen4-35B-A3B DFlash2 drafter was trained on -- the attention-input tap a
++        // drafter selects with dflash.target_feature_tap = attn_input, forced for a drafter GGUF without that key
 +        static const bool dflash_tap_mix = [] { const char * e = getenv("LLAMA_QWEN4EXP_DFLASH_TAP_MIX"); return e != nullptr && atoi(e) != 0; }();
-+        if (!dflash_tap_mix && (size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
++        const bool tap_attn = cparams.embeddings_layer_inp_attn || dflash_tap_mix;
+ 
+-        if (tap_layer_inp && !cparams.embeddings_layer_inp_attn) {
++        if (tap_layer_inp && !tap_attn) {
              res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
              cb(res->t_layer_inp[il], "layer_inp", il);
              ggml_build_forward_expand(gf, res->t_layer_inp[il]);
-@@ -1377,6 +1380,16 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+@@ -1386,7 +1391,14 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+             cur = sp_gather(cur, sp_wire);
+         }
  
-         ggml_build_forward_expand(gf, cur);
- 
-+        if (dflash_tap_mix && (size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
-+            static bool logged = false;
-+            if (!logged) {
-+                logged = true;
-+                LLAMA_LOG_INFO("%s: drafter layer taps: the post-mix attention input (LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1)\n", __func__);
+-        if (tap_layer_inp && cparams.embeddings_layer_inp_attn) {
++        if (tap_layer_inp && tap_attn) {
++            if (dflash_tap_mix && !cparams.embeddings_layer_inp_attn) {
++                static bool logged = false;
++                if (!logged) {
++                    logged = true;
++                    LLAMA_LOG_INFO("%s: drafter layer taps: the post-mix attention input (LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1)\n", __func__);
++                }
 +            }
-+            res->t_layer_inp[il] = cur;
-+            cb(cur, "layer_inp", il);
-+        }
-+
-         if (hparams.is_recr(il)) {
-             cur = build_layer_attn_linear(inp->get_recr(), cur, il);
-         } else {
+             res->t_layer_inp[il] = cur;
+             cb(res->t_layer_inp[il], "layer_inp", il);
+         }
 -- 
 2.53.0
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 17:50:41 -0800
-Subject: [PATCH 17/26] ggml-cuda: the concat row split steps off the gfx1201
+Subject: [PATCH 17/27] ggml-cuda: the concat row split steps off the gfx1201
  dispatch-stall grid sizes
 
 Stew's r465 port of the few-rows concat split (PR #444) has no grid-stall check.  A split grid that lands on a
@@ -12,10 +12,10 @@ index is blockIdx.x / nsplit, so it cannot take a padding block.  A copy, so bit
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/ggml/src/ggml-cuda/concat.cu b/ggml/src/ggml-cuda/concat.cu
-index ae2b26d8bd..b4a80889f1 100644
+index c1ad6ceda0..41741c22cc 100644
 --- a/ggml/src/ggml-cuda/concat.cu
 +++ b/ggml/src/ggml-cuda/concat.cu
-@@ -360,8 +360,13 @@ static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml
+@@ -363,8 +363,13 @@ static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml
          // GGML_CUDA_CONCAT_SPLIT=0: one block per row.
          static const bool split = [] { const char * e = getenv("GGML_CUDA_CONCAT_SPLIT"); return e == nullptr || atoi(e) != 0; }();
          const int64_t rows = dst->ne[1]*std::min<int64_t>(dst->ne[2], 65535)*std::min<int64_t>(dst->ne[3], 65535);

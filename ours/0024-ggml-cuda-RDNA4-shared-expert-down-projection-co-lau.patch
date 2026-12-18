@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 13 Dec 2026 16:47:09 +0000
-Subject: [PATCH 24/26] ggml-cuda: RDNA4 shared-expert down projection
+Subject: [PATCH 24/27] ggml-cuda: RDNA4 shared-expert down projection
  co-launched with the router + topk launch
 
 At the verify width (4 tokens) of 512-expert MoE layers with an F32 router, the shared
@@ -39,10 +39,10 @@ check mode 16,000 calls per device, 0 mismatched words.
  create mode 100644 ggml/src/ggml-cuda/topk-moe-dev.cuh
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index cc2d7a6672..deae27f189 100644
+index 8f75858384..482fed321b 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4828,6 +4828,62 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -5892,6 +5892,62 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return n_swiglu_mmq_dense;
      }
  
@@ -106,18 +106,18 @@ index cc2d7a6672..deae27f189 100644
      if (node->op == GGML_OP_MUL_MAT && i + 1 < cgraph->n_nodes) {
          ggml_cuda_topk_moe_match m;
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index e8f3488072..252d32a130 100644
+index 304a5f30b1..65b8a161a8 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -11,6 +11,7 @@
+@@ -19,6 +19,7 @@
  #include "unary.cuh"
  #include "vecdotq.cuh"
  #include "ssm-gate-beta-q8.cuh"   // the Q8_0 merged gate / beta row, shared with the GDN conv launch
 +#include "topk-moe-dev.cuh"       // the router + topk body of the shexp-down co-launch
  
+ #include <algorithm>
  #include <cstdint>
- #include <map>
-@@ -1325,6 +1326,106 @@ struct ggml_cuda_glu_down_request {
+@@ -1355,6 +1356,106 @@ struct ggml_cuda_glu_down_request {
  // thread_local: the arm, the launch and the taken check run back to back on the thread computing that graph
  static thread_local ggml_cuda_glu_down_request ggml_cuda_glu_down_req;
  
@@ -224,7 +224,7 @@ index e8f3488072..252d32a130 100644
  // Arm the gate/up + GLU + down launch for the down projection mm (the matmul reading the 1-token GLU, whose Q8_1 the
  // gate/up launch publishes): gfx1100, a Q8_0 weight on the down launch's own path there (two rows per block, short K,
  // the same small-M class as the gate/up weight, so both take the one-warp block).
-@@ -1551,6 +1652,83 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1581,6 +1682,83 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
  
      GGML_ASSERT(!has_fusion && "fusion only supported for ncols_dst=1");
  
@@ -309,10 +309,10 @@ index e8f3488072..252d32a130 100644
      ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit<type, c_ncols_dst, false, small_k, halve_iters, rows_per_block, long_k, small_m>, launch_params,
          vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
 diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
-index 923fd122c4..94292b6aea 100644
+index b144ba66bb..7ab669edd3 100644
 --- a/ggml/src/ggml-cuda/mmvq.cuh
 +++ b/ggml/src/ggml-cuda/mmvq.cuh
-@@ -106,6 +106,11 @@ bool ggml_cuda_dense_glu_q8_1tok_on(int cc);
+@@ -108,6 +108,11 @@ bool ggml_cuda_dense_glu_q8_1tok_on(int cc);
  void ggml_cuda_glu_down_arm(int cc, const ggml_tensor * gate_up_w, const ggml_tensor * mm);
  bool ggml_cuda_glu_down_taken();
  
@@ -924,10 +924,10 @@ index 0000000000..3dc9d330a2
 +#include "topk-moe-body.inc"
 +}
 diff --git a/ggml/src/ggml-cuda/topk-moe.cu b/ggml/src/ggml-cuda/topk-moe.cu
-index f7ebc23fd0..f1949e93f2 100644
+index 7bf64788cd..cc107e256f 100644
 --- a/ggml/src/ggml-cuda/topk-moe.cu
 +++ b/ggml/src/ggml-cuda/topk-moe.cu
-@@ -11,576 +11,7 @@
+@@ -14,576 +14,7 @@
  #include <mutex>
  #include <tuple>
  
@@ -1505,7 +1505,7 @@ index f7ebc23fd0..f1949e93f2 100644
  
  template<bool has_bias>
  static void launch_topk_moe_cuda(ggml_backend_cuda_context & ctx,
-@@ -887,48 +318,64 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
+@@ -890,48 +321,64 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
  
  template <typename T> struct topk_moe_type_tag { using type = T; };   // the router weight type, as a value
  
@@ -1588,7 +1588,7 @@ index f7ebc23fd0..f1949e93f2 100644
              case 1: launch_t(ne_c, x_c, std::integral_constant<int, 1>{}); break;
              case 2: launch_t(ne_c, x_c, std::integral_constant<int, 2>{}); break;
              case 3: launch_t(ne_c, x_c, std::integral_constant<int, 3>{}); break;
-@@ -937,14 +384,14 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
+@@ -940,14 +387,14 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
          }
      };
      const auto launch = [&](auto ne_c) {
@@ -1606,7 +1606,7 @@ index f7ebc23fd0..f1949e93f2 100644
          case  64: launch(std::integral_constant<int,  64>{}); break;
          case 128: launch(std::integral_constant<int, 128>{}); break;
          case 256: launch(std::integral_constant<int, 256>{}); break;
-@@ -952,3 +399,15 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
+@@ -955,3 +402,15 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
          default: GGML_ABORT("fatal error");
      }
  }
@@ -1623,12 +1623,12 @@ index f7ebc23fd0..f1949e93f2 100644
 +    ggml_cuda_router_topk_moe_launch(ctx, L);
 +}
 diff --git a/ggml/src/ggml-cuda/topk-moe.cuh b/ggml/src/ggml-cuda/topk-moe.cuh
-index 04fb197167..c1b1eb2536 100644
+index 48d1b082bc..f65d1a944d 100644
 --- a/ggml/src/ggml-cuda/topk-moe.cuh
 +++ b/ggml/src/ggml-cuda/topk-moe.cuh
 @@ -1,3 +1,4 @@
 +#pragma once
- #include "common.cuh"
+ #include "common-context.cuh"
  #include "ggml.h"
  
 @@ -11,6 +12,18 @@

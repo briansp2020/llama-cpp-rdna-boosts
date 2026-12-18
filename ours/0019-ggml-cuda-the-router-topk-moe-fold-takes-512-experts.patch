@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 6 Dec 2026 19:37:10 +0000
-Subject: [PATCH 19/26] ggml-cuda: the router + topk-moe fold takes 512
+Subject: [PATCH 19/27] ggml-cuda: the router + topk-moe fold takes 512
  experts, BF16 router weights and the 2..4-token verify columns on RDNA4
 
 The one-launch router MUL_MAT + topk-moe fold (topk_moe_cuda<NE, false, true>) only took F32 routers with 64/128/256
@@ -45,10 +45,10 @@ unchanged, decode +0.6..1.5 %.  GGML_CUDA_ROUTER_TOPK_RDNA3_VERIFY=0: RDNA3_0 ke
  4 files changed, 203 insertions(+), 78 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 23a761ceee..cc2d7a6672 100644
+index 2d7165ae3b..8f75858384 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4828,11 +4828,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -5892,11 +5892,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return n_swiglu_mmq_dense;
      }
  
@@ -63,10 +63,10 @@ index 23a761ceee..cc2d7a6672 100644
                  return n_topk;
              }
 diff --git a/ggml/src/ggml-cuda/mmvf.cu b/ggml/src/ggml-cuda/mmvf.cu
-index b4d9d5d6ed..654f95238a 100644
+index 443c061c11..035610c45f 100644
 --- a/ggml/src/ggml-cuda/mmvf.cu
 +++ b/ggml/src/ggml-cuda/mmvf.cu
-@@ -192,7 +192,10 @@ static __global__ void mul_mat_vec_f(
+@@ -197,7 +197,10 @@ static __global__ void mul_mat_vec_f(
      }
  
      if (channel_x >= 0) {
@@ -78,7 +78,7 @@ index b4d9d5d6ed..654f95238a 100644
              const float2 * y2 = (const float2 *) y;
              const float2 * x2 = (const float2 *) x;
              [[maybe_unused]] const float2 * gate_x2 = nullptr;
-@@ -399,28 +402,12 @@ static __global__ void mul_mat_vec_f(
+@@ -404,28 +407,12 @@ static __global__ void mul_mat_vec_f(
      }
  
      ggml_cuda_pdl_lc();
@@ -113,17 +113,18 @@ index b4d9d5d6ed..654f95238a 100644
  #pragma unroll
      for (int j = 0; j < (batched_reduce ? 0 : ncols_dst); ++j) {
 diff --git a/ggml/src/ggml-cuda/mmvf.cuh b/ggml/src/ggml-cuda/mmvf.cuh
-index 8a3f5f112c..804b23466c 100644
+index 22c7fd908f..e29dc9eedc 100644
 --- a/ggml/src/ggml-cuda/mmvf.cuh
 +++ b/ggml/src/ggml-cuda/mmvf.cuh
-@@ -1,5 +1,6 @@
- #pragma once
- #include "common.cuh"
+@@ -2,6 +2,7 @@
+ 
+ #include "common-context.cuh"
+ #include "mm.cuh"
 +#include "convert.cuh"
  
  #define MMVF_MAX_BATCH_SIZE 8 // Max. batch size for which to use MMVF kernels.
  // The QSA indexer score flattens its indexer heads into the matmul's N dimension, so the
-@@ -9,6 +10,101 @@
+@@ -11,6 +12,101 @@
  // n_idx_h = 4 for qwen4exp, so the flattened band is <= 32.
  #define MMVF_MAX_BATCH_SIZE_FLAT (MMVF_MAX_BATCH_SIZE * 4)
  
@@ -226,10 +227,10 @@ index 8a3f5f112c..804b23466c 100644
      const ggml_cuda_mm_fusion_args_host * fusion = nullptr, const ggml_cuda_mm_fusion_args_device * gb = nullptr);
  
 diff --git a/ggml/src/ggml-cuda/topk-moe.cu b/ggml/src/ggml-cuda/topk-moe.cu
-index b0198f0feb..f7ebc23fd0 100644
+index 9d6e5823cb..7bf64788cd 100644
 --- a/ggml/src/ggml-cuda/topk-moe.cu
 +++ b/ggml/src/ggml-cuda/topk-moe.cu
-@@ -3,9 +3,13 @@
+@@ -6,9 +6,13 @@
  #include "topk-moe.cuh"
  #include "mmvf.cuh"
  #include "mmb.cuh"
@@ -243,7 +244,7 @@ index b0198f0feb..f7ebc23fd0 100644
  
  // Kernel config struct - passed by value to CUDA kernel
  struct topk_moe_config {
-@@ -262,10 +266,11 @@ static __device__ __forceinline__ void topk_moe_sort_keys(uint64_t (&key)[E]) {
+@@ -265,10 +269,11 @@ static __device__ __forceinline__ void topk_moe_sort_keys(uint64_t (&key)[E]) {
  
      It is intended as fusion of softmax->top-k->get_rows pipeline for MoE models
  */
@@ -259,7 +260,7 @@ index b0198f0feb..f7ebc23fd0 100644
  __launch_bounds__(TOPK_MOE_ROWS_PER_BLOCK * ggml_cuda_get_physical_warp_size(), 1)
  __global__ void topk_moe_cuda(const float *         logits,
                                float *               weights,
-@@ -276,7 +281,7 @@ __global__ void topk_moe_cuda(const float *         logits,
+@@ -279,7 +284,7 @@ __global__ void topk_moe_cuda(const float *         logits,
                                const float           clamp_val,
                                const float           scale_val,
                                const topk_moe_config config,
@@ -268,7 +269,7 @@ index b0198f0feb..f7ebc23fd0 100644
                                const float *         r_y,
                                const int             r_ncols2,
                                const int64_t         r_stride_row,
-@@ -289,6 +294,7 @@ __global__ void topk_moe_cuda(const float *         logits,
+@@ -292,6 +297,7 @@ __global__ void topk_moe_cuda(const float *         logits,
              return;   // the grid-stall padding block (ggml_cuda_op_router_topk_moe): no logit, no count
          }
          static_assert(TOPK_MOE_ROWS_PER_BLOCK * WARP_SIZE == 256, "the router row is mul_mat_vec_f's 256-thread block");
@@ -276,7 +277,7 @@ index b0198f0feb..f7ebc23fd0 100644
          constexpr int block_size = TOPK_MOE_ROWS_PER_BLOCK * WARP_SIZE;
          const int tid = threadIdx.y * WARP_SIZE + threadIdx.x;
          __shared__ float buf_iw[WARP_SIZE];
-@@ -297,26 +303,20 @@ __global__ void topk_moe_cuda(const float *         logits,
+@@ -300,26 +306,20 @@ __global__ void topk_moe_cuda(const float *         logits,
              buf_iw[tid] = 0.0f;
          }
          __syncthreads();
@@ -315,7 +316,7 @@ index b0198f0feb..f7ebc23fd0 100644
              s_last = atomicAdd(r_cnt, 1) == n_experts - 1;
          }
          __syncthreads();
-@@ -718,6 +718,27 @@ static topk_moe_config topk_moe_make_config(const ggml_cuda_topk_moe_args & args
+@@ -721,6 +721,27 @@ static topk_moe_config topk_moe_make_config(const ggml_cuda_topk_moe_args & args
      return config;
  }
  
@@ -343,7 +344,7 @@ index b0198f0feb..f7ebc23fd0 100644
  void ggml_cuda_op_topk_moe(ggml_backend_cuda_context &     ctx,
                             const ggml_tensor *             logits,
                             ggml_tensor *                   weights,
-@@ -748,6 +769,8 @@ void ggml_cuda_op_topk_moe(ggml_backend_cuda_context &     ctx,
+@@ -751,6 +772,8 @@ void ggml_cuda_op_topk_moe(ggml_backend_cuda_context &     ctx,
      const topk_moe_config config = topk_moe_make_config(args, denom, clamp_val);
  
      topk_moe_trace(false, logits, denom, args);
@@ -352,7 +353,7 @@ index b0198f0feb..f7ebc23fd0 100644
      if (bias) {
          launch_topk_moe_cuda<true>(ctx, logits_d, weights_d, ids_d, bias_d, n_rows, n_experts, n_expert_used, clamp_val,
                               scale_val, config);
-@@ -808,8 +831,10 @@ bool ggml_cuda_should_use_topk_moe(const ggml_tensor * gating_op,
+@@ -811,8 +834,10 @@ bool ggml_cuda_should_use_topk_moe(const ggml_tensor * gating_op,
      return true;
  }
  
@@ -365,7 +366,7 @@ index b0198f0feb..f7ebc23fd0 100644
  // The predicate re-checks the dispatcher's route in its own order (ggml_cuda_mul_mat): a Hadamard-hinted MUL_MAT takes
  // the FWHT path there and a compute-buffer src0 with padding is cleared through cuBLAS, so neither may fold here.
  // GGML_CUDA_ROUTER_TOPK=0: off; =2: on also where the RDNA4 gate declines (A/B).
-@@ -824,18 +849,29 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
+@@ -827,18 +852,29 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
          ggml_nbytes(x) != ggml_backend_buffer_get_alloc_size(x->buffer, x) && x->view_src;
      if (!on || router->op != GGML_OP_MUL_MAT || router != logits || bias != nullptr || args.delayed_softmax ||
              ggml_get_op_params_i32(router, 1) == GGML_HINT_SRC0_IS_HADAMARD || bad_padding_clear ||
@@ -398,7 +399,7 @@ index b0198f0feb..f7ebc23fd0 100644
      // RDNA4, 256 experts: the unpadded one launch (256 blocks of 256 threads, the gfx1201 grid-stall shape) was slower
      // than the two (Qwen3.6-35B-A3B tg128 about -1 % on R9700).  Padded past the stall (ggml_cuda_op_router_topk_moe) it
      // wins (Qwen4-35B-A3B Q4_K_M, 2 x R9700 -sm tensor, tg128 +0.5..1.0 %), so it stays off only where the launch would
-@@ -845,20 +881,12 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
+@@ -848,20 +884,12 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
                                        nullptr, 1, /*quiet =*/ true)) {
          return false;
      }
@@ -423,7 +424,7 @@ index b0198f0feb..f7ebc23fd0 100644
  void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
                                    const ggml_tensor *             router,
                                    ggml_tensor *                   weights,
-@@ -869,7 +897,9 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
+@@ -872,7 +900,9 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
      GGML_ASSERT(weights->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32);
      const ggml_tensor * x = router->src[0];
      const int n_experts = x->ne[1];
@@ -433,7 +434,7 @@ index b0198f0feb..f7ebc23fd0 100644
      const int n_expert_used = weights->ne[1];
      const float scale_val = scale ? ggml_get_op_params_f32(scale, 0) : 1.0f;
      float clamp_val = -INFINITY;
-@@ -886,27 +916,39 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
+@@ -889,27 +919,39 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
          grid.x++;   // the kernel returns at once for blockIdx.x >= n_experts
      }
      const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(grid, block, 0, ctx.stream());
