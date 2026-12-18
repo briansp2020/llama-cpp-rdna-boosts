@@ -176,7 +176,7 @@ LLAMA_INKLING_LEVEL_ORDER=0 turns it off.
 ---
  ggml/src/ggml-cuda/fattn-common.cuh      |   9 +-
  ggml/src/ggml-cuda/fattn-tile.cuh        | 184 ++++++-
- ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu | 516 +++++++++++++++++-
+ ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu | 517 +++++++++++++++++-
  ggml/src/ggml-cuda/inkling2-rdna3.cu     | 211 ++++++++
  ggml/src/ggml-cuda/inkling2-rdna3.cuh    |   9 +
  ggml/src/ggml-cuda/inkling2.cu           | 181 +++++--
@@ -192,7 +192,7 @@ LLAMA_INKLING_LEVEL_ORDER=0 turns it off.
  ggml/src/ggml-cuda/mmvq.cuh              |   4 +
  src/llama-kv-cache.cpp                   |  77 ++-
  src/models/inkling2.cpp                  |  23 +-
- 18 files changed, 2191 insertions(+), 119 deletions(-)
+ 18 files changed, 2192 insertions(+), 119 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cu
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cuh
 
@@ -508,7 +508,7 @@ index b624c03c99..24ff2a3300 100644
          }
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 702f02864d..97d343ba89 100644
+index 702f02864d..0c1da4016c 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -44,6 +44,7 @@
@@ -551,7 +551,7 @@ index 702f02864d..97d343ba89 100644
      return n - 1;
  }
  
-@@ -3305,6 +3322,237 @@ static int ggml_cuda_try_fuse_loop_ctrl(ggml_backend_cuda_context * cuda_ctx, gg
+@@ -3305,6 +3322,238 @@ static int ggml_cuda_try_fuse_loop_ctrl(ggml_backend_cuda_context * cuda_ctx, gg
      return n_pre + n - 1;
  }
  
@@ -733,7 +733,8 @@ index 702f02864d..97d343ba89 100644
 +// bit-identical.  GGML_CUDA_LOOP_CTRL_BATCH=0: off.
 +static int ggml_cuda_try_fuse_loop_ctrl_batch(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
 +    static const bool on = [] { const char * e = getenv("GGML_CUDA_LOOP_CTRL_BATCH"); return e == nullptr || atoi(e) != 0; }();
-+    if (!on) {
++    // the units are independent one-token nodes, which GGML_CUDA_GRAPH_OPT=1 can put on different branch streams
++    if (!on || !cuda_ctx->stream_context().concurrent_events.empty()) {
 +        return 0;
 +    }
 +    ggml_cuda_loop_ctrl_match m[GGML_CUDA_LOOP_CTRL_MAX_JOBS];
@@ -789,7 +790,7 @@ index 702f02864d..97d343ba89 100644
  // CONT(VIEW) -> [views] -> the loop controller reading it as its message: the controller reads the view, no copy.
  // GGML_CUDA_LOOP_CTRL_MSG_VIEW=0: off
  static int ggml_cuda_try_fuse_loop_ctrl_msg_view(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
-@@ -4336,6 +4584,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+@@ -4336,6 +4585,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
              if (int n = ggml_cuda_try_fuse_short_conv(cuda_ctx, cgraph, i)) {
                  return n;
              }
@@ -799,7 +800,7 @@ index 702f02864d..97d343ba89 100644
              if (int n = ggml_cuda_try_fuse_loop_ctrl(cuda_ctx, cgraph, i)) {
                  return n;
              }
-@@ -4343,6 +4594,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+@@ -4343,6 +4595,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
          case GGML_OP_RMS_NORM:
              return ggml_cuda_try_fuse_depth_mix(cuda_ctx, cgraph, i);
          case GGML_OP_CONT:
@@ -809,7 +810,7 @@ index 702f02864d..97d343ba89 100644
              if (int n = ggml_cuda_try_fuse_loop_ctrl(cuda_ctx, cgraph, i)) {
                  return n;
              }
-@@ -4356,6 +4610,8 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+@@ -4356,6 +4611,8 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
              return ggml_cuda_try_fuse_fill_pad(cuda_ctx, cgraph, i);
          case GGML_OP_PAD:
              return ggml_cuda_try_fuse_rel_bias(cuda_ctx, cgraph, i);
@@ -818,7 +819,7 @@ index 702f02864d..97d343ba89 100644
          default:
              return 0;
      }
-@@ -4472,6 +4728,250 @@ static bool ggml_cuda_glu_alias_only_weight_copy(const ggml_cgraph * cgraph, int
+@@ -4472,6 +4729,250 @@ static bool ggml_cuda_glu_alias_only_weight_copy(const ggml_cgraph * cgraph, int
      return true;
  }
  
@@ -1069,7 +1070,7 @@ index 702f02864d..97d343ba89 100644
  // Consecutive GET_ROWS that gather rows with the SAME index tensor (the rs_replay GDN layer's pending-input gathers, pk / pv /
  // pgb, all on s_copy): one launch copies every member's rows, as k_get_rows_float does each (a plain F32 copy, bit-identical).
  // Only view / no-op / empty nodes may sit between members (an empty FILL is a rollback state that is not cleared this step; a
-@@ -5221,6 +5721,16 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -5221,6 +5722,16 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      // inside the MUL_MAT_ID launch), and the gate+up pair folds.  So a scaled node runs the pair folds and NOTHING
      // else: every other arm -- the ones between here and the pair folds in the normal flow, and everything after them
      // -- is skipped for it.  A model without weight scales never reaches any of this.
