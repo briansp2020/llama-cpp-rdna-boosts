@@ -5100,7 +5100,9 @@ Record: `WORKLOG.md` 261212.001; `archive/work/win32-wddm-moe-cache-defaults-r49
    honest statement is *"not worse, and closer to f32 by construction"* — but it rules out the hypothesis that the
    speedup is bought with fidelity, which is the only thing that would have blocked the flip.  The gate that now owns it
    is `gate-prefill-logits.sh --ab "GGML_CUDA_MOE_KQ_F16=0"` on a point that reaches the routed GEMM: two configurable
-   arms of the same tree, judged by KLD, never by a text hash.
+   arms of the same tree, judged by KLD, never by a text hash.  **Superseded at r555:** the confident-point A/B failed
+   the 0.005 / 98.0 % limits on both reaching models, so the kernel reverted to opt-in (`GGML_CUDA_MOE_KQ_F16=1`) and
+   the default is the exact chain again; the direction evidence is retained on the opt-in arm (see r555).
 2. **A tile-size or J-width change is bit-identical only when it reorders nothing, and here that is checkable by
    reading.**  `mmb_f32split_kernel` accumulates over K in a fixed order (`k0` ascending in steps of 32, then `kk` 0/16)
    and its template parameters only choose which output rows/columns each block covers, so `<64,32,16,16>`,
@@ -5969,7 +5971,9 @@ the default; the r505 f16 arm stays an opt-in
    `-ub 2048`** (2298.89 -> 2521.90 t/s), tg64 flat.
 2. **The r505 opt-in f16 IQ arm is still selectable and still NEVER a default.**  `GGML_CUDA_MOE_KQ_F16_IQ=1` takes
    precedence over the exact path and selects the r505 f16 kernels (mean KLD 0.022948 / 96.235 %, over the 0.005 /
-   98.0 % limits); `GGML_CUDA_MOE_KQ_F16=0` remains the master kill switch for all routed-expert WMMA.  The r505
+   98.0 % limits); `GGML_CUDA_MOE_KQ_F16=0` was the master kill switch at r516.  **Superseded at r555:** the two are
+   decoupled — `GGML_CUDA_MOE_KQ_F16` defaults OFF for the f16 k-quant arm and no longer gates the exact INT8-WMMA
+   IQ path (`GGML_CUDA_MOE_KQ_I8_IQ=0` disables that path on its own); see r555.  The r505
    diagnosis (no dequant bug or overflow; a 512-expert router amplifies tiny per-op/1-ULP differences) is consistent
    with r505/r510 and explains why the default path had to keep MMQ's exact arithmetic rather than approximate it.
 3. **One TU, RDNA4-guarded, and the census reuses the f16 counters.**  The whole change is in
@@ -6634,7 +6638,9 @@ Record: `WORKLOG.md` 261215.007; `DIAGNOSTIC.md` §34/§34.2; `ENVIRONMENT.md` �
    -3.5 / -3.4 %** on gfx1100 and **-19.8 / -8.7 / -8.9 %** on gfx1151.  The maintainer's decision (2026-12-15):
    r532 stays RDNA4-scoped; non-RDNA4 behaviour is unchanged and both findings live in the new campaign
    `wip/rdna3-mmb-bf16-precision/` for a follow-up session on those boxes directly.  Do not read the r532 fix as
-   covering RDNA3/RDNA3_5.
+   covering RDNA3/RDNA3_5.  **Resolved r556 (A8, `archive/work/rdna3-mmb-bf16-precision/`):** the non-RDNA4
+   generic BF16 dense path is opt-in (`GGML_CUDA_MMB_DENSE=1`); default vs same-tree `MMB=0` is -0.000005 /
+   100.000 % PASS on both boxes, and the opt-in arm preserves 0.015982 / 96.848 % as its recorded cost.
 6. **Rule.**  A default-on approximate dense path that fails the prefill-logit limit is replaced by exact
    arithmetic (or MMQ) on the arch where it is fixed, with the type removed from that arch's generic MMB sets so
    the old tile is not merely hidden behind a kill switch; a same-arch claim must be validated on every arch in
@@ -6679,7 +6685,8 @@ Record: `WORKLOG.md` 261215.009; `DIAGNOSTIC.md` §10.8; `ENVIRONMENT.md` §10.7
    gfx1100 `fingon` and gfx1151 `halo`, census `gemms=0 non_rdna4=3`); on non-RDNA4 `mmb_dense_flag()` defaults
    true and `mmb_dense_tmask()` is `~0ull`, so the generic BF16 dense tile still serves IQ3_S there and the same
    precision class applies.  It is the same deferred campaign `wip/rdna3-mmb-bf16-precision/` (the r532
-   decision), not fixed here.
+   decision), not fixed here.  **Resolved r556 (A8):** that generic non-RDNA4 BF16 dense path is now opt-in
+   (`GGML_CUDA_MMB_DENSE=1`) and the default is stock MMQ on both boxes (`archive/work/rdna3-mmb-bf16-precision/`).
 6. **Rule.**  A default-on approximate dense path that fails the prefill-logit limit is replaced by exact
    arithmetic on the arch where it is fixed, with the type removed from that arch's dense set so the old tile
    is not merely hidden behind a kill switch; a submitted op test must actually reach the new kernel at the
@@ -7040,3 +7047,148 @@ Record: `WORKLOG.md` 261217.019; `patches/README.md` 261217.019; `archive/work/g
 4. **Verification (r551 tree `9361097f5c14fa28a1c5788d1a18365171f092aa`).**  Clef-2 Q4_K_M `/v1/systemone` on 3-GPU `-sm tensor` reads one response sha256 `630b1d9141de5f5cdfdd68fce28ed1c5bbc9f1dfe4ad84bb6e53412403b153e9` across 3 fresh processes (route=billing confidence 0.997728, urgency 2.317328, angry 0.709861), with `-sm layer` and 2-GPU tensor agreeing closely; `gate-qsa-multiseq-purity.sh` 21/21, `gate-qwen4exp-quant-coherence.sh` PASS (sparse fused == chain `13406dc51399`), `test-backend-meta-plan` 32/32, coherence 4B n20 `1c5d32ac537d` / n24 `7e6229b260f6`, `validate-set.sh` PASS, `all` build rc 0, `check-shlib-symbols.sh` 16/16, `check-gen-docs.sh` OK, GPU faults clean.
 
 Record: `WORKLOG.md` 261217.021; `patches/README.md` 261217.021; `archive/work/clef2-validation-r551/`.
+
+## r552 (2026-12-17, TODO #476) — upstream's qwen4exp direct depthwise PLE conv is NOT adopted, and the r441 fold must not intercept the graph's CONCAT node
+
+1. **Upstream `d820375bd`'s `ggml_conv_2d_dw_direct` branch is a NUMERICS regression as carried, and it is not adopted.**  `ggml/src/ggml-cuda/conv2d-dw.cu`'s `accumulator += input_val * kernel_val` contracts to FMA while the r441 fold and the unfused graph reference use explicit unfused RN mul/add.  On Qwen4-35B-A3B Q8_0 (3 GPUs `-sm tensor`, `ROCBLAS_USE_HIPBLASLT=0`, `MOE_EXPERT_HEATMAP=load`): greedy text moves (`-n 64` fold/reference `fce19c208691` vs direct `d5e0e7c4056a`; `-n 1000 -ub 2048` `e7fed8579088` vs `2c8cbae773e3`) and `gate-prefill-logits.sh` reads **0.020829 / 95.784 %** at the default ubatch and **0.019780 / 94.673 %** at `--ub 2048` (limits 0.005 / 98.0 %; base PPL 5.4582 direct vs 5.4501 fold).  The direct branch stays off (`cparams.fused_conv_2d_dw` / `auto_fcdw` false); the generic `CONV_2D_DW` capability stays carried.  Rewriting the conv2d-dw accumulation to unfused RN mul/add makes the direct arm read `e7fed8579088`, isolating the divergence to FMA; even then its end-to-end margin over the improved fold is within noise (`pp2048` 5646.6/5703.6 vs 5658.0/5768.7, `tg1000` ~100.1 vs 100.3) and adopting it would displace the r441 fold and require reworking `gate-ple-conv.sh` (D303 rule 3).  Evidence: `archive/work/todo-476-ple-direct-conv/README.md`, `benchmarks/2026-12-17-ple-conv-concat-ab.md`.
+2. **The r441 fold's `from_concat` CONCAT interception was the dominant PLE cost, not the conv kernel.**  `ple-concat.cu`'s `ple_concat_tail` (scalar, one thread per element, writing the whole window) took **43.30 ms** of a 5.2K-token prefill while the fold's fused `ple_conv_kernel` took 17.81 ms (op-level `rocprofv3 --kernel-trace`, Qwen4 Q8_0, 3 GPUs, `-ub 2048`).  Letting the graph's regular vectorized CUDA CONCAT op run instead (`concat_transposed_src1_dim0` 2.59 ms) plus the same `ple_conv_kernel` (16.63 ms) cuts the PLE subsystem from **61.10 ms to 19.23 ms**; the fused kernel reads the CONCAT in `from_concat` mode (or `state`/`x` directly) and the state-tail CPY reads the CONCAT's tail view, so the CONCAT node must NOT be intercepted.  End-to-end: `pp2048` +2.2-3.4 % and `pp512` +0.7-1.3 % at `-b 2048 -ub 2048` (+0.7-1.0 % at the default `-ub 512`), decode flat; bit-identical greedy text (`-n 1000 -ub 2048` `3106 chars sha=e7fed8579088` == unfused reference) and `gate-prefill-logits.sh --ab GGML_CUDA_DISABLE_CONV_FUSION=1` **-0.000001 / 100.000 %**; `gate-ple-conv.sh` PASS on 3 device arms x 3 repeats with both r441 switches inert.
+3. **The fold's `try_fuse` must not name `pm.from_concat` in block `0007`.**  The field is introduced in block `0012`; a `if (pm.from_concat) return 0;` in block `0007` is a closure FIELD violation (`check-block-closure.py` grows 0 -> 1).  The fold therefore never intercepts CONCAT at all; `ggml_cuda_ple_conv_write_tail` (and `ple_concat_tail`) remain declared for the block-0012 `from_concat` support and are now unused by the CUDA fusion.  Do not restore the CONCAT intercept.
+4. **Verification (r552 tree `90df49dea1d9a77210e7ea8c5842f9049a85e36e`, derived tip `8d88df703`, gfx1201 ROCm 10.2).**  `validate-set.sh` PASS (strict 21/21, tree match, closure 0, syntax 66, credit 57/162/0, rung 0 unexplained); whole-set `all` build rc 0; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; coherence Qwen3.5-4B Q8_0 n20 `1c5d32ac537d` / n24 `7e6229b260f6` on 1 GPU and 3-GPU tensor; `gate-prefill-logits.sh` canonical 0.000017 / 99.922 % and Qwen4 `--ab` -0.000001 / 100.000 %; `gate-ple-conv.sh` PASS; `gate-optional-build.sh` SKIP (0 artifacts); GPU faults clean.
+
+Record: `WORKLOG.md` 261217.027; `patches/README.md` 261217.027; `archive/work/todo-476-ple-direct-conv/README.md`; `benchmarks/2026-12-17-ple-conv-concat-ab.md`.
+
+## r553 (2026-12-18, contributor PR #554) — four RDNA4 pieces: exact WMMA accumulation, narrow dense MMQ tiles, default-on GQA-6 prefill attention, opt-in exact hi/lo GDN prefill
+
+1. **RDNA4 int8 WMMA accumulation can avoid `v_cvt_f32_i32` exactly.**  Each K block starts its int32 accumulator at the bits of `1.5 * 2^23` (`0x4B400000`); the 32 int8 products sum to at most `2^19`, so the bits read as a float are `12582912 + sum` exactly, and subtracting `12582912.0f` returns the same integer as the convert.  The `q8_0`/`q8_1`/`q8_0_16`/`q6_K` WMMA sites use it; the `q2_K` WMMA path still uses the original convert (not a correctness defect; not in the tested families).  Bit-identical: greedy text `37d23b4253ec` (Qwen3.8-27B IQ3_S) and `7386359e5dac` (Qwen3.5-4B Q8_0) unchanged from r552, `MUL_MAT` 3068/3068.  With the narrow-J dense rule (take the narrowest valid J when the default launch has fewer than `nsm/4` tiles; each output keeps its K-block sum order) one R9700 measures Qwen3.8-27B IQ3_S pp512 1388 -> 1424 t/s (+2.6 %) and pp2048 1291 -> 1319 (+2.2 %).
+2. **The RDNA4 GQA-6 head-256 q8_0-K/V prefill attention kernel is default ON (`GGML_CUDA_PP_ATTN=0` kill switch).**  It is a separate kernel family (f16 output accumulation, key-part merge by log-sum-exp, 6144-token parts) over q8_0 K and q8_0/q4_0 V, `n_q >= 32`; `gate-prefill-logits.sh --family-switch --ab "GGML_CUDA_PP_ATTN=0" --kv q8_0 --ctx 2048 --chunks 10` reads mean KLD **0.002208 / same-top-p 98.798 %** against its own `=0` arm (same-kernel ubatch control **0.002313 / 98.729 %**; absolute limits 0.005 / 98.0 % both pass), `gate-spec-purity.sh` PASS (plain == draft-mtp on q8_0 and bf16, 3-device `-sm tensor`), `FLASH_ATTN_EXT` 7843/7843 (mixed-quant build 7872/7872), q8_0 K/V prefill pp4096/pp16384 +2.5 / +5.0 % on one R9700.  Its q4_0-V branch is unreachable on the default `GGML_CUDA_FA_QUANTS` build.
+3. **The exact hi/lo bf16 chunked GDN prefill kernel is opt-in (`GGML_CUDA_GDN_HILO=1`, default off), not a correctness-audit fix.**  On RDNA4 / S_v = 128 / f32 q/k/v it splits each f32 WMMA operand into bf16 hi/lo parts and runs three passes into f32 accumulators; op-level NMSE **~1.5e-12** (~1e-6 RMS) against the f32 sequential kernel where the default single-pass bf16 kernel is **~4.9e-7** (~1e-3 RMS); `GATED_DELTA_NET` 118/118 on both arms; ~0.9 % prefill cost; replay ops stay on the other kernels.  It tightens B1 (`GGML_CUDA_GDN_CHUNKED_BF16`, inside the prefill-logit limits), not any Tier A/A8 item of `wip/correctness-audit-2026-12-15/`, so it ships as an opt-in exactness arm.
+4. **Verification (r553 tree `00234bdecdd079f5d923ed46226d9c5572dab8a9`, derived tip `cee87d33a`, gfx1201 ROCm 10.2 unless noted).**  `validate-set.sh` **OK** (strict 21/21 fresh tarball, tree match, closure 0, syntax 66 == ratchet, credit clean, rung 0 unexplained / 2 new); whole-set `all` build rc 0; canonical prefill-logit 0.000017 / 99.922 %; `gate-prefill-logits --family-switch` PASS (above); `gate-spec-purity.sh` PASS; `test-backend-ops` `MUL_MAT` 3068/3068, `FLASH_ATTN_EXT` 7843/7843 (mixed-quant build 7872/7872), `GATED_DELTA_NET` 118/118 default and HILO; coherence Qwen3.8-27B IQ3_S `37d23b4253ec` and Qwen3.5-4B Q8_0 `7386359e5dac` == r552; gfx1100 (`fingon`) and gfx1151 (`halo`) `all` builds rc 0 and default == `GGML_CUDA_PP_ATTN=0` == `GGML_CUDA_GDN_HILO=1` (`0fcee4c7c9cb` / `7e6229b260f6`).
+
+Record: `WORKLOG.md` 261218.001; `patches/README.md` 261218.001; `CONTRIBUTORS.md` (PR #554); `archive/work/rx9070-rdna4-pieces-r551/`.
+
+## r554 (2026-12-18, GitHub issue #557, @noctrex) -- Windows+HIP build stop: `ggml_cuda_win32_flush_active_comm` needs one external declaration visible before use, and a Windows-target parse must enable `GGML_USE_HIP`
+
+1. **Two defects in the `_WIN32 && GGML_USE_HIP` guard, reproduced with the Windows-target parser.**  `ggml-cuda.cu:256` (`ggml_cuda_host_malloc`, block 0016 r522 hook) called `ggml_cuda_win32_flush_active_comm` before its `static` forward declaration at line 505; and `mm.cu:153/1192/1229` (block 0000) called the same function defined `static` in `ggml-cuda.cu` (~line 10052) with no declaration in any shared header, so `mm.cu` could not compile and a bare declaration would still not link.  The report's three-edit fix is shipped: `mm.cuh` now declares `void ggml_cuda_win32_flush_active_comm(int kind);` under the same guard (block 0000), `ggml-cuda.cu` deletes its `static` forward declaration and drops `static` from the definition (block 0016), while `g_win32_comms`, the site counters, `comm_register`/`comm_unregister` and `ggml_cuda_graph_capture_active` stay `static`.  No Linux or non-HIP behaviour moves; all lines remain inside the guard.
+2. **The earlier r512 Windows-target parse was vacuous.**  `clang -D_WIN32 -U__linux__ -fms-extensions -fdeclspec -fsyntax-only` without `-DGGML_USE_HIP` sees the guard as false, so zero added lines compile and its "no diagnostic at any added line" result proved nothing for this code.  Use the build's own compile flags (which include `-DGGML_USE_HIP`) plus the Windows defines: pre-fix that reports `ggml-cuda.cu:256` and `mm.cu:153/1192/1229` (plus the two pre-existing `_putenv_s` errors 746/9403); post-fix `mm.cu` rc 0 and `ggml-cuda.cu` has no diagnostic at the touched lines.  Linux full-TU `-E -P` token streams are byte-identical before/after for both TUs (`ggml-cuda.cu` sha256 `cb33d5230bf1…`, `mm.cu` `1007bd54ea42…`).
+3. **Verification (r554 tree `70a759df0eccd641ef2025083bea1ef4bedc41a8`, derived tip `75439d071`, gfx1201 ROCm 10.2 unless noted).**  `validate-set.sh` **OK** (strict 21/21 fresh tarball, tree match, closure 0, syntax 66 == ratchet, credit clean, rung 0 unexplained / 2 new); whole-set `all` build rc 0; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `gate-optional-build.sh` SKIP; module coverage 11 arches; coherence Qwen3.5-4B Q8_0 1 GPU and 3-GPU `-sm tensor` n20 `1c5d32ac537d` / n24 `7e6229b260f6` == r553; canonical `gate-prefill-logits.sh` 0.000017 / 99.922 %; gfx1100 (`fingon`) and gfx1151 (`halo`) `all` builds rc 0 and halo 4B coherence `1c5d32ac537d`; GPU journal clean.  Windows live build/run remains the reporter's.
+
+Record: `WORKLOG.md` 261218.003; `patches/README.md` 261218.003 (and blocks `0000`/`0016`); `CONTRIBUTORS.md` (issue #557).
+
+## r555 (2026-12-18, correctness audit A4) — a value-changing routed-expert GEMM whose exact-fallback gate fails at a confident point is never a default, and an exact default-on path is not disabled by an unrelated arm's switch
+
+1. **`GGML_CUDA_MOE_KQ_F16` reverts to opt-in (`=1`), default OFF.**  The r494 default flip was accepted on an
+   unconfident flip A/B (0.024373 / 94.941 % at base PPL 8.04) plus the construction/direction argument; the audit
+   (A4) flagged the missing confident-point measurement.  At the r555 confident in-domain points the exact-fallback A/B
+   reads **0.007674 / 97.434 %** on Qwen4-35B-A3B UD-Q4_K_XL (`prompts/kld-corpus-35b-in-domain.txt`, ctx 2048 x 8,
+   ub 2048, device 0,1 `-sm layer`, `ROCBLAS_USE_HIPBLASLT=0`, base PPL 2.0085; same-kernel ubatch control 0.007690 /
+   97.067 %) and **0.020436 / 97.886 %** on the all-Q6_K Qwen3.6-35B-A3B UD-Q6_K point (same corpus/ctx/chunks, base
+   PPL 1.4920) — both over the 0.005 / 98.0 % limits.  A temporary per-type mask found no safe subset: Q4_K-only
+   0.007947 / 97.226 %, Q5_K-only 0.007760 / 97.397 %, Q6_K-only 0.002803 / 98.448 % on the Qwen4 point (where Q6_K
+   is down-only) but the all-Q6_K Qwen3.6 point fails.  The r494 direction evidence is retained, now measured against
+   a **BF16 baseline** of Qwen4-35B-A3B (3 devices `-ncmoe 8`, same corpus/ctx/chunks/ub, PPL 2.0061): Q4_K_XL int8 KLD
+   0.016493 / 96.029 % vs f16 **0.015559 / 96.053 %**, i.e. the f16 product is 0.00093 KLD closer to BF16 (PPL 2.0085 vs
+   2.0089 against BF16 2.0061) — the opt-in arm keeps that property and the fused gate+up+SwiGLU plus +8.8 % pp512 /
+   +8.6 % pp2048 at 2 devices (decode flat), while the default returns to the exact chain (int8 kernel for Q4_K / Q5_K,
+   MMQ for Q6_K) and reads 0.000000 / 100.000 % against its base.  Record: `benchmarks/2026-12-18-moe-kq-f16-default-revert.md`.
+2. **The f16 arm and the exact INT8-WMMA IQ path are decoupled.**  At r516 the exact IQ path (`GGML_CUDA_MOE_KQ_I8_IQ`,
+   default ON) was gated by the same `ggml_cuda_moe_kq_f16_mode()` helper, so flipping `GGML_CUDA_MOE_KQ_F16` off by
+   default would have disabled a bit-identical default-on prefill win on IQ MoE models.  Since r555 the mode guard and
+   the fused-GLU admission test the per-type predicates instead: k-quants require `GGML_CUDA_MOE_KQ_F16=1`; IQ/Q2_0 use
+   the exact INT8-WMMA path by default (`GGML_CUDA_MOE_KQ_I8_IQ=0` restores stock MMQ) or the opt-in f16 IQ arm
+   (`GGML_CUDA_MOE_KQ_F16_IQ=1`).  Verified same-tree on Qwen3.8-Flash-Next GSQ-RCO-IQ3_S (3 devices `-sm layer`, ctx
+   2048 / 2 chunks, `ROCBLAS_USE_HIPBLASLT=0`, base PPL 1.4137): default == `GGML_CUDA_MOE_KQ_F16=0` == 0.000000 /
+   100.000 % against `I8_IQ=0`, census `f16=68/64/60 f16_glu=34/32/30`.
+3. **The r494 "0.000000 purity vs 0.024373 flip" contradiction is resolved, not a conflict.**  The four submitted hunks
+   are bit-identical in both switch states (0.000000 / 100.000 %); the value change belongs to the switch flip itself
+   (0.024373 / 94.941 % at the original unconfident point, 0.007674 / 97.434 % at the confident one).  A benchmark
+   record that lists only the hunk-purity table must be read with its flip A/B beside it.
+4. **Verification (r555 tree `8f841f7c33003553aeceaca86946d3563ee18fda`, derived tip `19156368d`, gfx1201 ROCm 10.2
+   unless noted).**  `validate-set.sh` **OK** (strict 21/21 fresh tarball, tree match, closure 0, syntax 66 == ratchet,
+   credit clean, rung 0 unexplained / 0 new); whole-set `all` build rc 0; `check-gen-docs.sh` OK; `check-shlib-symbols.sh`
+   16/16; canonical prefill-logit 0.000017 / 99.922 %; Qwen4 default == base 0.000000 / 100.000 % and opt-in f16 ==
+   0.007674 / 97.434 % (recorded cost); Qwen3.6 Q6_K default == base 0.000000 / 100.000 % and opt-in 0.020436 /
+   97.886 %; IQ exact default 0.000000 / 100.000 %; `test-backend-ops -o MUL_MAT_ID` 1609/1609 default and 1609/1609
+   with `GGML_CUDA_MOE_KQ_F16=1`; `test-logits-width-probe RS=0` PASS (worst maxdiff 0) on Qwen4 UD-Q4_K_XL default and
+   opt-in; coherence Qwen3.5-4B Q8_0 seed 42 n20 `1c5d32ac537d` / n24 `7e6229b260f6` == r554 and Qwen4 UD-Q4_K_XL greedy
+   `9c0a06e5e82d` default == `MOE_KQ_F16=0`; MTP plain == draft-mtp `474178b72629` (acceptance 0.56552) and
+   `llama-batched-bench -npl 1,4,8` measured default vs opt-in; GPU journal clean.
+
+## r556 (2026-12-18, correctness audit A8) — the generic BF16 MMB dense path is opt-in on every arch; the non-RDNA4 default is the exact MMQ/BLAS chain
+
+1. **The default reverted.**  On RDNA3_0 (`gfx1100`) and RDNA3_5 (`gfx1151`) `mmb_dense_flag()` defaulted true and
+   `mmb_dense_tmask()` returned `~0ull`, so the generic BF16 dequantizing dense tile served every quantized type
+   (and BF16 dense weights).  At the confident 27B Q5_0 GDN point (`/home/stew675/models/Qwen3.8-27B-Q5_0.gguf`,
+   `prompts/kld-corpus-35b-in-domain.txt`, ctx 2048 / chunks 8 / ub 2048, 1 device, `ROCBLAS_USE_HIPBLASLT=0`, base
+   arm `GGML_CUDA_MMB=0`, base PPL 2.5097, base sha256 `1a152bba...`) the r555 default read **mean KLD 0.015982 /
+   same-top-p 96.848 %** on both boxes — over the 0.005 / 98.0 % limits — and the mixed file's `Q6_K output.weight`
+   alone left 0.002015 / 97.923 %.  Since r556 `mmb_dense_flag()` defaults false on every arch and
+   `mmb_dense_tmask()` returns 0 on non-RDNA4; `GGML_CUDA_MMB_DENSE=1` restores the pre-S10 generic dense path
+   (both quantized and BF16 weights), `=0` forces it off, and `GGML_CUDA_MMB_DENSE_TYPES=<csv>` selects individual
+   types.  RDNA4's `Q4_1` dense set, the exact per-32 Q8_0/IQ4_NL/Q5_0/IQ3_S paths and the routed/HC paths are
+   untouched.
+2. **Exact fallback and preserved opt-in cost (r556 tree `ece748036456367d26483e1d558e72c5c44a596e`, derived tip
+   `44bdd6682`).**  Default vs same-tree `GGML_CUDA_MMB=0` reads **-0.000005 / 100.000 % PASS** on both `fingon`
+   (gfx1100) and `halo` (gfx1151) (the `-0.000005` is the residual F32 MMB path; quantized dense is bit-identical
+   to `MMB=0`); `GGML_CUDA_MMB_DENSE=1` vs the same base reproduces **0.015982 / 96.848 % FAIL** on both.  The
+   `GGML_CUDA_MMB_LOG=1` generic dense launch count is 0 default vs 80 (cap) opt-in; greedy text default ==
+   `MMB=0` == opt-in `595 chars sha=4851e9241294` on both; `test-backend-ops -o MUL_MAT type_a=q5_0` passed default
+   and opt-in.
+3. **The cost of the exact default (2 interleaved `llama-bench` rounds, `--lazy-mode off`, `-ngl 99 -fa 1 -p
+   512,2048,4096 -n 0 -b 2048 -ub 2048 -r 2 -t 8`, `ROCBLAS_USE_HIPBLASLT=0`).**  Default vs opt-in
+   `GGML_CUDA_MMB_DENSE=1`: gfx1100 1217.95/1272.19/1259.23 vs 1241.15/1318.52/1303.45 t/s (-1.9 / -3.6 / -3.5 %);
+   gfx1151 392.80/450.92/445.52 vs 510.84/487.08/484.05 t/s (-23.1 / -7.4 / -8.0 %).  The faster path stays
+   opt-in; decode is not touched (`mmb_min_t`).
+4. **Verification.**  `validate-set.sh` PASS (strict 21/21, tree match, closure 0, syntax 66 == ratchet, credit
+   clean, rung 0); whole-set `all` build rc 0; canonical `gate-prefill-logits.sh` 0.000017 / 99.922 %;
+   `gate-mmb-fp8.sh` and `gate-mmb-i8.sh` PASS on gfx1201 (non-RDNA4 inertness arms OWED/skipped on an RDNA4
+   box); `check-gen-docs.sh` OK; `check-shlib-symbols.sh` 16/16; GPU journal clean.
+5. **Rule.**  A generic default-on approximate dense path that fails the prefill-logit limits is reverted to
+   opt-in on every arch where it is the default, not merely replaced on one arch while another arch's identical
+   tile keeps shipping; the faster path remains reachable through the existing switch, with its cost recorded.
+
+Record: `WORKLOG.md` 261218.008; `patches/README.md` 261218.008; `DIAGNOSTIC.md` §10.2/§10.3; `ENVIRONMENT.md`
+§10.2/§10.7/§10.8; `benchmarks/2026-12-18-rdna3-mmb-bf16-dense-default-off.md`;
+`wip/correctness-audit-2026-12-15/RESOLUTION-A8.md`; `archive/work/rdna3-mmb-bf16-precision/`.
+
+## r557 (2026-12-18) — exact per-32 Q8_1 x INT8-WMMA dense kernels on gfx11 (Option B), and routed MMB skipped-slot zeroing
+
+1. **The gfx11 fragment map is the 16-byte mirrored one, not gfx12's 8-byte split.**  `mmb.cu`'s exact dense
+   kernels now select the fragment at compile time behind explicit `RDNA4` / `RDNA3` guards: gfx12 keeps the
+   8-byte `v2i` fragment with the `8*hi` half split and accumulator `m = 8*hi + e`; gfx11 uses a 16-byte `v4i`
+   fragment carrying the whole K row (the same data in both wave halves), loaded as two 8-byte words so `LD=72`
+   stays 8-byte aligned, with accumulator `m = 2*e + hi`, `n = l16`.  The map was verified against a standalone
+   CPU-reference WMMA oracle on both gfx1100 and gfx1151 before any model run.  The exact paths (`Q5_0`, `Q8_0`,
+   `IQ4_NL`, `IQ3_S`, standalone GEMM and fused dense `gate+up+SwiGLU`) accept RDNA3 as well as RDNA4 and are
+   default ON on gfx1100/gfx1151; types without an exact kernel (e.g. `Q6_K` output.weight) stay on stock MMQ.
+2. **Exact default and switch precedence (r557 tree `104b15260eec61035db9a9e8a329195457e3ed7d`, derived tip
+   `1ce209c0e`).**  At the 27B Q5_0 GDN point (`prompts/kld-corpus-35b-in-domain.txt`, ctx 2048 x 8 chunks,
+   ub 2048, 1 device, `ROCBLAS_USE_HIPBLASLT=0`, base arm `GGML_CUDA_MMB=0` / base-a8) default vs the base reads
+   **-0.000005 / 100.000 % PASS** on both gfx1100 (`fingon`) and gfx1151 (`halo`) — the `-0.000005` is the F32
+   MMB residual, not the new kernel.  Census on both: `MMB_Q50_CENSUS ... gemms=496 dense_128=272 dense_64=96
+   glu_pairs=64 fallback=0(...)`.  `GGML_CUDA_MMB_DENSE=1` (and `DENSE_TYPES` selecting the type) makes the
+   exact path yield on gfx11 and reproduces the old generic BF16 tile's **0.015982 / 96.848 %** cost on both;
+   `=0` and `MMB=0` stay exact.  `test-backend-ops` on both: `MUL_MAT` q5_0 68/68, q8_0 133/133, iq4_nl 98/98,
+   iq3_s 61/61; `MUL_MAT_FUSION` 1/1/1/162; `MUL_MAT_ID` 1609/1609.  Same-seed greedy text default == `MMB=0`
+   `96 chars sha=db556809f0e6` on both.  The new `1536x1536` cases reach the 128x128 tile on gfx1100
+   (`nsm*2 = 96`) at default `min_t=128` (`dense_128=1 dense_64=4`).
+3. **Speed (2 interleaved `llama-bench` rounds, `--lazy-mode off`, `-ngl 99 -fa 1 -p 512,2048,4096 -n 0 -b 2048
+   -ub 2048 -r 2 -t 8`, `ROCBLAS_USE_HIPBLASLT=0`).**  gfx1100 r557 default 1281.4/1354.6/1339.7 t/s vs r556
+   default 1233.8/1270.7/1256.9 (**+3.9 / +6.6 / +6.6 %**) and vs old BF16 opt-in 1238.5/1312.8/1300.6
+   (**+3.5 / +3.2 / +3.0 %**); gfx1151 r557 default 543.7/525.0/517.2 t/s vs r556 default 395.5/449.3/445.1
+   (**+37.5 / +16.9 / +16.2 %**) and vs old BF16 opt-in 500.7/487.3/484.3 (**+8.6 / +7.7 / +6.8 %**).  The
+   exact path now beats the pre-S10 BF16 tile on both gfx11 boxes; the BF16 tile stays only as the opt-in
+   numerical trade.
+4. **A skipped MMB routed slot (`id = -1`) must be written as zero, not left unwritten.**  `mmb.cu`'s
+   `ggml_cuda_mul_mat_id_mmb` and `ggml_cuda_mul_mat_id_mmb_glu` passed `dst = nullptr` to
+   `ggml_cuda_launch_mm_ids_helper`, so on gfx1151 (whose default enables routed MMB) `MUL_MAT_ID skip=1` left
+   NaN in skipped rows; this was pre-existing in r556 (reproduced with the new exact paths disabled) and fixed
+   by passing the real destination and strides.  Verified on halo: `MUL_MAT_ID` **1609/1609**, `MUL_MAT_ID -p
+   skip=1` **460/460**, `MUL_MAT_FUSION -p skip=1` **337/337** (pre-fix 1605/1609 / 456/460).
+5. **RDNA4 and delivery.**  Canonical `gate-prefill-logits.sh` **0.000017 / 99.922 %**, `gate-mmb-fp8.sh` PASS,
+   `gate-mmb-i8.sh` PASS (21/0/3), coherence Qwen3.5-4B Q8_0 seed 42 n20 `-c 2048` **1c5d32ac537d**,
+   `check-shlib-symbols.sh` 16/16, `check-gen-docs.sh` OK, `check-gpu-faults.sh` clean, `validate-set.sh` PASS
+   (strict 21/21, tree match, closure 0, rung 0 unexplained / 2 new defines, credit clean).
+
+Record: `WORKLOG.md` 261218.010-.011; `patches/README.md` 261218.010; `DIAGNOSTIC.md` §10.2/§10.6-§10.9;
+`ENVIRONMENT.md` §10.2/§10.5-§10.8; `benchmarks/2026-12-18-rdna3-mmb-exact-dense.md`;
+`archive/work/rdna3-mmb-exact-dense/`; predecessor `archive/work/rdna3-mmb-bf16-precision/`.

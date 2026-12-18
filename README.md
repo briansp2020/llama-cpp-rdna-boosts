@@ -1,4 +1,6 @@
-# llama-cpp-rdna-boosts
+<p align="center">
+<img width="640" height="534" alt="llama-cpp-rdna-boosts-logo" src="https://github.com/user-attachments/assets/db3b5c5c-802a-4cfa-adf2-b69ed0aa3009" />
+</p>
 
 ## Summary Overview
 
@@ -20,6 +22,21 @@
   [`ENVIRONMENT.md`](ENVIRONMENT.md) and [`DIAGNOSTIC.md`](DIAGNOSTIC.md) (every variable),
   [`COMMUNITY-CONFIG.md`](COMMUNITY-CONFIG.md) (measured configuration tables), the top of
   [`WORKLOG.md`](WORKLOG.md) (what changed recently).
+
+---
+
+## Our Driving Mantra
+
+The work in this repository always attempts to adhere to the following mantra:
+
+> "Correctness always has priority over performance, but having both at once is ideal!"
+
+and a corollary rule:
+
+> "Any change that trades speed for correctness must never be enabled by default"
+
+Whenever something is discovered that diverges from this mantra, we will be honest about it, and we will fix it.
+Repository users are encouraged to file issue reports if numerics correctness criteria are observed to not be met.
 
 ---
 

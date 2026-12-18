@@ -389,6 +389,8 @@ and Q8_0.  It cannot become default-on while width 1 keeps the K-split kernel: t
 |---|---|---|---|
 | `GGML_HIP_FA_BAND_WMMA`, `GGML_HIP_FA_BAND_WMMA_SPLIT`, `GGML_HIP_FA_BAND_WMMA_GQA_MAX` | unset | tuning | Band kernel selection.  `GGML_HIP_FA_BAND_WMMA=0` disables the band; `2`/`4` force `ncols1` (any other non-zero value means 4; the default is **4 for every K/V type**).  `..._SPLIT` = blocks per output tile: derived so the launch keeps ~16 warps in flight per SM (`P = max(nsm/2, ceil(nsm * blocks_per_sm / tiles))`, `tiles` counting **this device's slice** of a split, `blocks_per_sm = max(1, 16/nwarps)`), so a tensor split that cuts the K/V head count raises it.  It is numeric order — a change moves the text of every banded model — and it must not depend on `n_q` or the KV length, or decode and verify would split differently (`GREEDY-PURITY.md` §98).  `..._GQA_MAX` (default `12`) is the largest GQA ratio the band folds into its `ncols2 = 8` groups; `<= 8` keeps the old whole-group fold. |
 | `GGML_CUDA_FA_WMMA_256` / `GGML_CUDA_FA_WMMA_MAX_HEAD` | unset | tuning | WMMA tile / head caps.  The RDNA4 cap is 576, which covers the head-512 Gemma 4 global layers; `GGML_CUDA_FA_WMMA_MAX_HEAD=256` is the A/B arm that shows the tile kernel is slower there. |
+| `GGML_CUDA_PP_ATTN_MIN_Q` | `32` | tuning | Lowest query-token count at which the RDNA4 GQA-6 prefill attention kernel (block `0004`; default on, kill switch `GGML_CUDA_PP_ATTN=0` in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §8) takes a head-256 / 6-query-heads-per-KV-head q8_0 K/V `FLASH_ATTN_EXT`; clamped to at least 1. |
+| `GGML_CUDA_PREFILL_CHUNK` | `6144` | tuning | Key-part size of that kernel: keys run in parts of this many tokens, one launch per part, each merging its normalized output into the destination by the per-row log-sum-exp; rounded down to a multiple of the kernel's 32-key tile (minimum 32). |
 | `GGML_HIP_FA_BAND_H128_MIN_WORK` | `20000` | tuning | The constant of that work gate: cells × passes the band must save before its per-launch cost is paid back.  `0` withholds the gate. |
 | `GGML_HIP_FA_BAND_H256_MIN_WORK` | `20000` | tuning | The constant of the 256-dim work gate.  `0` withholds the gate. |
 | `GGML_CUDA_FA_KV_NATIVE` / `GGML_CUDA_FA_MASK_SKIP` | unset | tuning | Native-KV and mask-skip paths. |
@@ -441,8 +443,13 @@ rocBLAS call.
 
 ### 10.2 The BF16 dense GEMMs while hipBLASLt is **off**
 
+The `GGML_CUDA_MMB_BF16_*` variables below are gated on the user's hipBLASLt pin (the BF16 dense GEMMs take MMB
+only while `ROCBLAS_USE_HIPBLASLT=0` on RDNA4); `GGML_CUDA_MMB_DENSE` is the generic dense-tile opt-in on every
+arch and is not pin-gated.
+
 | variable | default | class | what it does |
 |---|---|---|---|
+| `GGML_CUDA_MMB_DENSE` | **`0` (off)** on every arch | **opt-in** (force on/off) | The generic BF16 dequantizing dense tile (`mmb_dense_flag()`).  Off by default on every arch since r556 (A8): on RDNA3_0/RDNA3_5 it used to serve every quantized dense type and failed the prefill-logit limits on the 27B Q5_0 GDN point on both gfx1100 and gfx1151 (**0.015982 / 96.848 %** vs `MMB=0`).  Since r557 the gfx11 default is the exact per-32 `Q8_1 x INT8-WMMA` path for `Q5_0`/`Q8_0`/`IQ4_NL`/`IQ3_S` (other types stock MMQ), which reads **-0.000005 / 100.000 %** vs `MMB=0` and beats the old BF16 tile on both boxes.  On gfx11 `=1` (or `GGML_CUDA_MMB_DENSE_TYPES=<csv>` selecting the type) declines the exact path for that type and restores the pre-S10 BF16 tile (**0.015982 / 96.848 %** on the Q5_0 point); `=0` forces it off; on RDNA4 the dense set (`Q4_1`) and exact paths are unaffected. |
 | `GGML_CUDA_MMB_BF16_MIN_T` | **33** | tuning | The lowest `n_tokens` that may take the BF16 dense tile; clamped up to 33, because below that the decode/verify band must stay on MMVF. |
 | `GGML_CUDA_MMB_SMALL_GRID` | **64** | tuning | The workgroup count a tile must reach to be taken; `<= 0` behaves as off. |
 
@@ -519,9 +526,9 @@ to a build without the arm (same logit file sha256, `mean KLD -0.000000`).
 *The kill-switch order, the `GGML_CUDA_MMB_LOG=1` census, and the cost-record gate (`scripts/gate-mmb-i8.sh`)
 are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.5.*
 
-### 10.5 `GGML_CUDA_MMB_Q80_I8` — RDNA4 exact per-32 Q8_1 x Q8_0 INT8-WMMA dense prefill (default ON, exact)
+### 10.5 `GGML_CUDA_MMB_Q80_I8` — RDNA4 + RDNA3/3.5 exact per-32 Q8_1 x Q8_0 INT8-WMMA dense prefill (default ON, exact)
 
-**On by default on RDNA4 (`gfx1200`/`gfx1201`), exact arithmetic.**  Routes `Q8_0` dense prefill GEMMs and the
+**On by default on RDNA4 (`gfx1200`/`gfx1201`) and since r557 on RDNA3/RDNA3.5 (`gfx1100`/`gfx1151`), exact arithmetic.**  Routes `Q8_0` dense prefill GEMMs and the
 fused dense `gate+up+SwiGLU` lane through `v_wmma_i32_16x16x16_iu8` reading the native 68-byte `block_q8_0`
 pairs directly (zero rotation, zero weight-staging buffer), with MMQ's exact Q8_1 per-32 activation
 quantization cached per graph and the exact per-32 scale application.  It replaces stock MMQ on the same
@@ -529,8 +536,9 @@ shapes: the only difference is the FP32 split-K reduction order, so the prefill-
 `0.000000` / same-top-p `100.000 %` on the canonical 27B `Q8_0` point and one greedy hash spans the default,
 the kill switch and the master-off arm.  Decode and the verify band are untouched (`T < 128` never
 launches).  Admission: `Q8_0` dense weights, `K >= 64` and `K % 64 == 0`, `M >= 128`,
-`T >= GGML_CUDA_MMB_Q80_I8_MIN_T` (128), contiguous, non-compute weight buffer, 4-byte-aligned data; RDNA4
-only (inert on `gfx1100`/`gfx1151`).  Subordinate to `GGML_CUDA_MMB=0` and to the opt-in
+`T >= GGML_CUDA_MMB_Q80_I8_MIN_T` (128), contiguous, non-compute weight buffer, 4-byte-aligned data; RDNA4 and
+RDNA3/RDNA3.5 (gfx11 uses the 16-byte WMMA fragment; the exact path yields to the explicit generic BF16 opt-in
+`GGML_CUDA_MMB_DENSE=1` on gfx11).  Subordinate to `GGML_CUDA_MMB=0` and to the opt-in
 `GGML_CUDA_MMB_I8=1` / `GGML_CUDA_MMB_FP8=1` arms.  Measured on this box (`Qwen3.8-27B Q8_0`,
 `ROCBLAS_USE_HIPBLASLT=0`): pp2048/pp4096 `+7.7..+9.5 %` on 1-3 devices (`-sm tensor`), pp128/pp256
 `+28 %`/`+13 %`, decode flat.
@@ -544,9 +552,9 @@ only (inert on `gfx1100`/`gfx1151`).  Subordinate to `GGML_CUDA_MMB=0` and to th
 *The kill-switch order, the `GGML_CUDA_MMB_LOG=1` census, and the op/gate coverage are in
 [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.6.*
 
-### 10.6 `GGML_CUDA_MMB_IQ4NL_I8` — RDNA4 exact per-32 Q8_1 x IQ4_NL INT8-WMMA dense prefill (default ON, exact)
+### 10.6 `GGML_CUDA_MMB_IQ4NL_I8` — RDNA4 + RDNA3/3.5 exact per-32 Q8_1 x IQ4_NL INT8-WMMA dense prefill (default ON, exact)
 
-**On by default on RDNA4 (`gfx1200`/`gfx1201`), exact arithmetic.**  Routes `IQ4_NL` dense prefill GEMMs and the
+**On by default on RDNA4 (`gfx1200`/`gfx1201`) and since r557 on RDNA3/RDNA3.5 (`gfx1100`/`gfx1151`), exact arithmetic.**  Routes `IQ4_NL` dense prefill GEMMs and the
 fused dense `gate+up+SwiGLU` lane through `v_wmma_i32_16x16x16_iu8`: the native 18-byte `block_iq4_nl`
 (`d` + 16 packed nibbles) is read directly, its 16-entry `kvalues_iq4nl` codebook unpacked through 3x
 `v_perm_b32` into signed int8, and the activations quantized with the same exact per-32 `Q8_1` rule/cache as
@@ -558,8 +566,9 @@ stock MMQ).  Measured here on this box (`Qwen3.8-27B-IQ4_NL`, ctx 512 / chunks 1
 **0.000001 / 100.000 %**, one greedy hash across default / `_IQ4NL_I8=0` / `_GLU=0` / `MMB=0`; `llama-bench`
 pp512/pp2048/pp4096 **+4.5 %** on the standard file (the contributor's all-IQ4_NL requant measured
 +9.7..11.2 %).  Admission: `IQ4_NL` dense weights, `M >= 16`, `K >= 64` and `K % 64 == 0`,
-`T >= GGML_CUDA_MMB_IQ4NL_I8_MIN_T` (128), contiguous, non-compute weight buffer, 4-byte-aligned data; RDNA4
-only (inert on `gfx1100`/`gfx1151`).  Subordinate to `GGML_CUDA_MMB=0` and to the opt-in
+`T >= GGML_CUDA_MMB_IQ4NL_I8_MIN_T` (128), contiguous, non-compute weight buffer, 4-byte-aligned data; RDNA4 and
+RDNA3/RDNA3.5 (gfx11 uses the 16-byte WMMA fragment; the exact path yields to the explicit generic BF16 opt-in
+`GGML_CUDA_MMB_DENSE=1` on gfx11).  Subordinate to `GGML_CUDA_MMB=0` and to the opt-in
 `GGML_CUDA_MMB_I8=1` / `GGML_CUDA_MMB_FP8=1` arms.  The `M >= 16` floor matches the tall tile's
 `tall_min_m`, so a `M=4` HC-inject shape stays on its pre-existing path.
 
@@ -572,9 +581,9 @@ only (inert on `gfx1100`/`gfx1151`).  Subordinate to `GGML_CUDA_MMB=0` and to th
 *The kill-switch order, the `GGML_CUDA_MMB_LOG=1` census, and the op/gate coverage are in
 [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.7.*
 
-### 10.7 `GGML_CUDA_MMB_Q50_I8` — RDNA4 exact per-32 Q8_1 x Q5_0 INT8-WMMA dense prefill (default ON, exact)
+### 10.7 `GGML_CUDA_MMB_Q50_I8` — RDNA4 + RDNA3/3.5 exact per-32 Q8_1 x Q5_0 INT8-WMMA dense prefill (default ON, exact)
 
-**On by default on RDNA4 (`gfx1200`/`gfx1201`), exact arithmetic.**  Routes `Q5_0` dense prefill GEMMs and the
+**On by default on RDNA4 (`gfx1200`/`gfx1201`) and since r557 on RDNA3/RDNA3.5 (`gfx1100`/`gfx1151`), exact arithmetic.**  Routes `Q5_0` dense prefill GEMMs and the
 fused dense `gate+up+SwiGLU` lane through `v_wmma_i32_16x16x16_iu8`: two native 22-byte `block_q5_0` blocks
 (44 B = 11 `uint32_t`, 4B-aligned for `K % 64 == 0`) are read directly, the exact signed 5-bit integers
 (`[-16, +15]`, with the `qh` high bits) unpacked in registers, and the activations quantized with the same exact
@@ -584,11 +593,14 @@ prefill-logit limit is 0.005 / 98.0 %).  RDNA4 also removes `Q5_0` from the gene
 with a `mmb_dense_type_ok()` RDNA4 guard, so every Q5_0 shape the exact path declines (including `M < 16`, a
 raised `MIN_T`, the opt-in `MMB_I8`/`MMB_FP8` arms and `GGML_CUDA_MMB_Q50_I8=0`) goes to **stock MMQ**, never the
 BF16 tile.  Admission: `Q5_0` dense weights, `M >= 16`, `K >= 64` and `K % 64 == 0`,
-`T >= GGML_CUDA_MMB_Q50_I8_MIN_T` (128), contiguous, non-compute weight buffer, 4-byte-aligned data; RDNA4 only.
-Subordinate to `GGML_CUDA_MMB=0` and to the opt-in `GGML_CUDA_MMB_I8=1` / `GGML_CUDA_MMB_FP8=1` arms.
-**RDNA3/RDNA3_5 are unchanged** in this release: their generic BF16 dense Q5_0 path is a recorded precision
-debt (`wip/rdna3-mmb-bf16-precision/`), measured 0.015982 / 96.848 % on both boxes and deferred to a follow-up
-session on those architectures.
+`T >= GGML_CUDA_MMB_Q50_I8_MIN_T` (128), contiguous, non-compute weight buffer, 4-byte-aligned data; RDNA4 and
+RDNA3/RDNA3.5 (gfx11 uses the 16-byte WMMA fragment; the exact path yields to the explicit generic BF16 opt-in
+`GGML_CUDA_MMB_DENSE=1` on gfx11).  Subordinate to `GGML_CUDA_MMB=0` and to the opt-in `GGML_CUDA_MMB_I8=1` /
+`GGML_CUDA_MMB_FP8=1` arms.  **RDNA3/RDNA3_5 are exact since r557** (Option B): the gfx11 default is this exact
+path (**-0.000005 / 100.000 %** vs `MMB=0` on the 27B Q5_0 point, census `gemms=496 dense_128=272 dense_64=96
+glu_pairs=64`) and it beats both r556 default and the old BF16 tile on gfx1100 and gfx1151; the divergent BF16
+tile remains opt-in only (`GGML_CUDA_MMB_DENSE=1` / `DENSE_TYPES`, **0.015982 / 96.848 %** recorded cost).  Record:
+`archive/work/rdna3-mmb-exact-dense/`, `archive/work/rdna3-mmb-bf16-precision/`.
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -599,9 +611,9 @@ session on those architectures.
 *The kill-switch order, the `GGML_CUDA_MMB_LOG=1` census, and the op/gate coverage are in
 [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.8.*
 
-### 10.8 `GGML_CUDA_MMB_IQ3S_I8` — RDNA4 exact per-32 Q8_1 x IQ3_S INT8-WMMA dense prefill (default ON, exact)
+### 10.8 `GGML_CUDA_MMB_IQ3S_I8` — RDNA4 + RDNA3/3.5 exact per-32 Q8_1 x IQ3_S INT8-WMMA dense prefill (default ON, exact)
 
-**On by default on RDNA4 (`gfx1200`/`gfx1201`), exact arithmetic.**  Routes `IQ3_S` dense prefill GEMMs and the
+**On by default on RDNA4 (`gfx1200`/`gfx1201`) and since r557 on RDNA3/RDNA3.5 (`gfx1100`/`gfx1151`), exact arithmetic.**  Routes `IQ3_S` dense prefill GEMMs and the
 fused dense `gate+up+SwiGLU` lane through `v_wmma_i32_16x16x16_iu8`: a `block_iq3_s` super-block (110 B = 256
 values, 8 x 32-element sub-blocks) is read a 64-element quarter at a time -- `iq3s_grid[512]` staged once per
 workgroup into 2 KiB of LDS, the 16 `qs` + 2 `qh` bytes selecting the exact integer grid magnitudes, the 8
@@ -615,9 +627,12 @@ declines (including `M < 16`, `K % 256 != 0`, a raised `MIN_T`, the opt-in `MMB_
 `GGML_CUDA_MMB_IQ3S_I8=0`) goes to **stock MMQ**, never the BF16 tile; the routed IQ3_S path is a separate
 exact path and stays in `mmb_wtype_mask()`.  Admission: `IQ3_S` dense weights, `M >= 16`, `K >= 256` and
 `K % 256 == 0`, `T >= GGML_CUDA_MMB_IQ3S_I8_MIN_T` (128), contiguous, non-compute weight buffer, 2-byte-aligned
-weight data and 4-byte-aligned src1/dst; RDNA4 only.  Subordinate to `GGML_CUDA_MMB=0` and to the opt-in
-`GGML_CUDA_MMB_I8=1` / `GGML_CUDA_MMB_FP8=1` arms.  **RDNA3/RDNA3_5 are unchanged** in this release: their
-generic BF16 dense IQ3_S path is the same recorded precision debt (`wip/rdna3-mmb-bf16-precision/`).
+weight data and 4-byte-aligned src1/dst; RDNA4 and RDNA3/RDNA3.5 (gfx11 uses the 16-byte WMMA fragment; the
+exact path yields to the explicit generic BF16 opt-in `GGML_CUDA_MMB_DENSE=1` on gfx11).  Subordinate to
+`GGML_CUDA_MMB=0` and to the opt-in `GGML_CUDA_MMB_I8=1` / `GGML_CUDA_MMB_FP8=1` arms.  **RDNA3/RDNA3_5 are exact
+since r557** (Option B): the gfx11 default is this exact path (**-0.000005 / 100.000 %** vs `MMB=0` on the 27B
+Q5_0 point), and the divergent BF16 tile remains opt-in (`GGML_CUDA_MMB_DENSE=1`).  Record:
+`archive/work/rdna3-mmb-exact-dense/`, `archive/work/rdna3-mmb-bf16-precision/`.
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -640,8 +655,9 @@ chain) into one kernel launch.  `LLAMA_HC_GATEMIX=0` is the kill-switch; the mod
   `0.000001 / 100.000 %` on Qwen4 UD-Q4_K_XL), from `T >= min(mmb_min_t(), 256)`; this also replaces the legacy
   BF16 gate epilogue on IQ4_NL at T >= 2048 that diverged from the exact dense baseline.  On RDNA3/RDNA3.5 the
   generalized path serves `IQ4_NL`/`Q8_0`/`BF16` at the existing `T >= mmb_min_t()` (512) with the same
-  BF16-WMMA arithmetic as the non-RDNA4 MMB dense default (text/KLD-neutral: `0.000001 / 100.000 %` on
-  gfx1151, `-0.000002 / 100.000 %` on gfx1100 at ctx512/chunks2-4; faster: +3.5 % / +1.7 % pp2048) and leaves
+  BF16-WMMA arithmetic as the non-RDNA4 generic dense tile when it is opted in (text/KLD-neutral:
+  `0.000001 / 100.000 %` on gfx1151, `-0.000002 / 100.000 %` on gfx1100 at ctx512/chunks2-4; faster:
+  +3.5 % / +1.7 % pp2048) and leaves
   the stock MMQ band `< 512` untouched.  On RDNA3_0 the default is now on (was off before r536).
 - `LLAMA_HC_GATEMIX=2` (**explicit opt-in**): adds the `BF16` weight class on RDNA4 and extends the generalized
   admission on every RDNA3/3.5/4 arch (`K % 64 == 0`, `E % 32 == 0`, `hc == 4`, live F32 2D/3D `xn`).  BF16 is
@@ -1139,9 +1155,10 @@ dequantised and the GEMM goes to rocBLAS.  That cap is card-shaped, not universa
 GEMM plus its dequantise costs 297 ms where `mul_mat_q<Q6_K>` costs 161 ms on a 2048-token prefill (+6.2 %
 prefill, issue #374), and on this repo's **7900 XTX** the two are within noise (pp4096 at `-ub 256`
 1026.2 vs 1027.9 t/s) with a large-`-ub` MMQ regression at one shape (`n = 2048`, `m 2560 k 6144`: 1115 vs
-1090 µs).  Above **512 tokens the choice does not matter in the delivery at all**: block 06's MMB dense tile
-takes Q6_K first (`mmb_min_t` is 512), so the switch only reaches the 129..511 band and any
-`GGML_CUDA_MMB=0` build.  Hence a switch, not a default.
+1090 µs).  Above **512 tokens the choice does not matter on an opt-in MMB dense build**: block 06's generic
+dense tile takes Q6_K first (`mmb_min_t` is 512) when enabled (`GGML_CUDA_MMB_DENSE=1`; off by default since
+r556 on non-RDNA4), so on the default build the switch reaches the 129..511 band and the stock MMQ path above it.
+Hence a switch, not a default.
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -1481,18 +1498,22 @@ exists only to disable it for an A/B, a bisect or a report.
 ## 53. (pointer) the routed-expert k-quant GEMMs, and the opt-in IQ/Q2_0 extension — diagnostics, not end-user variables
 
 The RDNA4 routed-expert GEMMs for Q4_K / Q5_K experts are bit-identical to the MMQ dispatch they replace and are on
-by default.  The f16 variant that took over as the default at r494 is not bit-identical: its product is closer to f32 than
-the int8 one, which is why it is on.  The IQ / Q2_0 routed-expert layouts (`IQ2_S` / `IQ3_XXS` / `IQ3_S` / `IQ4_XS` /
+by default.  The f16 variant that was default-on at r494 is not bit-identical, and **since r555 it is opt-in
+(`GGML_CUDA_MOE_KQ_F16=1`, default off)**: its confident-point exact-fallback A/B reads mean KLD 0.007674 / same-top-p
+97.434 % on Qwen4-35B-A3B UD-Q4_K_XL and 0.020436 / 97.886 % on the all-Q6_K Qwen3.6-35B-A3B point, over the 0.005 /
+98.0 % limits, so a path over the limits is not a default (its product is still closer to the BF16/f32 reference than
+int8 — 0.015559 vs 0.016493 KLD against a BF16 base — and the opt-in arm keeps the fused gate+up+SwiGLU and +8.8 %
+pp512 / +8.6 % pp2048 at 2 devices).  The IQ / Q2_0 routed-expert layouts (`IQ2_S` / `IQ3_XXS` / `IQ3_S` / `IQ4_XS` /
 `IQ4_NL` / `Q2_0`) have **two** paths: since r516 (contributor PR #499) the default is an exact-integer Q8_1 x integer
 code INT8-WMMA path (`mmq-moe-kq-f16.cu`), bit-identical to stock MMQ on the prefill-logit gate and a measured
 prefill win (+24.6 % pp4096 at `-ub 512`, +9.7 % at `-ub 2048` on `Qwen3.8-Flash-Next IQ3_S`, decode flat), disabled
-only by `GGML_CUDA_MOE_KQ_I8_IQ=0`; the r505 opt-in f16 IQ arm (`GGML_CUDA_MOE_KQ_F16_IQ=1`, contributor PR #495) is
-still selectable and still off by default because it costs mean KLD **0.0229** / 96.2 % same-top-p against the int8
-arm, over the delivery's 0.005 / 98.0 % limit (MMQ keeps the IQ codes exact and quantises only the activation; that
-kernel rounds both the dequantized weight and the activation to f16).  With `GGML_CUDA_MOE_KQ_F16_IQ` unset the r505
-arm never runs, and `GGML_CUDA_MOE_KQ_F16=0` disables all routed-expert WMMA (f16 and the exact INT8-WMMA IQ path).
-Their kill switches, the bit-for-bit checker and the census are documented in `DIAGNOSTIC.md` §53.  Nothing in this
-section is needed to run the delivery.
+only by `GGML_CUDA_MOE_KQ_I8_IQ=0` and (since r555) independent of `GGML_CUDA_MOE_KQ_F16`; the r505 opt-in f16 IQ arm
+(`GGML_CUDA_MOE_KQ_F16_IQ=1`, contributor PR #495) is still selectable and still off by default because it costs mean
+KLD **0.0229** / 96.2 % same-top-p against the int8 arm, over the delivery's 0.005 / 98.0 % limit (MMQ keeps the IQ
+codes exact and quantises only the activation; that kernel rounds both the dequantized weight and the activation to
+f16).  With `GGML_CUDA_MOE_KQ_F16_IQ` unset the r505 arm never runs, and disabling all routed-expert WMMA takes both
+`GGML_CUDA_MOE_KQ_F16=0` (its default) and `GGML_CUDA_MOE_KQ_I8_IQ=0`.  Their kill switches, the bit-for-bit checker
+and the census are documented in `DIAGNOSTIC.md` §53.  Nothing in this section is needed to run the delivery.
 
 ## 54. (pointer) the RDNA4 dense K-quant large-batch route — a diagnostic, not an end-user variable
 
