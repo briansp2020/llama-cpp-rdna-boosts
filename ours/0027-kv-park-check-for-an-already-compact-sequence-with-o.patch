@@ -17,14 +17,20 @@ the set is {(pos[i], i) : i < n}.  can_compact and seq_compact return early on i
 walks would give, and attn_idx_in_step compares the two caches' positions over [0, n) when both are compact.
 Any other layout takes the old path.  Nothing moves or changes value.
 
+The hybrid seq_compact also returns early when both caches are already compact: nothing moved, so it no longer marks
+every sequence stale and drops every derived pool watermark, which regrouped the whole pool layout and refilled each
+derived pool from row 0 on the next decode step, once per request.  That launch-time drop had also been covering a
+restore: state_read marked the restored sequence stale but kept the derived pool rows computed from the cells' old
+contents, so it now drops them itself (with more than one slot running, or without unified KV, nothing covered it).
+
 Flash-Next, 2x R9700, -sm tensor, llbench prime-extend (no ngram-mod): outside-eval time 62 -> 20 ms at 128K,
 125 -> 38 ms at 240K; PP 2552 -> 2686 t/s at 128K, 2159 -> 2381 at 240K.
 ---
  src/llama-kv-cache.h            |  4 ++++
  src/llama-kv-cells.h            | 17 +++++++++++++++++
  src/llama-kv-park.cpp           | 14 ++++++++++++++
- src/llama-memory-hybrid-idx.cpp | 17 ++++++++++++++++-
- 4 files changed, 51 insertions(+), 1 deletion(-)
+ src/llama-memory-hybrid-idx.cpp | 25 ++++++++++++++++++++++++-
+ 4 files changed, 59 insertions(+), 1 deletion(-)
 
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
 index 81c801ab4d..4aa3f13d88 100644
@@ -109,10 +115,19 @@ index ba6ef527ee..f57d41bce3 100644
  
      std::vector<uint32_t> src;
 diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
-index 567e1e5dd2..4b6ac6cbf4 100644
+index 567e1e5dd2..17df3854b6 100644
 --- a/src/llama-memory-hybrid-idx.cpp
 +++ b/src/llama-memory-hybrid-idx.cpp
-@@ -586,7 +586,22 @@ bool llama_memory_hybrid_idx::attn_idx_in_step(llama_seq_id seq_id) const {
+@@ -528,6 +528,8 @@ void llama_memory_hybrid_idx::state_read(llama_io_read_i & io, llama_seq_id seq_
+             // a restore that rewrites cells does it behind the pool layout's back
+             if (!sinfos_attn.empty()) {
+                 mem_idx_stale_set(seq_id, 0);
++                // the derived pool rows were computed from the cells' old contents
++                pool_invalidate_all();
+             }
+         }
+ 
+@@ -586,7 +588,22 @@ bool llama_memory_hybrid_idx::attn_idx_in_step(llama_seq_id seq_id) const {
      }
  
      for (llama_seq_id s = 0; s < LLAMA_MAX_SEQ; ++s) {
@@ -135,6 +150,19 @@ index 567e1e5dd2..4b6ac6cbf4 100644
 +        if (sp_attn != sp_idx) {
              return false;
          }
+     }
+@@ -660,6 +677,12 @@ bool llama_memory_hybrid_idx::seq_compact(llama_seq_id seq_id) {
+     if (!attn_idx_in_step(seq_id) || !mem_idx->can_compact(seq_id)) {
+         return false;
+     }
++    // both caches already compact (the usual launch of a solo slot; attn_idx_in_step says they hold the same cells):
++    // nothing moves, so the pool layout and the derived pool rows stay valid
++    const uint32_t n = get_mem_attn()->get_cells(seq_id).seq_pos_get(seq_id).size();
++    if (n == 0 || (get_mem_attn()->seq_is_compact(seq_id, n) && mem_idx->seq_is_compact(seq_id, n))) {
++        return true;
++    }
+     if (!get_mem_attn()->seq_compact(seq_id)) {
+         return false;
      }
 -- 
 2.53.0
