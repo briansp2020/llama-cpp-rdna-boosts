@@ -10,10 +10,10 @@ release as published; only `ours/` is added.
 ```
 git checkout 8e821c729
 bash <path-to-this-repo>/scripts/apply-all.sh .     # the r545 release, branch rdna-boosts
-git am <path-to-this-repo>/ours/*.patch              # 24 patches (0001-0024)
+git am <path-to-this-repo>/ours/*.patch              # 26 patches (0001-0026)
 ```
 
-Result: tree `df314dccbcb4`.
+Result: tree `8f2566f71796`.
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/docker-compose.yaml` (our production
 compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
@@ -125,7 +125,7 @@ results for several engines on R9700 cards with its own runner.
 - **0001** is everything outside `moe-expert-cache.cu` that predates the 2026-12-01 cleanup; **0007** is our
   `--host-experts mmap` expert-cache tier. The release's `moe-expert-cache.cu` stays as released: our code lives in
   `moe-expert-tier.inc` and `moe-expert-tier-state.inc` and runs only for sparse (mmap) tables.
-- **0002-0024** each cover one area; a patch lists its changes in the order they were added.
+- **0002-0026** each cover one area; a patch lists its changes in the order they were added.
 - A fix to one of our patches goes into that patch, not into a new one.
 - Every behaviour change has an environment switch. The table gives the value that turns it off (or the opt-in).
   Changes marked bit-identical give the same output on or off.
@@ -158,6 +158,8 @@ results for several engines on R9700 cards with its own runner.
 | 0022 | **qwen4exp: `LLAMA_QWEN4EXP_DFLASH_TAP_MIX` taps the post-mix attention input for DFlash drafters**<br>A DFlash drafter trained on the hc model's per-layer attention input (the output of the hc mix) reads the stream mean instead in the release. `LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1` makes the layer-input tap the post-mix tensor for the layers the drafter reads. Default off; output of the target model unchanged | `LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1`: on |
 | 0023 | **RDNA4 verify-width row concat for Q6_K (GDN qkv + z, attention q / k / v)**<br>At the MTP verify width (2..4 tokens) on RDNA4, same-activation Q6_K projections run as one ksplit launch: the GDN attn_qkv + attn_gate (z) pair and the attention q / k / v triple. Segments may differ in row count and keep their own column strides; a row's dot product does not depend on the launch's rows per block on RDNA4, so every segment only has to be a multiple of 4 rows. The graph moves z directly in front of attn_qkv at 2..4 tokens. Bit-identical; 59 fewer launches per verify step, Flash-Next MTP-3 decode +0.9..1.6 % on R9700 | `GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_RDNA4=0`, `GGML_CUDA_GDN_QKVZ_REORDER=0` |
 | 0024 | **RDNA4 shared-expert down projection co-launched with the router + topk launch**<br>At the verify width (4 tokens) of 512-expert MoE layers with an F32 router, the shared expert's Q8_0 down projection runs as extra blocks of the router + topk launch instead of its own launch. Neither half reads the other's output, and each block computes exactly what it computes in its own launch (check mode `GGML_CUDA_ROUTER_TOPK_SHEXP_CHECK=1`, graphs off, compares every output word). Default off. Flash-Next UD-IQ4_XS, 2 x R9700 `-sm tensor`, MTP-3: 48 fewer launches per verify step, decode at 101K context +2.3 %, 4.4K flat; bit-identical | `GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1` turns it on |
+| 0025 | **Opt-in per-request n-gram draft gate and draft step log**<br>With `ngram-mod` next to the MTP drafter, `LLAMA_SPEC_NGRAM_GATE=1` verifies an n-gram draft only while n-gram drafts have been beating MTP for this request: each draft is scored as tokens per verify time against the measured MTP rate (EMA, closed after two losses in a row). Skipped drafts are scored against the tokens generated afterwards, so the gate reopens without paying a verify. Active while one sequence is drafting. `LLAMA_SPEC_STEPLOG=1` logs one line per accepted draft. Both default off | `LLAMA_SPEC_NGRAM_GATE=1`, `LLAMA_SPEC_STEPLOG=1`: on |
+| 0026 | **Recurrent rollback window sized for ngram-mod drafts**<br>On hybrid recurrent models an ngram-mod draft longer than the rollback window (sized from the MTP n-max) made the server save a host checkpoint of the recurrent state before every such verify and restore + replay it on a partial accept. The window now also covers the ngram-mod draft length, capped before the context is created at the MoE verify band - 1, below the ubatch, and not widened when ngram-mod drafts cannot be that short. Flash-Next 2 x R9700: a 15-token verify 77.5 -> 47.6 ms. Output unchanged for a given draft length | none (applies when ngram-mod is enabled with a model drafter) |
 
 ## Settings that matter for this series
 
@@ -172,6 +174,10 @@ results for several engines on R9700 cards with its own runner.
   n_ctx / slots = 64K at 256K and 4 slots), so two long prompts still fit side by side.
 - `LLAMA_TP_FFN_EVEN=1`: the release's opt-in even FFN / shared-expert split.
 - `GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1`: the shared-expert down / router + topk co-launch (0024).
+- `--spec-type ngram-mod --spec-ngram-mod-n-max 7` next to the MTP drafter, with `LLAMA_SPEC_NGRAM_GATE=1` (0025, 0026):
+  n-gram drafts of up to 7 tokens, verified while they beat MTP for the request. Verify batches stay at 8 rows, the
+  same kernels as MTP, so output is identical to MTP alone. Flash-Next, five prompts (code, edit, JSON, mixed, prose):
+  190.9 -> 210.4 t/s greedy, 188.5 -> 210.4 at temperature 0.7; edits gain the most (+32-44 %), the others are flat.
 - `GGML_CUDA_MOE_KQ_I8_IQ=0`, `GGML_CUDA_MMB_Q80_I8=0`: the release's exact INT8 prefill paths for routed IQ experts
   (r516) and dense Q8_0 (r517) off. Same output here, but on this configuration (`-ub 4096`, host experts) the routed one
   fills the whole expert table instead of reading the routed experts in place (0007), and the dense one is slower than
@@ -216,7 +222,17 @@ PR #534). `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm tensor`:
 tg128 124.6 (102.7 with the r420 release alone; `llama-bench -ub 2048`), 119.3 at 16K. Server with the MTP head (draft
 n-max 3): decode 228 t/s on the 512-token prompt set, prompt 5,380 t/s on 4K prompts, 6,200 t/s at 31.5K.
 
-## Validation (r545 + 24, 2026-12-17)
+## Validation (r545 + 26, 2026-12-17)
+
+- r545 + 24 plus 0025 (n-gram draft gate) and 0026 (rollback window for ngram-mod drafts); the deploy compose turns
+  on ngram-mod n-max 7 with the gate.
+- Production model in the deploy configuration: every hash equals r545 + 24 (greedy, prompt sets, mid prefill, depth,
+  256K needle 6,358), Qwen4-35B-A3B hashes unchanged, 0 faults. Five-prompt decode +10.2 % greedy and +11.6 % at
+  temperature 0.7 with identical text; two concurrent requests flat.
+- Validation suites (7-model comparison against the stock release, one-GPU production configuration, `-sm layer`
+  and `-sm tensor`, Inkling-2-Mini): 0 problems, 0 faults. No stress run.
+
+### r545 + 24 (2026-12-17)
 
 - Rebased from r542 onto r545 (same upstream `8e821c729`), still 24 patches. r545 (issue #547) gives a continuing
   prompt the room left next to a decoding slot when `-b` equals `-ub`, so 0001 drops its own fallback and the
