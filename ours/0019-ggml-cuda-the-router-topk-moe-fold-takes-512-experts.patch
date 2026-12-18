@@ -45,10 +45,10 @@ unchanged, decode +0.6..1.5 %.  GGML_CUDA_ROUTER_TOPK_RDNA3_VERIFY=0: RDNA3_0 ke
  4 files changed, 203 insertions(+), 78 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 2d7165ae3b..8f75858384 100644
+index 97d343ba89..d33f1f9cba 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -5892,11 +5892,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -5902,11 +5902,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return n_swiglu_mmq_dense;
      }
  
@@ -63,10 +63,10 @@ index 2d7165ae3b..8f75858384 100644
                  return n_topk;
              }
 diff --git a/ggml/src/ggml-cuda/mmvf.cu b/ggml/src/ggml-cuda/mmvf.cu
-index 443c061c11..035610c45f 100644
+index a0844afc36..d185e60c4d 100644
 --- a/ggml/src/ggml-cuda/mmvf.cu
 +++ b/ggml/src/ggml-cuda/mmvf.cu
-@@ -197,7 +197,10 @@ static __global__ void mul_mat_vec_f(
+@@ -198,7 +198,10 @@ static __global__ void mul_mat_vec_f(
      }
  
      if (channel_x >= 0) {
@@ -78,7 +78,7 @@ index 443c061c11..035610c45f 100644
              const float2 * y2 = (const float2 *) y;
              const float2 * x2 = (const float2 *) x;
              [[maybe_unused]] const float2 * gate_x2 = nullptr;
-@@ -404,28 +407,12 @@ static __global__ void mul_mat_vec_f(
+@@ -405,28 +408,12 @@ static __global__ void mul_mat_vec_f(
      }
  
      ggml_cuda_pdl_lc();

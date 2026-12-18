@@ -12,7 +12,7 @@ Subject: [PATCH 02/27] qwen4exp: gate copy before attention on prefill-sized
  1 file changed, 9 insertions(+)
 
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 62187e5491..0215dae6e3 100644
+index 14d57378fe..a26439d2f9 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -3512,6 +3512,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(

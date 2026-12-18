@@ -183,10 +183,10 @@ index c3fc2e55c9..8365a12c9c 100644
  static inline bool ggml_cuda_bf16_src1_cache_on() {
      static const bool on = [] { const char * e = getenv("GGML_CUDA_BF16_SRC1_CACHE"); return e == nullptr || atoi(e) != 0; }();
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 205d8dfb8e..8e82048ec8 100644
+index ae767db4ef..1c2d86c8bd 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4422,6 +4422,50 @@ static int ggml_cuda_try_fuse_hc_weights(ggml_backend_cuda_context * cuda_ctx, g
+@@ -4428,6 +4428,50 @@ static int ggml_cuda_try_fuse_hc_weights(ggml_backend_cuda_context * cuda_ctx, g
      return idxs[3] - i;
  }
  
@@ -237,7 +237,7 @@ index 205d8dfb8e..8e82048ec8 100644
  // Consecutive GET_ROWS that gather rows with the SAME index tensor (the rs_replay GDN layer's pending-input gathers, pk / pv /
  // pgb, all on s_copy): one launch copies every member's rows, as k_get_rows_float does each (a plain F32 copy, bit-identical).
  // Only view / no-op / empty nodes may sit between members (an empty FILL is a rollback state that is not cleared this step; a
-@@ -4770,7 +4814,8 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+@@ -4780,7 +4824,8 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
                  ggml_cuda_mul_mat_vec_q(*cuda_ctx, arena ? &src0_c : src0, src1, arena ? &ids_c : ids, glu, &fusion_local);
                  return 4;   // the GLU at i + 4 is the last node the launch writes
              }
@@ -247,7 +247,7 @@ index 205d8dfb8e..8e82048ec8 100644
              ggml_tensor * glu  = cgraph->nodes[i + 2];
              ggml_tensor * gate = glu->src[0];
              ggml_tensor * up   = glu->src[1];
-@@ -4781,6 +4826,9 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+@@ -4791,6 +4836,9 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
              if (!ok) {
                  continue;
              }
@@ -257,7 +257,7 @@ index 205d8dfb8e..8e82048ec8 100644
  
              // the weight scale: threaded here, declined for the forms no kernel applies (see the bias block above).
              const ggml_tensor * up_scale     = ggml_get_src_scale(up,   0);
-@@ -4799,7 +4847,7 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+@@ -4809,7 +4857,7 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
  
              // MMB fused MoE gate+up+swiglu (pwilkin port). Prefill-only by the shared predicate.
              // MMB does not fold a weight scale, so a scaled pair keeps the per-op chain (declined above).
@@ -266,7 +266,7 @@ index 205d8dfb8e..8e82048ec8 100644
                      ggml_cuda_mmb_supported_glu(gate->src[0], up->src[0], src1, ids, glu)) {
                  // TODO #327: the in-place contract.  A cache-served (in-place identity) table lives ONLY in the
                  // arena -- the scheduler skipped its copy -- so the fused kernel must read the same arena base
-@@ -4831,7 +4879,7 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+@@ -4841,7 +4889,7 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
                  ggml_cuda_mul_mat_mmb_dense_glu(*cuda_ctx, gate->src[0], up->src[0], src1, glu);
                  return 2;
              }
@@ -275,7 +275,7 @@ index 205d8dfb8e..8e82048ec8 100644
                  ggml_cuda_mm_fusion_args_host fusion_data{};
                  fusion_data.gate      = gate->src[0];
                  fusion_data.glu_op    = ggml_get_glu_op(glu);
-@@ -4854,13 +4902,47 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+@@ -4864,13 +4912,47 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
                  return 2;   // the GLU at i + 2 is the last node the launch writes
              }
  
@@ -324,7 +324,7 @@ index 205d8dfb8e..8e82048ec8 100644
  
                  // wip/moe-expert-cache (ours, on r317's issue #294 contract): the decode MoE may read a compact arena +
                  // slot-remapped ids instead of the full expert tables.  Redirect BOTH lanes together; our tier tables
-@@ -4883,7 +4965,11 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+@@ -4893,7 +4975,11 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
                      if (scaled_pair) {
                          ggml_cuda_pair_scale_trace(up_scale, gate_scale);
                      }
@@ -337,7 +337,7 @@ index 205d8dfb8e..8e82048ec8 100644
                             moe_cache_fused_lane_taken(glu, src0, fusion_data.gate, cuda_ctx->device)) {
                      moe_cache_fusion_launched(MOE_CACHE_SERVE_MIXED, 5);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 360c479af7..dc8977d996 100644
+index a206b43401..917bb7c8b0 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -12227,11 +12227,15 @@ static bool ggml_cuda_graph_is_multi_token(const ggml_cgraph * cgraph) {
@@ -356,7 +356,7 @@ index 360c479af7..dc8977d996 100644
  }
  
  static void ggml_cuda_graph_stats_arm() {
-@@ -12990,6 +12994,111 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, gg
+@@ -12991,6 +12995,111 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, gg
  
  
  
@@ -468,7 +468,7 @@ index 360c479af7..dc8977d996 100644
  static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
      const cuda_gc_timer cuda_gc_timer_inst(cgraph);
      int64_t t_gc = g_cgc_on ? ggml_time_us() : 0;
-@@ -13006,11 +13115,15 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -13007,11 +13116,15 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
              cuda_ctx->device, (void *) cuda_ctx->stream(), cgraph->n_nodes ? cgraph->nodes[0]->name : "-", cgraph->n_nodes);
      }
  
@@ -485,7 +485,7 @@ index 360c479af7..dc8977d996 100644
      ggml_cuda_mmb_set_active_ctx(cuda_ctx);
      ggml_cuda_mmb_begin_graph();
  
-@@ -13027,6 +13140,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -13028,6 +13141,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
              c->pool_stack_census();
              ggml_cuda_mmb_yield_caches(c);
              c->bf16_src1_cache_clear();
@@ -493,7 +493,7 @@ index 360c479af7..dc8977d996 100644
              // every per-graph pool block is now marked dead; drain the pool stack top-first (a VMM pool
              // asserts LIFO on free, and the caches evict/grow in an order it cannot accept)
              c->pool_stack_release_all();
-@@ -13127,9 +13241,16 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -13128,9 +13242,16 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
                      // and one whose MoE redirect choice changed (a table declined or took over since its capture;
                      // GGML_CUDA_GRAPH_MOE_SIG=0 disables the check, A/B only)
                      static const bool moe_sig_check = [] { const char * e = getenv("GGML_CUDA_GRAPH_MOE_SIG"); return !e || atoi(e) != 0; }();
@@ -511,7 +511,7 @@ index 360c479af7..dc8977d996 100644
                  }
              }
  
-@@ -13187,6 +13308,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -13188,6 +13309,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
          cuda_ctx->capturing = true;   // no arena growth / synchronising allocation may happen from here
          ggml_cuda_kv_stage_capture_begin(cuda_ctx);   // drain the stage's copy stream OUTSIDE the capture
          graph->moe_sig = moe_cache_redirect_sig(cgraph, cuda_ctx->device);
@@ -519,7 +519,7 @@ index 360c479af7..dc8977d996 100644
          CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
      }
  
-@@ -13198,6 +13320,9 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -13199,6 +13321,9 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
  
      // [TAG_CONVERT_SCRATCH]
      cuda_ctx->convert_scratch_clear();
@@ -530,7 +530,7 @@ index 360c479af7..dc8977d996 100644
      return GGML_STATUS_SUCCESS;
  }
 diff --git a/ggml/src/ggml-cuda/graph.cuh b/ggml/src/ggml-cuda/graph.cuh
-index 946eb3b016..2f3bf01bb7 100644
+index bda74eb817..25bff7988e 100644
 --- a/ggml/src/ggml-cuda/graph.cuh
 +++ b/ggml/src/ggml-cuda/graph.cuh
 @@ -66,6 +66,10 @@ struct ggml_cuda_graph {
@@ -708,10 +708,10 @@ index 191c99b198..e7b8fd8560 100644
      const ggml_tensor * gate = nullptr;
      // MUL_MAT_ID gate lane with its own expert ids (an expert-cache gate table: its own slot remap); nullptr = the up ids
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index 7c1e087198..d7132e7823 100644
+index 177859a7c0..0640bd9804 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
-@@ -701,13 +701,41 @@ void ggml_cuda_mul_mat_q(
+@@ -702,13 +702,41 @@ void ggml_cuda_mul_mat_q(
          const int ntj = (ne1 + J_best - 1) / J_best;
  
          const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * y_block_size/y_values_per_block + src1_q8_1_padding;
@@ -755,7 +755,7 @@ index 7c1e087198..d7132e7823 100644
              const int64_t s11 = src1->nb[1] / ts_src1;
              const int64_t s12 = src1->nb[2] / ts_src1;
              const int64_t s13 = src1->nb[3] / ts_src1;
-@@ -738,6 +766,20 @@ void ggml_cuda_mul_mat_q(
+@@ -739,6 +767,20 @@ void ggml_cuda_mul_mat_q(
                                         ne11, ne12, ne13, q8_1_chunks, stream);
              }
              CUDA_CHECK(cudaGetLastError());
@@ -776,7 +776,7 @@ index 7c1e087198..d7132e7823 100644
          }
  
          // Stride depends on quantization format
-@@ -747,7 +789,7 @@ void ggml_cuda_mul_mat_q(
+@@ -748,7 +790,7 @@ void ggml_cuda_mul_mat_q(
          const int64_t s13 = ne12*s12;
  
          const mmq_args args = {
@@ -864,7 +864,7 @@ index 33dd4e0edb..38c267b3d8 100644
      // under the same rule as above, or when n_groups <= 2 (even rows per block keep each row's group assignment).
      if constexpr (!moe_pfiq_ok<type>::v && type != GGML_TYPE_IQ4_NL) {
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 4498808072..76393c5b63 100644
+index 67247af3fd..4773a9b913 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1308,6 +1308,15 @@ static void mul_mat_vec_q_switch_fusion(
@@ -955,10 +955,10 @@ index 4498808072..76393c5b63 100644
 +    const auto compute_copy = [](const ggml_tensor * w) {
 +        return w->buffer == nullptr || ggml_backend_buffer_get_usage(w->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE;
 +    };
-     if (cgraph->nodes[i]->op != GGML_OP_MUL_MAT) {
+     // Same concurrent-branch rule as the row concat: the pair may straddle two branch streams.
+     if (cgraph->nodes[i]->op != GGML_OP_MUL_MAT || !ctx.stream_context().concurrent_events.empty()) {
          return 0;
-     }
-@@ -3087,7 +3140,8 @@ int ggml_cuda_mul_mat_dual_output_try_fuse(ggml_backend_cuda_context & ctx, cons
+@@ -3088,7 +3141,8 @@ int ggml_cuda_mul_mat_dual_output_try_fuse(ggml_backend_cuda_context & ctx, cons
                  mid->src[1] != mm_a->src[1] || mid->ne[0] != mm_a->ne[0] ||
                  mid->ne[1] != mm_a->ne[1] || mid->ne[2] != mm_a->ne[2] ||
                  mid->src[0] == mm_a->src[0] || mid->src[0]->type != mm_a->src[0]->type ||

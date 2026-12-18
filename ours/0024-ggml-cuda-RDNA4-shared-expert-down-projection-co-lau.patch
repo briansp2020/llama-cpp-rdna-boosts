@@ -39,10 +39,10 @@ check mode 16,000 calls per device, 0 mismatched words.
  create mode 100644 ggml/src/ggml-cuda/topk-moe-dev.cuh
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 8f75858384..482fed321b 100644
+index d33f1f9cba..2b2b76362d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -5892,6 +5892,62 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -5902,6 +5902,62 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return n_swiglu_mmq_dense;
      }
  
@@ -106,7 +106,7 @@ index 8f75858384..482fed321b 100644
      if (node->op == GGML_OP_MUL_MAT && i + 1 < cgraph->n_nodes) {
          ggml_cuda_topk_moe_match m;
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 304a5f30b1..65b8a161a8 100644
+index 0d12e5a039..4003a4d5a8 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -19,6 +19,7 @@

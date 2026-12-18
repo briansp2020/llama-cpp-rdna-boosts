@@ -1288,10 +1288,10 @@ index 870f81f91c..8a49fe552d 100644
      typedef tile<16, 8, int>   tile_A;
      typedef tile<8,  8, int>   tile_B;
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index d7132e7823..73149f7a69 100644
+index 0640bd9804..cbb4e1b0fd 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
-@@ -230,6 +230,9 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
+@@ -231,6 +231,9 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
              const int64_t rows_per_expert = (ncols_dst + nchannels_y - 1) / nchannels_y;
              const bool use_j48_128e = mmq_rdna3_5_id_use_j48_128e(type, nchannels_y, rows_per_expert);
              int J_rdna3_5 = use_j48_128e ? 48 : mmq_rdna3_5_id_get_J(type, rows_per_expert, GGML_CUDA_CC_IS_RDNA4(cc));
@@ -1301,7 +1301,7 @@ index d7132e7823..73149f7a69 100644
              // read once: this runs for every MUL_MAT(_ID) and getenv() is expensive on Windows
              static const int q6_compact_j = [] {
                  const char * env = getenv("GGML_Q6_COMPACT_J");
-@@ -256,6 +259,27 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
+@@ -257,6 +260,27 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
          return env != nullptr ? atoi(env) : 0;
      }();
      int J_cap = 128;

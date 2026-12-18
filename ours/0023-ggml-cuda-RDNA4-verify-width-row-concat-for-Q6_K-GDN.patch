@@ -25,10 +25,10 @@ reorder off.
  4 files changed, 86 insertions(+), 8 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index d78242bb6a..844f30ddce 100644
+index d90bca04a6..8e992fcabc 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -14339,6 +14339,48 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
+@@ -14340,6 +14340,48 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
                  }
                  i = pos - 1;
              }
@@ -114,7 +114,7 @@ index f2a7082091..5538934f45 100644
      }
      const     int blocks_per_row_x = ncols_x / qk;
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index e6d99ed7d0..304a5f30b1 100644
+index dbad3d9b77..0d12e5a039 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1565,9 +1565,9 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
@@ -149,7 +149,7 @@ index e6d99ed7d0..304a5f30b1 100644
              nrows_launch += x->ne[1];
          }
          if (fusion->gdn_gate_seg >= 0) {
-@@ -3515,12 +3519,21 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3518,12 +3522,21 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
      // the verify width (2..4 tokens): RDNA3_0, Q8_0 only, every matmul of the group the same type, K, row stride and output
      // shape (one column stride for the launch).  GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY=0: one token only, as before.
      static const bool on_verify = [] { const char * e = getenv("GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY"); return e == nullptr || atoi(e) != 0; }();
@@ -173,7 +173,7 @@ index e6d99ed7d0..304a5f30b1 100644
              return false;
          }
          const bool same  = t->src[0]->type == node->src[0]->type;
-@@ -3608,7 +3621,21 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3611,7 +3624,21 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
      for (int k = 0; k < n_mm; ++k) {
          total += mm[k]->ne[0];
      }

@@ -21,7 +21,7 @@ MTP-3 232 t/s. The tensor of layer i + 1 instead measured worse (0.15).
  1 file changed, 14 insertions(+), 2 deletions(-)
 
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 0215dae6e3..270bdd07b8 100644
+index a26439d2f9..94dbabc6bc 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -1345,8 +1345,13 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :

@@ -42,7 +42,7 @@ index 5c950dbd5a..5c03848bf6 100644
              mmvq_rdna3_misc_rpb(type, ncols_dst) > 1) {
          return mmvq_rdna3_misc_rpb(type, ncols_dst);
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 059545edfe..ba504a7ab2 100644
+index 90f9212a2d..a52c26b121 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1897,8 +1897,11 @@ static void mul_mat_vec_q_switch_ncols_dst(

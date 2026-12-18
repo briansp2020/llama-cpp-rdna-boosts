@@ -1,24 +1,24 @@
-# ours: our production stack on top of the current rdna-boosts release (r547)
+# ours: our production stack on top of the current rdna-boosts release (r551)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v20-c4b6890f8-r547` (upstream llama.cpp `c4b6890f8` + this repo's release).
+**Base:** `v20-c4b6890f8-r551` (upstream llama.cpp `c4b6890f8` + this repo's release).
 
 ```
 git checkout c4b6890f8
-bash <path-to-this-repo>/scripts/apply-all.sh .     # the r547 release, branch rdna-boosts
+bash <path-to-this-repo>/scripts/apply-all.sh .     # the r551 release, branch rdna-boosts
 git am <path-to-this-repo>/ours/*.patch              # 27 patches (0001-0027)
 ```
 
-Result: tree `f04c53787765`.
+Result: tree `10beacb25491`.
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/docker-compose.yaml` (our production
 compose file, local paths replaced by `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
 
-## Performance (r547 + 27, 2026-12-17)
+## Performance (r551 + 27, 2026-12-18)
 
 One 2x R9700 box in the production configuration (see *Reproducing it*): 256K context, 4 slots, MTP speculative
 decoding (draft n-max 3) with ngram-mod drafts (n-max 7, `LLAMA_SPEC_NGRAM_GATE=1`), greedy requests.
@@ -31,18 +31,18 @@ generated tokens over decode time. Mean of 2 runs after 1 warm-up, one slot, one
 
 | depth | PP (t/s) | TTFT (s) | TG (t/s) |
 |---|---|---|---|
-| 0 | 3040 | 0.67 | 147 |
-| 8K | 3181 | 0.64 | 150 |
-| 16K | 3082 | 0.67 | 153 |
-| 24K | 3038 | 0.67 | 162 |
-| 32K | 3019 | 0.68 | 161 |
-| 40K | 2986 | 0.69 | 158 |
-| 48K | 2716 | 0.75 | 161 |
-| 56K | 2789 | 0.73 | 165 |
-| 64K | 2756 | 0.74 | 167 |
-| 128K | 2393 | 0.86 | 149 |
-| 192K | 2199 | 0.93 | 149 |
-| 240K | 2055 | 1.00 | 139 |
+| 0 | 3074 | 0.67 | 147 |
+| 8K | 3305 | 0.62 | 150 |
+| 16K | 3074 | 0.67 | 153 |
+| 24K | 3120 | 0.66 | 162 |
+| 32K | 2937 | 0.70 | 160 |
+| 40K | 3104 | 0.66 | 161 |
+| 48K | 2836 | 0.72 | 160 |
+| 56K | 2898 | 0.71 | 166 |
+| 64K | 2841 | 0.72 | 167 |
+| 128K | 2616 | 0.78 | 149 |
+| 192K | 2405 | 0.85 | 149 |
+| 240K | 2272 | 0.90 | 139 |
 
 TG is draft-assisted and moves with draft acceptance (64-92 % of drafted tokens accepted per depth here) more than with
 depth. Our runner differs from the site's (not public) in three ways: llama-server's native `/completion` with
@@ -160,7 +160,7 @@ results for several engines on R9700 cards with its own runner.
 | 0024 | **RDNA4 shared-expert down projection co-launched with the router + topk launch**<br>At the verify width (4 tokens) of 512-expert MoE layers with an F32 router, the shared expert's Q8_0 down projection runs as extra blocks of the router + topk launch instead of its own launch. Neither half reads the other's output, and each block computes exactly what it computes in its own launch (check mode `GGML_CUDA_ROUTER_TOPK_SHEXP_CHECK=1`, graphs off, compares every output word). Default off. Flash-Next UD-IQ4_XS, 2 x R9700 `-sm tensor`, MTP-3: 48 fewer launches per verify step, decode at 101K context +2.3 %, 4.4K flat; bit-identical | `GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1` turns it on |
 | 0025 | **Opt-in per-request n-gram draft gate and draft step log**<br>With `ngram-mod` next to the MTP drafter, `LLAMA_SPEC_NGRAM_GATE=1` verifies an n-gram draft only while n-gram drafts have been beating MTP for this request: each draft is scored as tokens per verify time against the measured MTP rate (EMA, closed after two losses in a row). Skipped drafts are scored against the tokens generated afterwards, so the gate reopens without paying a verify. Active while one sequence is drafting. `LLAMA_SPEC_STEPLOG=1` logs one line per accepted draft. Both default off | `LLAMA_SPEC_NGRAM_GATE=1`, `LLAMA_SPEC_STEPLOG=1`: on |
 | 0026 | **Recurrent rollback window sized for ngram-mod drafts**<br>On hybrid recurrent models an ngram-mod draft longer than the rollback window (sized from the MTP n-max) made the server save a host checkpoint of the recurrent state before every such verify and restore + replay it on a partial accept. The window now also covers the ngram-mod draft length, capped before the context is created at the MoE verify band - 1, below the ubatch, and not widened when ngram-mod drafts cannot be that short. Flash-Next 2 x R9700: a 15-token verify 77.5 -> 47.6 ms. Output unchanged for a given draft length | none (applies when ngram-mod is enabled with a model drafter) |
-| 0027 | **meta: the last subgraph ends before trailing host views**<br>Under `-sm tensor` the meta device skips views of host-resident tensors when it cuts a graph into subgraphs, but closed the last subgraph only at the graph's last node. A graph that ends on such a view never closed it and hit `GGML_ASSERT(i_start == cgraph->n_nodes)`: since r547 the DSpark input block ends on a view of its host-resident `mask_embd` weight, so Inkling-2-Mini with a DSpark drafter aborted on its first draft. The last subgraph now ends at the last node that is not a host view, and the trailing views fall into it. Graphs that do not end on a host view are unchanged | none (fix) |
+| 0027 | **kv park: check for an already compact sequence with one pass over the cell arrays**<br>Since r540 the solo slot is compacted on every request launch (unified KV). Usually the sequence already sits in cells [0, n) in position order, but `can_compact`, `seq_compact` and the hybrid `attn_idx_in_step` each walked the set of (position, cell) pairs to find that out, about eight walks per launch on a hybrid model with an indexer cache: ~95 ms per request at 245K context before the prompt is evaluated. `llama_kv_cells::seq_is_compact` checks the same layout in one pass over the cell arrays (every cell in [0, n) non-empty, holding only this sequence, positions strictly increasing); the three callers return early on it with the result the walks would give, and any other layout takes the old path. Nothing moves or changes value. Flash-Next time to first token outside prompt eval 62 -> 20 ms at 128K, 125 -> 38 ms at 240K | none |
 
 ## Settings that matter for this series
 
@@ -199,8 +199,8 @@ With 57.6 GiB of host experts, the expert cache holds 68.2 % in VRAM.
 ## Inkling-2-Mini
 
 Inkling-2 support is the release's (upstream llama.cpp's). 0010 and 0012-0014 add RDNA3 / RDNA4 work and `-sm tensor`
-on top of it, and 0027 lets a DSpark drafter run under `-sm tensor`. Unsloth `Inkling-2-Mini-UD-Q8_K_XL.gguf`, 2x R9700
-`-sm tensor`, r547 + 27, llama-server `-fa on -ub 2048 -b 2048 -c 135168`, `bench/llbench.py` (2048 new tokens, 256
+on top of it. Unsloth `Inkling-2-Mini-UD-Q8_K_XL.gguf`, 2x R9700
+`-sm tensor`, measured on r547 + 27 (r551 changes the output and raises PP, see *Validation*), llama-server `-fa on -ub 2048 -b 2048 -c 135168`, `bench/llbench.py` (2048 new tokens, 256
 generated) at each depth; DSpark = `dspark-Inkling-2-Mini-Q8_0.gguf` with draft n-max 2 (t/s):
 
 | depth | PP | TG | PP, DSpark | TG, DSpark |
@@ -222,7 +222,23 @@ Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0017 
 `llama-cli -fa on -c 32768`, 256 greedy tokens: decode 128.3 t/s after a short prompt and 118.6 at a 22K prompt; with
 the MTP head 166.3 and 158.1.
 
-## Validation (r547 + 27, 2026-12-17)
+## Validation (r551 + 27, 2026-12-18)
+
+- Rebased from r547 onto r551 (same upstream `c4b6890f8`). The former 0027 (meta: the last subgraph ends before
+  trailing host views) is dropped: since r548 the meta device no longer skips host views when it cuts subgraphs,
+  and Inkling-2-Mini with a DSpark drafter runs under `-sm tensor` without it. 0003's dual-output MMVQ pairing takes
+  r550's concurrent-branch rule, and 0012's MMB wrappers drop r549's FP8 activation cache entry for the tensor they
+  write. 0027 is new.
+- Production model in the deploy configuration: greedy, the 4.4K prompt set, mid prefill, both depth texts, the
+  256K needle (6,358) and the Qwen4-35B-A3B hashes equal r547 + 27; full-logit KLD 0.000000 against r547 + 27 (same
+  top token 99.992 %); 0 faults. Decode equal within noise; prompt processing at 128K / 192K / 240K depth +9 % / +9 %
+  / +11 % against r547 + 27, mostly 0027.
+- Inkling-2-Mini (`-sm tensor`, UD-Q8_K_XL): r548's reduce placement changes the output, KLD 0.0022 against
+  r547 + 27 (same top token 98.3 %, perplexity within 0.03 %); prompt processing +9-27 %.
+- Validation suites (7-model comparison against the stock release, one-GPU production configuration, `-sm layer`
+  and `-sm tensor`, Inkling-2-Mini with the new reference): 0 problems, 0 faults. No stress run.
+
+### r547 + 27 (2026-12-17)
 
 - Rebased from r545 onto r547 (upstream `c4b6890f8`), 26 patches plus 0027. The release's CUDA header split moved
   code into `common-context.cuh`, `mm.cuh`, `mmq-config.cuh` and `mm.cu`; 0022 is now an override of the release's
