@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Mon, 9 Nov 2026 06:08:29 +0000
+Subject: [PATCH 09/27] ggml-cuda runtime: graph eviction on the active clock,
+ queued row-block reads without per-row copies, graph chunks of 1024 nodes on
+ RDNA3_0
+
+* cuda: graph eviction on the active clock again, on top of r236; keep upstream never-evicting the looked-up key
+
+* cuda: queued row-block reads without one copy per row -- the destination's owner copies 2-D, any other device gathers on the device and scatters from a stream callback (GGML_CUDA_ROWS_ASYNC_GATHER=0: off)
+
+Since r364 the ASYNC device->host row-block read (ggml_cuda_rows_to_host,
+sync == false) issues one 1-D copy per row, so a -sm tensor prompt-cache save
+of a column-split KV cache is one hipMemcpyAsync per cell per tensor per
+device: ~820K copies (1.3 s) for 17K tokens, 17-20 s for each 2 GB agent
+save through the batched state copy.
+
+For blocks of 64 rows or more, queued and never synchronizing:
+- the device that allocated the pinned destination (hipPointerGetAttributes)
+  issues one 2-D D2H, the r362 copy; no peer grant is involved.  A refused
+  call queues nothing: the arm is turned off for that device (warning) and
+  the gather below runs (GGML_CUDA_ROWS_OWNER_2D=0: off);
+- any other device gathers the rows into its own 16 MiB device staging
+  (ggml_cuda_cpy_2d_rows), copies each chunk 1-D into its own pinned bounce
+  and scatters it into the destination from cudaLaunchHostFunc.  One staging
+  pair per (device, stream); stream order makes each chunk's gather/D2H wait
+  for the previous scatter, and a later event / synchronize for the last.
+Without the staging pair the per-row copies stay.  No 2-D D2H into pinned
+memory another device owns is issued (the r364 rule).
+
+-sm tensor, IQ3_XXS, 339-353 MiB saves: 1265-1396 ms -> 28-77 ms (stock
+fallback 50-57 ms).
+Prod config, two ~120-134K agents: saves 17.2-19.9 s -> 172-377 ms; greedy
+and the 512-token prompt set unchanged.  HIP probe (both gfx1201): work queued
+after a host callback, hipEventSynchronize and hipStreamSynchronize all wait
+for the callback to return.
+
+* ggml-cuda: CUDA graph chunks of 1024 nodes on RDNA3_0
+
+On gfx1100 gemma-4-26B-A4B decode (~2600 nodes per token) 1024-node chunks are faster than 512
+(tg128 +0.3 %, Qwen3-30B-A3B +1.2 %); other archs keep 512. GGML_CUDA_GRAPH_CHUNK_SIZE still overrides.
+Found by a Hyperloom KernelForge campaign on rdna3.
+
+Its grid stall pad on RDNA4 only (rdna-boosts PR #397) is in the release since r413.
+---
+ ggml/src/ggml-cuda/common-context.cuh |   7 +-
+ ggml/src/ggml-cuda/ggml-cuda.cu       | 158 +++++++++++++++++++++++---
+ 2 files changed, 145 insertions(+), 20 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
+index f21fc68373..8bc7b67fee 100644
+--- a/ggml/src/ggml-cuda/common-context.cuh
++++ b/ggml/src/ggml-cuda/common-context.cuh
+@@ -564,12 +564,13 @@ struct ggml_backend_cuda_context {
+     // graph per decode/verify width.
+     std::unordered_map<ggml_cuda_graph_key, std::unique_ptr<ggml_cuda_graph>, ggml_cuda_graph_key_hash> cuda_graphs;
+ 
+-    int64_t next_graph_eviction_time = 0;
+-    int64_t last_graph_use_time = 0;
++    int64_t last_graph_eviction_sweep = 0;
++    int64_t graph_active_us  = 0;   // graph age clock: advances by at most 1 s per lookup, so idle gaps do not age graphs
++    int64_t graph_lookup_us  = 0;   // wall time of the previous lookup
+ 
+     // Keyed by (first node, token width, weight identity, structural signature); see ggml_cuda_graph_key.
+     // Defined in ggml-cuda.cu, which includes graph.cuh: the body needs the complete ggml_cuda_graph.
+-    ggml_cuda_graph * cuda_graph(const ggml_cuda_graph_key & key, int64_t time_now = ggml_time_us());
++    ggml_cuda_graph * cuda_graph(const ggml_cuda_graph_key & key);
+ 
+     // Check if any CUDA graph is enabled for this context (used by kernels that need to know
+     // if graphs are in use without having access to the specific graph key)
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index fb99cf47f7..1b40a53e03 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -2007,16 +2007,19 @@ ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
+ // bare first_node_ptr -- so decode, the speculative verify widths and per-layer subgraphs each keep their own
+ // captured graph.  Out of line here because the eviction/insert path needs the complete `ggml_cuda_graph`,
+ // which lives in graph.cuh.
+-ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const ggml_cuda_graph_key & key, int64_t time_now) {
+-    // Give all cached graphs 10s to be reused after an idle period, without updating each graph.
+-    if (!cuda_graphs.empty() && time_now - last_graph_use_time >= 10'000'000) {
+-        next_graph_eviction_time = time_now + 10'000'000;
+-    }
+-    last_graph_use_time = time_now;
+-
+-    // Sweep every 5s during active use, evicting graphs unused for at least 10s.
+-    if (time_now >= next_graph_eviction_time) {
+-        next_graph_eviction_time = time_now + 5'000'000;
++ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const ggml_cuda_graph_key & key) {
++    const int64_t wall_now = ggml_time_us();
++    if (graph_lookup_us != 0) {
++        graph_active_us += std::min<int64_t>(wall_now - graph_lookup_us, 1'000'000);
++    }
++    graph_lookup_us = wall_now;
++    const int64_t time_now = graph_active_us;
++
++    // sweep every 5s, evicting cuda graphs unused for >=10s, both on the active clock: a pause between requests
++    // keeps the decode graphs (no re-instantiate on the next turn), while a long prefill still ages them out.
++    // The graph being looked up is never evicted (upstream).
++    if (time_now - last_graph_eviction_sweep >= 5'000'000) {
++        last_graph_eviction_sweep = time_now;
+         for (auto it = cuda_graphs.begin(); it != cuda_graphs.end(); ) {
+             if (!(it->first == key) && time_now - it->second->last_used_time >= 10'000'000) {
+                 it = cuda_graphs.erase(it);
+@@ -5959,6 +5962,94 @@ static void ggml_cuda_d2h_census(const char * name, const char * arm, int device
+             (double) span / 1048576.0, (int) sync);
+ }
+ 
++// GGML_CUDA_ROWS_ASYNC_GATHER (on unless 0): the ASYNC row-block read below issues one 1-D copy
++// per row, which for a -sm tensor prompt-cache save of a column-split KV cache is one copy per cell per tensor per
++// device (~820K copies, 1.3 s, for 17K tokens; 17-20 s for a 2 GB agent save).  Two queued forms that keep the
++// r364 rule (no 2-D D2H into pinned memory another device owns) and never synchronize:
++//  * the destination's OWNER issues the block as one 2-D D2H (the r362 copy; no peer grant is involved -- the
++//    owner's twin copy is the one that succeeded in the r364 measurement).  GGML_CUDA_ROWS_OWNER_2D=0: off.
++//  * any other device gathers the rows on the device into its own staging buffer, copies each chunk 1-D into its
++//    own pinned bounce, and scatters the chunk on the host from a stream callback.  Everything is queued on the
++//    caller's stream, so the next chunk's gather/D2H waits for the previous scatter and one staging pair per
++//    (device, stream) is enough; a later event or synchronize on the stream covers the scatter.
++static bool ggml_cuda_rows_async_gather() {
++    static const bool v = [] { const char * e = getenv("GGML_CUDA_ROWS_ASYNC_GATHER"); return e == nullptr || atoi(e) != 0; }();
++    return v;
++}
++static bool ggml_cuda_rows_owner_2d() {
++    static const bool v = [] { const char * e = getenv("GGML_CUDA_ROWS_OWNER_2D"); return e == nullptr || atoi(e) != 0; }();
++    return v;
++}
++
++// the device that allocated a pinned host pointer, -1 when unknown (pageable, or no pointer attributes)
++static int ggml_cuda_host_ptr_owner(const void * ptr) {
++#if defined(GGML_USE_HIP) || defined(GGML_USE_CUDA)
++    cudaPointerAttributes attr;
++    if (cudaPointerGetAttributes(&attr, ptr) != cudaSuccess) {
++        (void) cudaGetLastError();
++        return -1;
++    }
++    return attr.type == cudaMemoryTypeHost ? attr.device : -1;
++#else
++    GGML_UNUSED(ptr);
++    return -1;
++#endif
++}
++
++static constexpr size_t ggml_cuda_rows_async_chunk = 16ull << 20;
++
++struct ggml_cuda_rows_async_pair {
++    char * dev = nullptr;   // device staging (the gathered chunk)
++    char * pin = nullptr;   // pinned bounce allocated by this device
++    bool   failed = false;
++};
++
++// one staging pair per (device, stream), allocated on first use and kept for the process lifetime; nullptr if it
++// cannot be allocated (the caller keeps the per-row copies)
++static ggml_cuda_rows_async_pair * ggml_cuda_rows_async_pair_get(int device, cudaStream_t stream) {
++    static std::mutex mutex;
++    static std::map<std::pair<int, cudaStream_t>, ggml_cuda_rows_async_pair> pairs;
++    std::lock_guard<std::mutex> lock(mutex);
++    ggml_cuda_rows_async_pair & p = pairs[{device, stream}];
++    if (p.failed) {
++        return nullptr;
++    }
++    if (p.dev == nullptr) {
++        if (cudaMalloc(&p.dev, ggml_cuda_rows_async_chunk) != cudaSuccess) {
++            (void) cudaGetLastError();
++            p.dev = nullptr; p.failed = true;
++            GGML_LOG_WARN("%s: device %d: no %zu MiB staging for async row-block reads; they stay one copy per row\n",
++                          __func__, device, ggml_cuda_rows_async_chunk >> 20);
++            return nullptr;
++        }
++        if (cudaMallocHost(&p.pin, ggml_cuda_rows_async_chunk) != cudaSuccess) {
++            (void) cudaGetLastError();
++            (void) cudaFree(p.dev);
++            p.dev = nullptr; p.pin = nullptr; p.failed = true;
++            GGML_LOG_WARN("%s: device %d: no %zu MiB pinned bounce for async row-block reads; they stay one copy per row\n",
++                          __func__, device, ggml_cuda_rows_async_chunk >> 20);
++            return nullptr;
++        }
++    }
++    return &p;
++}
++
++struct ggml_cuda_rows_scatter {
++    char *       dst;
++    const char * pin;
++    size_t       size;
++    size_t       n;
++    size_t       stride_data;
++};
++
++static void ggml_cuda_rows_scatter_fn(void * user_data) {
++    ggml_cuda_rows_scatter * sc = (ggml_cuda_rows_scatter *) user_data;
++    for (size_t e = 0; e < sc->n; ++e) {
++        memcpy(sc->dst + e * sc->stride_data, sc->pin + e * sc->size, sc->size);
++    }
++    delete sc;
++}
++
+ static void ggml_cuda_rows_to_host(int device, const char * name, const char * src, void * data, size_t size,
+         size_t n_copies, size_t stride_tensor, size_t stride_data, cudaStream_t stream, bool sync) {
+     if (n_copies == 0 || size == 0) {
+@@ -6013,6 +6104,36 @@ static void ggml_cuda_rows_to_host(int device, const char * name, const char * s
+             return;
+         }
+     }
++    if (!sync && n_copies >= 64 && ggml_cuda_rows_async_gather()) {
++        // a refused 2-D copy (owner mis-reported, or a source VA one 2-D copy cannot cover) queues nothing: turn the
++        // arm off for this device and take the gather below
++        static std::atomic<bool> owner_2d_off[GGML_CUDA_MAX_DEVICES] = {};
++        if (ggml_cuda_rows_owner_2d() && !owner_2d_off[device].load(std::memory_order_relaxed) &&
++                ggml_cuda_host_ptr_owner(data) == device) {
++            const cudaError_t err = cudaMemcpy2DAsync(data, stride_data, src, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, stream);
++            if (err == cudaSuccess) {
++                ggml_cuda_d2h_census(name, "owner-2d", device, size, n_copies, stride_tensor, stride_data, sync);
++                return;
++            }
++            (void) cudaGetLastError();
++            owner_2d_off[device].store(true, std::memory_order_relaxed);
++            GGML_LOG_WARN("%s: device %d: owner 2-D row-block read refused (%s); gathering on the device from now on\n",
++                          __func__, device, cudaGetErrorString(err));
++        }
++        ggml_cuda_rows_async_pair * p = size <= ggml_cuda_rows_async_chunk ? ggml_cuda_rows_async_pair_get(device, stream) : nullptr;
++        if (p != nullptr) {
++            const size_t rows = ggml_cuda_rows_async_chunk / size;
++            for (size_t e0 = 0; e0 < n_copies; e0 += rows) {
++                const size_t n = std::min(rows, n_copies - e0);
++                ggml_cuda_cpy_2d_rows(p->dev, src + e0 * stride_tensor, size, n, stride_tensor, size, stream);
++                check(cudaMemcpyAsync(p->pin, p->dev, n * size, cudaMemcpyDeviceToHost, stream));
++                ggml_cuda_rows_scatter * sc = new ggml_cuda_rows_scatter{ (char *) data + e0 * stride_data, p->pin, size, n, stride_data };
++                check(cudaLaunchHostFunc(stream, ggml_cuda_rows_scatter_fn, sc));
++            }
++            ggml_cuda_d2h_census(name, "gathered", device, size, n_copies, stride_tensor, stride_data, sync);
++            return;
++        }
++    }
+ #if defined(_WIN32) && defined(GGML_USE_HIP)
+     // A WDDM foreign-device pinned destination aborts a direct hipMemcpyAsync into it: stage each row through this
+     // device's own pinned chunk and let the CPU copy reach the foreign buffer, as the staged arm above already does.
+@@ -12465,12 +12586,15 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
+ }
+ 
+ // number of ggml nodes per CUDA graph chunk, 0 captures the whole ggml graph as one CUDA graph
+-static int ggml_cuda_graph_chunk_size() {
+-    static const int chunk_size = [] {
+-        const char * env = getenv("GGML_CUDA_GRAPH_CHUNK_SIZE");
+-        return env != nullptr ? atoi(env) : 512;
+-    }();
+-    return chunk_size;
++// gfx1100 (RDNA3_0): 1024 by default; on gemma-4-26B-A4B decode (~2600 nodes per token) 512-node chunks were measured
++// ~0.3 % slower than 1024 (768: -0.2 %, 1536 / 2048 / whole graph: -0.1 %, 64 / 128: -1.5 / -0.6 %).  Elsewhere 512.
++static int ggml_cuda_graph_chunk_size(int device) {
++    static const char * env = getenv("GGML_CUDA_GRAPH_CHUNK_SIZE");
++    if (env != nullptr) {
++        static const int env_chunk_size = atoi(env);
++        return env_chunk_size;
++    }
++    return GGML_CUDA_CC_IS_RDNA3_0(ggml_cuda_info().devices[device].cc) ? 1024 : 512;
+ }
+ 
+ // end the capture of chunk `idx`, update or create its executable and launch it
+@@ -12543,7 +12667,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+     // resolved by the caller from the graph key it already computed; null in a build without graph support
+     // or when this call runs the node loop directly
+     graph = use_cuda_graph ? graph : nullptr;
+-    const int         chunk_size = ggml_cuda_graph_chunk_size();
++    const int         chunk_size = ggml_cuda_graph_chunk_size(cuda_ctx->device);
+     int               chunk_end  = chunk_size;
+     size_t            n_chunks   = 0;
+ #endif // USE_CUDA_GRAPH
+-- 
+2.53.0
+

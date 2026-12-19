@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Tue, 8 Dec 2026 15:45:47 +0000
+Subject: [PATCH 22/27] qwen4exp: LLAMA_QWEN4EXP_DFLASH_TAP_MIX taps the
+ post-mix attention input for DFlash drafters
+
+A DFlash drafter conditions on the target's hidden state at its target_layer_ids. qwen4exp exports the
+mean of the hc streams at the layer input (upstream #30927). RadixArk's Qwen4-35B-A3B DFlash2 drafter
+was trained on the layer's attention input after the hc mix and its norm instead (the vLLM port's "mix"
+tap); fed the stream mean it accepts far fewer drafts.
+
+LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1 exports that tensor (the build_hc_mix output of layer i for target
+layer id i) in place of the stream mean. Default off: the stream mean stays for drafters trained on it.
+Only graphs with a drafter tap change; plain decode and MTP build no extra node either way.
+
+Qwen4-35B-A3B Q4_K_M, 2x R9700 -sm tensor, RadixArk drafter (our BF16 GGUF), n-max 5, four prompt
+axes at 3000 tokens: stream mean 150 t/s (acceptance 0.22); post-mix tap 243 t/s (0.51), against
+MTP-3 232 t/s. The tensor of layer i + 1 instead measured worse (0.15).
+---
+ src/models/qwen4exp.cpp | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 3dfde944f7..93c6ea93f5 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1348,8 +1348,13 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+         // (upstream #30927 lands the same collapse as hc_stream_mean).  Gated, so a graph that taps
+         // nothing (plain decode, MTP, QSA) gains no node at all.
+         const bool tap_layer_inp = (size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il];
++        // LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1: the tap is instead this layer's attention input after the hc mix and its
++        // norm, the hidden state RadixArk's Qwen4-35B-A3B DFlash2 drafter was trained on -- the attention-input tap a
++        // drafter selects with dflash.target_feature_tap = attn_input, forced for a drafter GGUF without that key
++        static const bool dflash_tap_mix = [] { const char * e = getenv("LLAMA_QWEN4EXP_DFLASH_TAP_MIX"); return e != nullptr && atoi(e) != 0; }();
++        const bool tap_attn = cparams.embeddings_layer_inp_attn || dflash_tap_mix;
+ 
+-        if (tap_layer_inp && !cparams.embeddings_layer_inp_attn) {
++        if (tap_layer_inp && !tap_attn) {
+             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
+             cb(res->t_layer_inp[il], "layer_inp", il);
+             ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+@@ -1389,7 +1394,14 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+             cur = sp_gather(cur, sp_wire);
+         }
+ 
+-        if (tap_layer_inp && cparams.embeddings_layer_inp_attn) {
++        if (tap_layer_inp && tap_attn) {
++            if (dflash_tap_mix && !cparams.embeddings_layer_inp_attn) {
++                static bool logged = false;
++                if (!logged) {
++                    logged = true;
++                    LLAMA_LOG_INFO("%s: drafter layer taps: the post-mix attention input (LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1)\n", __func__);
++                }
++            }
+             res->t_layer_inp[il] = cur;
+             cb(res->t_layer_inp[il], "layer_inp", il);
+         }
+-- 
+2.53.0
+
