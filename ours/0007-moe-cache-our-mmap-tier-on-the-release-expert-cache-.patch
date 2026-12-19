@@ -408,10 +408,10 @@ index 5ca1e7eafd..75d9c2a4e6 100644
  
      GGML_TENSOR_BINARY_OP_LOCALS
 diff --git a/ggml/src/ggml-cuda/mmq-moe-kq-f16.cu b/ggml/src/ggml-cuda/mmq-moe-kq-f16.cu
-index c9ebbd351e..7fd083d96d 100644
+index 3997bad3c4..a689850b3b 100644
 --- a/ggml/src/ggml-cuda/mmq-moe-kq-f16.cu
 +++ b/ggml/src/ggml-cuda/mmq-moe-kq-f16.cu
-@@ -3825,6 +3825,13 @@ static bool mkqf_mul_mat_id(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -3830,6 +3830,13 @@ static bool mkqf_mul_mat_id(ggml_backend_cuda_context & ctx, const ggml_tensor *
              }
          }
      }

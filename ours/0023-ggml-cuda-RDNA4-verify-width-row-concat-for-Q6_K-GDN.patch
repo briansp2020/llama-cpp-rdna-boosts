@@ -25,7 +25,7 @@ reorder off.
  4 files changed, 86 insertions(+), 8 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index d90bca04a6..8e992fcabc 100644
+index 9f68227546..4afb0f070d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -14340,6 +14340,48 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
@@ -78,10 +78,10 @@ index d90bca04a6..8e992fcabc 100644
  
          // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
 diff --git a/ggml/src/ggml-cuda/mm.cuh b/ggml/src/ggml-cuda/mm.cuh
-index 39d51cc44f..c3cca4b542 100644
+index 000feb9a93..90c48f3d23 100644
 --- a/ggml/src/ggml-cuda/mm.cuh
 +++ b/ggml/src/ggml-cuda/mm.cuh
-@@ -124,6 +124,9 @@ struct ggml_cuda_mm_fusion_args_device {
+@@ -129,6 +129,9 @@ struct ggml_cuda_mm_fusion_args_device {
      const void * cat_x[2] = { nullptr, nullptr };
      float * cat_dst[2] = { nullptr, nullptr };
      uint32_t cat_row[2] = { 0, 0 };

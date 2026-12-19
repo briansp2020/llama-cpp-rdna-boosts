@@ -909,7 +909,7 @@ index 935967e45e..98098862af 100644
      }
      CUDA_CHECK(cudaEventRecord((cudaEvent_t) ev->context, s));
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index b5eb3bcee3..27d0a4dd3c 100644
+index f5b9037791..96edb9f07d 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1176,6 +1176,15 @@ llama_context::llama_context(
@@ -928,7 +928,7 @@ index b5eb3bcee3..27d0a4dd3c 100644
                  if (host_buft) {
                      buft = host_buft;
                  }
-@@ -3534,6 +3543,8 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -3537,6 +3546,8 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
          if (cparams.pipeline_parallel) {
              ggml_backend_sched_synchronize(lane_sched(lane));
          }
@@ -937,7 +937,7 @@ index b5eb3bcee3..27d0a4dd3c 100644
  
          n_reused++;
      } else {
-@@ -3580,6 +3591,14 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -3584,6 +3595,14 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
                  ggml_backend_dev_slab_compute_plain(d.dev, sched_alt_in_use);
              }
          }
@@ -952,7 +952,7 @@ index b5eb3bcee3..27d0a4dd3c 100644
          const bool alloc_ok = ggml_backend_sched_alloc_graph(lane_sched(lane), gf);
          if (is_draft) {
              for (const auto & d : model.devices) {
-@@ -3612,6 +3631,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -3616,6 +3635,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
          }
  
          // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated

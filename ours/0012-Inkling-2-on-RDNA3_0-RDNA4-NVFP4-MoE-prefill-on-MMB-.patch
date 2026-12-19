@@ -183,7 +183,7 @@ LLAMA_INKLING_LEVEL_ORDER=0 turns it off.
  ggml/src/ggml-cuda/inkling2.cuh          |  38 ++
  ggml/src/ggml-cuda/mm.cu                 |  20 +-
  ggml/src/ggml-cuda/mm.cuh                |   9 +
- ggml/src/ggml-cuda/mmb.cu                | 637 ++++++++++++++++++++++-
+ ggml/src/ggml-cuda/mmb.cu                | 638 ++++++++++++++++++++++-
  ggml/src/ggml-cuda/mmb.cuh               |   9 +
  ggml/src/ggml-cuda/mmid.cu               | 114 +++-
  ggml/src/ggml-cuda/mmid.cuh              |   3 +-
@@ -192,7 +192,7 @@ LLAMA_INKLING_LEVEL_ORDER=0 turns it off.
  ggml/src/ggml-cuda/mmvq.cuh              |   4 +
  src/llama-kv-cache.cpp                   |  77 ++-
  src/models/inkling2.cpp                  |  23 +-
- 18 files changed, 2192 insertions(+), 119 deletions(-)
+ 18 files changed, 2192 insertions(+), 120 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cu
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cuh
 
@@ -1699,10 +1699,10 @@ index 75d9c2a4e6..11c2572da7 100644
              return false;
          }
 diff --git a/ggml/src/ggml-cuda/mm.cuh b/ggml/src/ggml-cuda/mm.cuh
-index e22ac833b0..39d51cc44f 100644
+index 28217b38a3..000feb9a93 100644
 --- a/ggml/src/ggml-cuda/mm.cuh
 +++ b/ggml/src/ggml-cuda/mm.cuh
-@@ -99,6 +99,15 @@ struct ggml_cuda_mm_fusion_args_device {
+@@ -104,6 +104,15 @@ struct ggml_cuda_mm_fusion_args_device {
      // RDNA2, mul_mat_vec_q_moe: walk the K-blocks once with the rows of a block side by side instead of one
      // (row, K-block) item at a time (set by the launch; GGML_CUDA_MOE_ROWS_ABREAST=0: off)
      bool moe_rows_abreast = false;
@@ -1719,7 +1719,7 @@ index e22ac833b0..39d51cc44f 100644
      // write gb_dst2; rows below write softplus(v + gb_dt[row]) * gb_a[row].
      const void * gb_x2 = nullptr;
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index 41b836cc77..938a735e33 100644
+index eb9a62a702..6905938dfc 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
 @@ -46,6 +46,10 @@ typedef short mmb_f16_frag_t  __attribute__((ext_vector_type(16)));
@@ -2280,7 +2280,7 @@ index 41b836cc77..938a735e33 100644
      for (int k0 = 0; k0 < K; k0 += BKs) {
          for (int idx = tid; idx < A_CH; idx += MMB_NT) { const int row = idx >> 3, c4 = (idx & 7) * 4; const int m = m0 + row;
              float4 v = make_float4(0.f,0.f,0.f,0.f); if (m < M) v = *(const float4 *)(W + (size_t) m * K + k0 + c4);
-@@ -6909,6 +7370,20 @@ void ggml_cuda_mul_mat_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -7524,6 +7985,20 @@ void ggml_cuda_mul_mat_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor *
              return;
          }
          static const bool two = [] { const char * e = getenv("LLAMA_MMB_F32SPLIT"); return e && atoi(e) >= 2; }();
@@ -2301,7 +2301,7 @@ index 41b836cc77..938a735e33 100644
          // On RDNA3/4 HIP, multiProcessorCount (nsm) reports WGPs (2 CUs each), so nsm*2 is the CU count (e.g. 32 WGPs = 64 CUs on R9700).
          const int nsm   = ggml_cuda_info().devices[ctx.device].nsm;
          const int gx128 = (M + 127) / 128;
-@@ -7263,7 +7738,39 @@ bool ggml_cuda_hc_gate_mix(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -7878,7 +8353,39 @@ bool ggml_cuda_hc_gate_mix(ggml_backend_cuda_context & ctx, const ggml_tensor *
  static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gsmall, cudaStream_t stream,
          const uint8_t * W, const size_t eb, const uint16_t * xhp, float * D, uint16_t * Dh, const bool store_f32,
          const int32_t * ids_src, const int32_t * ids_dst, const int32_t * bounds,
@@ -2342,7 +2342,7 @@ index 41b836cc77..938a735e33 100644
      if (w->type == GGML_TYPE_Q4_K) {
          mmb_routed_kernel<128, 128, 32, 64, 3><<<gbig,   MMB_NT, 0, stream>>>(W, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_big,   M, K);
          mmb_routed_kernel<128,  32, 32, 16, 3><<<gsmall, MMB_NT, 0, stream>>>(W, eb, xhp, D, Dh, store_f32, ids_src, ids_dst, bounds, desc_small, M, K);
-@@ -7321,8 +7828,84 @@ static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gs
+@@ -7936,8 +8443,84 @@ static void mmb_routed_kernel_dispatch(const ggml_tensor * w, dim3 gbig, dim3 gs
      }
  }
  
@@ -2427,9 +2427,9 @@ index 41b836cc77..938a735e33 100644
      cudaStream_t stream = ctx.stream();
      const int K = (int) src0->ne[0], M = (int) src0->ne[1], E = (int) src0->ne[2];
      const int ne11 = (int) src1->ne[1], T = (int) src1->ne[2], n_used = (int) ids->ne[0];
-@@ -7331,23 +7914,37 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -7950,25 +8533,38 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
  
-     const uint16_t * xhp = mmb_bf16_activation(ctx, src1, (size_t) n_rows_x * K, stream);
+     const uint16_t * xhp = exact_gfx11 ? nullptr : mmb_bf16_activation(ctx, src1, (size_t) n_rows_x * K, stream);
  
 +    // fused MoE weighted reduction: per (token, 128-column block) arrival counters from this context's pool (after the
 +    // activation copy, which outlives this call), zeroed on the stream before the launch
@@ -2455,25 +2455,27 @@ index 41b836cc77..938a735e33 100644
      ggml_cuda_pool_alloc<ggml_cuda_mm_id_tile_spec> tile_spec(ctx.pool(), ntj);
 -    const int si1  = (int) (ids->nb[1] / sizeof(int32_t));
 -    const int sis1 = (int) (src1->nb[2] / src1->nb[1]);
-     // No dst: MMB writes its own sorted block output, not the MUL_MAT_ID dst, so the helper's skipped-slot
-     // (id -1) zeroing sites in the dst rows this launcher does not own.  No graph in this tree emits an id of
-     // -1 and the MMB path is selected only by the delivery's own matcher, so the arm is unreachable here.
-+    // RDNA4 NVFP4: the multi-warp ids helper (same outputs as the one-warp walk)
+     // Pass the real destination: the helper zeroes the rows of skipped slots (id -1), which the routed
+     // tile kernels never write (there is no expert bucket for them).  Leaving dst null left those rows
+     // unwritten (a NaN on a skipped output row; test-backend-ops MUL_MAT_ID skip=1).
++    // RDNA4 NVFP4: the multi-warp ids helper (same outputs as the one-warp walk; it is used only without a dst)
 +    const bool ids_wide = src0->type == GGML_TYPE_NVFP4 && GGML_CUDA_CC_IS_RDNA4(ggml_cuda_info().devices[ctx.device].cc);
      ggml_cuda_launch_mm_ids_helper((const int32_t *) ids->data, ids_src1.get(), ids_dst.get(), tile_spec.get(), bounds.get(),
          E, T, n_used, ne11, BN, si1, sis1, /*write_inverse=*/false,
--        /*dst =*/ nullptr, /*nrows =*/ 0, /*stride_channel_dst =*/ 0, /*stride_col_dst =*/ 0, stream);
--    constexpr int BN_SMALL = 32; const int THRESH = mmb_routed_thresh();
+         /*dst =*/ (float *) dst->data, (int) dst->ne[0],
+-        (int64_t) (dst->nb[1] / sizeof(float)), (int64_t) (dst->nb[2] / sizeof(float)), stream);
+-    const int BN_SMALL = 32;
+-    const int THRESH = mmb_routed_thresh();
 -    const int nbig_max   = n_rows / BN + E + 1;
 -    const int nsmall_max = E * ((THRESH + BN_SMALL - 1) / BN_SMALL) + 1;
-+        /*dst =*/ nullptr, /*nrows =*/ 0, /*stride_channel_dst =*/ 0, /*stride_col_dst =*/ 0, stream,
++        (int64_t) (dst->nb[1] / sizeof(float)), (int64_t) (dst->nb[2] / sizeof(float)), stream,
 +        /*dst2 =*/ nullptr, 0, 0, 0, ids_wide);
      ggml_cuda_pool_alloc<uint32_t> desc_big(ctx.pool(), nbig_max);
      ggml_cuda_pool_alloc<uint32_t> desc_small(ctx.pool(), nsmall_max);
      mmb_build_desc2<<<1, 1024, 0, stream>>>(bounds.get(), desc_big.get(), desc_small.get(), E, nbig_max, nsmall_max, BN, BN_SMALL, THRESH);
-@@ -7357,7 +7954,7 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
-     const bool store_f32 = Dh == nullptr;
-     if (Dh) { static unsigned hits = 0; if (mmb_dbg() && hits++ < 2) fprintf(stderr, "MMB_DOWN16 routed down BF16 in place: M=%d K=%d rows=%d\n", M, K, n_rows); }
+@@ -7986,7 +8582,7 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
+     }
+ #endif
      dim3 gbig((M + 127) / 128, nbig_max), gsmall((M + 127) / 128, nsmall_max);
 -    mmb_routed_kernel_dispatch(src0, gbig, gsmall, stream, W, eb, xhp, D, Dh, store_f32, ids_src1.get(), ids_dst.get(), bounds.get(), desc_big.get(), desc_small.get(), M, K, BN, BN_SMALL);
 +    mmb_routed_kernel_dispatch(src0, gbig, gsmall, stream, W, eb, xhp, D, Dh, store_f32, ids_src1.get(), ids_dst.get(), bounds.get(), desc_big.get(), desc_small.get(), M, K, BN, BN_SMALL, escale, sargs);

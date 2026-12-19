@@ -240,7 +240,7 @@ index a32c50c7a4..bc20269364 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 27d0a4dd3c..2dd58cf95a 100644
+index 96edb9f07d..fa391cfb3b 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1409,6 +1409,7 @@ llama_context::llama_context(
@@ -251,7 +251,7 @@ index 27d0a4dd3c..2dd58cf95a 100644
      // give the Meta view-slot pair back: the pair belongs to the BUFFER, so a later context may reuse it
      meta_slot_pairs().release(meta_slot_pair);
      meta_slot_pair = -1;
-@@ -5771,6 +5772,57 @@ static bool llama_state_async_enabled(size_t total) {
+@@ -5777,6 +5778,57 @@ static bool llama_state_async_enabled(size_t total) {
      return total <= max_bytes || llama_state_banded_enabled();
  }
  
@@ -309,7 +309,7 @@ index 27d0a4dd3c..2dd58cf95a 100644
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
  // pinned regions and the device copies back to back, so a 112.6 MiB recurrent checkpoint paid ~5.3 ms of
  // memcpy plus ~6.4 ms of device copies per restore (and 5.7 + 6.3 per save) serially.  The pieces are cut into
-@@ -6561,6 +6613,25 @@ public:
+@@ -6567,6 +6619,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -335,7 +335,7 @@ index 27d0a4dd3c..2dd58cf95a 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -6876,6 +6947,25 @@ public:
+@@ -6882,6 +6953,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -361,7 +361,7 @@ index 27d0a4dd3c..2dd58cf95a 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -8877,6 +8967,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+@@ -8883,6 +8973,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
      return ctx->state_seq_set_data(seq_id, src, size, flags);
  }
  

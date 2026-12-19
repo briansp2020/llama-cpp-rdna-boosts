@@ -10,10 +10,10 @@ NVFP4 weights run on MMB on RDNA4 too, dense and routed (MUL_MAT_ID and the fuse
  1 file changed, 17 insertions(+), 4 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index 5720476940..41b836cc77 100644
+index 63d2cd1284..eb9a62a702 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
-@@ -6501,6 +6501,15 @@ bool mmb_iq3xxs_glu() { return mmb_policy<int>([](int d) { const char * e = gete
+@@ -7094,6 +7094,15 @@ bool mmb_iq3xxs_glu() { return mmb_policy<int>([](int d) { const char * e = gete
  //
  // GGML_CUDA_MMB_TYPES=<csv of type names, e.g. iq4_xs,iq3_xxs,q8_0> overrides the set, so a future
  // gfx1201 per-type re-tune is validated without a rebuild (and without re-cutting the patch).
@@ -29,7 +29,7 @@ index 5720476940..41b836cc77 100644
  static uint64_t mmb_wtype_mask() {
      const uint64_t IQ_FAMILY = (1ull << GGML_TYPE_IQ4_NL) | (1ull << GGML_TYPE_IQ3_S) |
                                 (1ull << GGML_TYPE_IQ4_XS) | (1ull << GGML_TYPE_IQ3_XXS);
-@@ -6535,7 +6544,8 @@ static uint64_t mmb_wtype_mask() {
+@@ -7128,7 +7137,8 @@ static uint64_t mmb_wtype_mask() {
          fprintf(stderr, "MMB: GGML_CUDA_MMB_TYPES=%s -> %d weight type(s)\n", e, cnt);
          return mask;
      }
@@ -39,7 +39,7 @@ index 5720476940..41b836cc77 100644
      /* r121: per-device arch policy (was devices[0], frozen at the primary). */
      return GGML_CUDA_CC_IS_RDNA4(ggml_cuda_info().devices[ggml_cuda_get_device()].cc) ? RDNA4_SET : (IQ_FAMILY | K_AND_Q8 | Q4Q5 | IQ2);
  }
-@@ -6585,7 +6595,8 @@ static uint64_t mmb_dense_tmask() {
+@@ -7178,7 +7188,8 @@ static uint64_t mmb_dense_tmask() {
      }
      /* r121: per-device arch policy (was devices[0], frozen at the primary). */
      if (GGML_CUDA_CC_IS_RDNA4(ggml_cuda_info().devices[ggml_cuda_get_device()].cc)) {
@@ -47,9 +47,9 @@ index 5720476940..41b836cc77 100644
 +        return (1ull << GGML_TYPE_Q4_1) |
 +               (mmb_nvfp4_rdna4() ? (1ull << GGML_TYPE_NVFP4) : 0ull);
      }
-     return ~0ull;   // elsewhere the pre-S10 behaviour stands: mmb_dense_flag() alone gates it
- }
-@@ -6832,7 +6843,8 @@ bool ggml_cuda_mmb_reads_bf16_act(const ggml_tensor * src0, const ggml_tensor *
+     // Non-RDNA4: the pre-S10 generic BF16 dense tile is opt-in (GGML_CUDA_MMB_DENSE=1 restores the
+     // whole path, GGML_CUDA_MMB_DENSE_TYPES=<csv> individual types).  Leaving ~0ull here would keep
+@@ -7436,7 +7447,8 @@ bool ggml_cuda_mmb_reads_bf16_act(const ggml_tensor * src0, const ggml_tensor *
  }
  
  bool ggml_cuda_mmb_supported_mmid(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst) {
@@ -58,8 +58,8 @@ index 5720476940..41b836cc77 100644
 +    if (!mmb_routed_flag() && !(src0->type == GGML_TYPE_NVFP4 && mmb_nvfp4_rdna4())) return false;
      const bool wtype = mmb_wtype_ok(src0->type);
      if (!wtype || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 || ids->type != GGML_TYPE_I32) return false;
-     if (!ggml_is_contiguous(src0) || !ggml_is_contiguous(src1) || !ggml_is_contiguous(dst)) return false;
-@@ -7350,7 +7362,8 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
+     const int dev = ggml_cuda_get_device();
+@@ -7979,7 +7991,8 @@ void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor
  }
  
  bool ggml_cuda_mmb_supported_glu(const ggml_tensor * gw, const ggml_tensor * uw, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * glu) {

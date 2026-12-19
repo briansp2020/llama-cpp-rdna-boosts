@@ -73,7 +73,7 @@ mode 2: 16,800 compares, 0 differ; prod-config references unchanged.
  14 files changed, 505 insertions(+), 14 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
-index a4c9f6365a..6f57e4d040 100644
+index bd7e340b7e..fb42b115d3 100644
 --- a/ggml/src/ggml-cuda/common-context.cuh
 +++ b/ggml/src/ggml-cuda/common-context.cuh
 @@ -593,6 +593,8 @@ struct ggml_backend_cuda_context {
@@ -100,7 +100,7 @@ index a4c9f6365a..6f57e4d040 100644
      char * q8_1_arena = nullptr;
      size_t q8_1_arena_size = 0;
      std::vector<char *> q8_1_arena_retired;
-@@ -815,7 +824,7 @@ struct ggml_backend_cuda_context {
+@@ -816,7 +825,7 @@ struct ggml_backend_cuda_context {
              }
              if (same) {
                  found = true;
@@ -109,7 +109,7 @@ index a4c9f6365a..6f57e4d040 100644
              }
          }
          found = false;
-@@ -848,6 +857,13 @@ struct ggml_backend_cuda_context {
+@@ -849,6 +858,13 @@ struct ggml_backend_cuda_context {
          return data;
      }
  
@@ -123,7 +123,7 @@ index a4c9f6365a..6f57e4d040 100644
      // Stale-source-pointer guard for the on-the-fly Q8_1 quantize / fused-write launches: the
      // source read range (the tensor's own ne/nb extent) must lie within the root tensor's
      // buffer allocation.  A compute buffer that is reallocated while a cache entry still
-@@ -1699,6 +1715,41 @@ struct ggml_backend_cuda_context {
+@@ -1700,6 +1716,41 @@ struct ggml_backend_cuda_context {
      static void bf16_src1_buf_del(void * p) {
          delete (ggml_cuda_pool_alloc<nv_bfloat16> *) p;
      }
@@ -337,7 +337,7 @@ index ae767db4ef..1c2d86c8bd 100644
                             moe_cache_fused_lane_taken(glu, src0, fusion_data.gate, cuda_ctx->device)) {
                      moe_cache_fusion_launched(MOE_CACHE_SERVE_MIXED, 5);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index a206b43401..917bb7c8b0 100644
+index 832be20e2c..fb99cf47f7 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -12227,11 +12227,15 @@ static bool ggml_cuda_graph_is_multi_token(const ggml_cgraph * cgraph) {
@@ -694,11 +694,11 @@ index 7ec709d1cd..6ea1649ece 100644
  
  int ggml_cuda_hc_gate_mix_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
 diff --git a/ggml/src/ggml-cuda/mm.cuh b/ggml/src/ggml-cuda/mm.cuh
-index 191c99b198..e7b8fd8560 100644
+index 11d0af154d..57bec5900c 100644
 --- a/ggml/src/ggml-cuda/mm.cuh
 +++ b/ggml/src/ggml-cuda/mm.cuh
-@@ -3,6 +3,9 @@
- #include "common-context.cuh"
+@@ -8,6 +8,9 @@ void ggml_cuda_win32_flush_active_comm(int kind);
+ #endif
  
  struct ggml_cuda_mm_fusion_args_host {
 +    // dense gate/up + GLU at the verify width (GGML_CUDA_DENSE_GLU_VERIFY): the matmul that reads the GLU output; the
@@ -708,10 +708,10 @@ index 191c99b198..e7b8fd8560 100644
      const ggml_tensor * gate = nullptr;
      // MUL_MAT_ID gate lane with its own expert ids (an expert-cache gate table: its own slot remap); nullptr = the up ids
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index 177859a7c0..0640bd9804 100644
+index ad8b4771c6..d4238fbeee 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
-@@ -702,13 +702,41 @@ void ggml_cuda_mul_mat_q(
+@@ -721,13 +721,41 @@ void ggml_cuda_mul_mat_q(
          const int ntj = (ne1 + J_best - 1) / J_best;
  
          const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * y_block_size/y_values_per_block + src1_q8_1_padding;
@@ -755,7 +755,7 @@ index 177859a7c0..0640bd9804 100644
              const int64_t s11 = src1->nb[1] / ts_src1;
              const int64_t s12 = src1->nb[2] / ts_src1;
              const int64_t s13 = src1->nb[3] / ts_src1;
-@@ -739,6 +767,20 @@ void ggml_cuda_mul_mat_q(
+@@ -758,6 +786,20 @@ void ggml_cuda_mul_mat_q(
                                         ne11, ne12, ne13, q8_1_chunks, stream);
              }
              CUDA_CHECK(cudaGetLastError());
@@ -776,7 +776,7 @@ index 177859a7c0..0640bd9804 100644
          }
  
          // Stride depends on quantization format
-@@ -748,7 +790,7 @@ void ggml_cuda_mul_mat_q(
+@@ -767,7 +809,7 @@ void ggml_cuda_mul_mat_q(
          const int64_t s13 = ne12*s12;
  
          const mmq_args args = {
