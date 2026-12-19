@@ -15,8 +15,8 @@ git clone -b v20-c4b6890f8-r566 https://github.com/stew675/llama-cpp-rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout c4b6890f8
 bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r566 release
-git am ../ours-branch/ours/*.patch                               # 27 patches (0001-0027)
-git rev-parse HEAD^{tree}                                        # e3690c10974b...
+git am ../ours-branch/ours/*.patch                               # 28 patches (0001-0028)
+git rev-parse HEAD^{tree}                                        # 2f19432eae76...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
@@ -67,7 +67,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `e3690c10974b`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `2f19432eae76`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -166,6 +166,7 @@ results for several engines on R9700 cards with its own runner.
 | 0025 | **Opt-in per-request n-gram draft gate and draft step log**<br>With `ngram-mod` next to the MTP drafter, `LLAMA_SPEC_NGRAM_GATE=1` verifies an n-gram draft only while n-gram drafts have been beating MTP for this request: each draft is scored as tokens per verify time against the measured MTP rate (EMA, closed after two losses in a row). Skipped drafts are scored against the tokens generated afterwards, so the gate reopens without paying a verify. Active while one sequence is drafting. `LLAMA_SPEC_STEPLOG=1` logs one line per accepted draft. Both default off | `LLAMA_SPEC_NGRAM_GATE=1`, `LLAMA_SPEC_STEPLOG=1`: on |
 | 0026 | **Recurrent rollback window sized for ngram-mod drafts**<br>On hybrid recurrent models an ngram-mod draft longer than the rollback window (sized from the MTP n-max) made the server save a host checkpoint of the recurrent state before every such verify and restore + replay it on a partial accept. The window now also covers the ngram-mod draft length, capped before the context is created at the MoE verify band - 1, below the ubatch, and not widened when ngram-mod drafts cannot be that short. Flash-Next 2 x R9700: a 15-token verify 77.5 -> 47.6 ms. Output unchanged for a given draft length | none (applies when ngram-mod is enabled with a model drafter) |
 | 0027 | **kv park: check for an already compact sequence with one pass over the cell arrays**<br>Since r540 the solo slot is compacted on every request launch (unified KV). Usually the sequence already sits in cells [0, n) in position order, but `can_compact`, `seq_compact` and the hybrid `attn_idx_in_step` each walked the set of (position, cell) pairs to find that out, about eight walks per launch on a hybrid model with an indexer cache: ~95 ms per request at 245K context before the prompt is evaluated. `llama_kv_cells::seq_is_compact` checks the same layout in one pass over the cell arrays (every cell in [0, n) non-empty, holding only this sequence, positions strictly increasing); the three callers return early on it with the result the walks would give, and any other layout takes the old path. Nothing moves or changes value. Flash-Next time to first token outside prompt eval 62 -> 20 ms at 128K, 125 -> 38 ms at 240K<br>- hybrid: `seq_compact` leaves the pool layout and the derived pool rows alone when both caches are already compact, and a state restore that rewrites cells drops the derived pool rows itself (they stayed valid over the old contents; the per-launch drop had hidden that for a solo slot only) | none |
+| 0028 | **Muse Glimmer sandwich norms: post norm + residual + next input norm in one launch**<br>Muse Glimmer's post-attention and post-FFN norms (RMS_NORM MUL ADD) are each followed by the next input norm (RMS_NORM MUL) whose output feeds a quantized GEMV. `rms_norm_post_pre_f32` does both in one launch (decode and the speculative verify band, up to 8 rows); each half is the code of the launch it replaces, so the outputs and the Q8_1 rows are bit-identical. On by default on RDNA3_0 and RDNA4 (bit-compared there). Muse-Glimmer-1.5-30B UD-Q4_K_XL decode: R9700 +2.2 % (+1.3-1.4 % with the DFlash-2 drafter), 7900 XTX +1.4 to +2.3 %. Never matches on Qwen3.8-Flash-Next, Qwen4-35B-A3B or gemma-4 (their output is unchanged) | `GGML_CUDA_FUSE_NORM_PP=0` |
 
 ## Settings that matter for this series
 
@@ -227,7 +228,17 @@ Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0017 
 `llama-cli -fa on -c 32768`, 256 greedy tokens: decode 128.3 t/s after a short prompt and 118.6 at a 22K prompt; with
 the MTP head 166.3 and 158.1.
 
-## Validation (r566 + 27, 2026-12-18)
+## Validation (r566 + 28, 2026-12-19)
+
+- 0028 is new (the Muse Glimmer sandwich-norm fold); 0001-0027 are unchanged.
+- Production model: 0028 never matches (its census logs no fused chain); greedy and the 4.4K prompt set give the
+  r566 + 27 hashes; 0 faults.
+- Muse-Glimmer-1.5-30B UD-Q4_K_XL on one R9700, 0028 on vs off: logits, greedy chat hashes, DFlash-2 acceptance and
+  a 2K-context depth test identical. Qwen4-35B-A3B (with its MTP head) and gemma-4-26B never match; hashes unchanged.
+- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
+  from a fresh clone) is tree `2f19432eae76`.
+
+### r566 + 27 (2026-12-18)
 
 - Rebased from r560 onto r566 (same upstream `c4b6890f8`); the 27 patches apply unchanged.
 - r566 makes the DSV4 hyper-connection pre/post kernels round each multiply and add on its own (the release's "exact"
