@@ -21,7 +21,7 @@ GGML_CUDA_ROUTER_TOPK_LOG=1 prints one line when the fold launches (device, expe
  2 files changed, 33 insertions(+), 9 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
-index 308be2a926..4738b979cb 100644
+index 8bc7b67fee..164f0cbbc6 100644
 --- a/ggml/src/ggml-cuda/common-context.cuh
 +++ b/ggml/src/ggml-cuda/common-context.cuh
 @@ -318,7 +318,7 @@ static inline size_t ggml_cuda_fattn_stage_max_bytes() {

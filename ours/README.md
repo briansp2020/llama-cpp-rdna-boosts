@@ -1,29 +1,29 @@
-# ours: our production stack on top of the current rdna-boosts release (r560)
+# ours: our production stack on top of the current rdna-boosts release (r566)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v20-c4b6890f8-r560`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `c4b6890f8` + the
+**Base:** `v20-c4b6890f8-r566`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `c4b6890f8` + the
 release). The patches apply to that release, not to the files beside `ours/` on this branch: a GitHub sync can move
 those to a newer release, and the release tags are not copied to forks.
 
 ```
 git clone -b ours https://github.com/briansp2020/llama-cpp-rdna-boosts ours-branch
-git clone -b v20-c4b6890f8-r560 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
+git clone -b v20-c4b6890f8-r566 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout c4b6890f8
-bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r560 release
+bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r566 release
 git am ../ours-branch/ours/*.patch                               # 27 patches (0001-0027)
-git rev-parse HEAD^{tree}                                        # ac3f3cb05f64...
+git rev-parse HEAD^{tree}                                        # e3690c10974b...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
 *Reproducing it*), `deploy/docker-compose.yaml` (our production compose file, local paths replaced by
 `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
 
-## Performance (r560 + 27, 2026-12-18)
+## Performance (r566 + 27, 2026-12-18)
 
 One 2x R9700 box in the production configuration (see *Reproducing it*): 256K context, 4 slots, MTP speculative
 decoding (draft n-max 3) with ngram-mod drafts (n-max 7, `LLAMA_SPEC_NGRAM_GATE=1`), greedy requests.
@@ -36,18 +36,18 @@ generated tokens over decode time. Mean of 2 runs after 1 warm-up, one slot, one
 
 | depth | PP (t/s) | TTFT (s) | TG (t/s) |
 |---|---|---|---|
-| 0 | 2986 | 0.69 | 145 |
-| 8K | 3186 | 0.64 | 149 |
-| 16K | 3216 | 0.64 | 153 |
-| 24K | 3067 | 0.67 | 161 |
-| 32K | 2877 | 0.71 | 160 |
-| 40K | 3033 | 0.68 | 160 |
-| 48K | 2774 | 0.74 | 158 |
-| 56K | 2746 | 0.75 | 164 |
-| 64K | 2710 | 0.76 | 165 |
-| 128K | 2510 | 0.82 | 148 |
-| 192K | 2422 | 0.85 | 148 |
-| 240K | 2292 | 0.89 | 138 |
+| 0 | 2946 | 0.70 | 135 |
+| 8K | 3187 | 0.64 | 141 |
+| 16K | 3041 | 0.67 | 139 |
+| 24K | 3086 | 0.66 | 156 |
+| 32K | 2881 | 0.71 | 157 |
+| 40K | 3011 | 0.68 | 163 |
+| 48K | 2772 | 0.74 | 156 |
+| 56K | 2840 | 0.72 | 164 |
+| 64K | 2875 | 0.71 | 163 |
+| 128K | 2586 | 0.79 | 148 |
+| 192K | 2379 | 0.86 | 150 |
+| 240K | 2252 | 0.91 | 138 |
 
 TG is draft-assisted and moves with draft acceptance (64-92 % of drafted tokens accepted per depth here) more than with
 depth. Our runner differs from the site's (not public) in three ways: llama-server's native `/completion` with
@@ -67,7 +67,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `ac3f3cb05f64`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `e3690c10974b`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -227,7 +227,23 @@ Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0017 
 `llama-cli -fa on -c 32768`, 256 greedy tokens: decode 128.3 t/s after a short prompt and 118.6 at a 22K prompt; with
 the MTP head 166.3 and 158.1.
 
-## Validation (r560 + 27, 2026-12-18)
+## Validation (r566 + 27, 2026-12-18)
+
+- Rebased from r560 onto r566 (same upstream `c4b6890f8`); the 27 patches apply unchanged.
+- r566 makes the DSV4 hyper-connection pre/post kernels round each multiply and add on its own (the release's "exact"
+  change). That moves the production model's output: greedy, the 4.4K prompt set, mid prefill and both depth texts
+  give new hashes; the 256K needle is still 6,358; full-logit KLD 0.0108 against r560 + 27 (same top token 96.9 %,
+  PPL 2.5557 vs 2.5522 +/- 0.04); 0 faults. The same 27 patches on r565 reproduce every r560 + 27 hash, so the move
+  is r566's, not the rebase's.
+- Qwen4-35B-A3B (Q4_K_M) changes output with r566 as well; the stock r566 build moves the same way (its long-prompt
+  hash equals ours).
+- Inkling-2-Mini (plain and DSpark) equals r560 + 27. Validation suites (7-model comparison against the stock release,
+  one-GPU production configuration, `-sm layer` and `-sm tensor`): 0 faults; only the hyper-connection models' hashes
+  differ. Depth curve: within the run-to-run spread of r560 + 27 (one run each). No stress run.
+- `deploy/Dockerfile` was not rebuilt from scratch for r566; the source it builds (release tag + `apply-all.sh` +
+  `git am`, from a fresh clone) is tree `e3690c10974b`.
+
+### r560 + 27 (2026-12-18)
 
 - Rebased from r551 onto r560 (same upstream `c4b6890f8`), still 27 patches. r553 took 0011's int32 accumulator bias
   for RDNA4; 0011 keeps it on RDNA3 too. Since r557 the routed MMB launcher passes its destination to the ids helper

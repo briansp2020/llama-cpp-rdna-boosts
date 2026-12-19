@@ -75,7 +75,8 @@ kernel.  **Do not re-add any of it** (§13, `benchmarks/2026-11-01-host-expert-d
 | `MOE_HOST_TIER` | unset | diagnostic | `pool` / `tensor` force the host-expert tier for an A/B; unset = the policy chooses. |
 | `MOE_HOST_POOL_COLD_MULTIDEV` | **`1`** | kill-switch | A pool-resident expert is read in place by a device kernel at any device count.  `0` restores the single-device/single-slice restriction (the A/B arm); it also turns off the `GGML_MOE_DEVREMAP` pool cold source with it. |
 | `LLAMA_HOST_MASTER_PINNED` | unset | A/B only | Force the pinned master even with `--host-experts pool` — the control arm. |
-| `MOE_HOST_POOL_ALLOC` | **`thp`** | kill-switch / A/B | The pool's memory type: `thp` = an anonymous `mmap` + `MADV_HUGEPAGE` region pinned **after** the mirror is filled, released with `cudaHostUnregister` + `munmap` (pinning is ~ms, and no zero page is pinned per 4 KiB page the fill overwrites).  `portable` = `cudaHostAlloc(Portable\|Mapped)`; `plain` = `cudaMallocHost`; `mapped` = `cudaHostAllocMapped`.  **`portable` restores the older behaviour**; the `munmap` is load-bearing (`cudaHostUnregister` alone does not give the pages back on this stack). |
+| `MOE_HOST_POOL_ALLOC` | **`thp`** | kill-switch / A/B | The pool's memory type: `thp` = an anonymous `mmap` + `MADV_HUGEPAGE` region pinned **after** the mirror is filled, released with `cudaHostUnregister` + `munmap` (pinning is ~ms, and no zero page is pinned per 4 KiB page the fill overwrites).  Since the issue #556 amendment (block `0012`) every `thp` VMA starts on a 2 MiB boundary and its allocation length is rounded up to a whole 2 MiB, so khugepaged has no non-huge boundary PMD to collapse and does not trigger a KFD SVM invalidation / queue evict-restore (`issue #556`).  `portable` = `cudaHostAlloc(Portable\|Mapped)`; `plain` = `cudaMallocHost`; `mapped` = `cudaHostAllocMapped`.  **`portable` restores the older behaviour**; the `munmap` is load-bearing (`cudaHostUnregister` alone does not give the pages back on this stack). |
+| `MOE_HOST_POOL_KFD_REARM` | **`1`** | kill-switch | A background 0.5 s poll started once a host pool is actually built (Linux + `GGML_USE_HIP` only): `open(\`/dev/kfd\`)` -> `AMDKFD_IOC_CREATE_PROCESS` -> `AMDKFD_IOC_RUNTIME_ENABLE(mode_mask=0)` -> `close()`.  This arms the fresh-KFD-context MES `SET_SHADER_DEBUGGER` state that keeps replayed graphs fast on the `issue #556` shape; it is a no-op where the ioctls are absent (compile time) or the kernel returns ENOTTY/EINVAL/ENOSYS, and `close` frees the 4 KiB proc-ctx BO each cycle (GTT flat).  **Caveat:** the fast state relies on a MES firmware side effect, not a documented API; the durable fix is kernel-side (`archive/work/issue-556-mmproj-speed/README.md` §10).  `0` disables the watchdog and restores the unarmed behaviour (a warm request reads ~48 t/s without `--mmproj`; the fast state decays at khugepaged's scan grid). |
 | `MOE_HOST_POOL_BULK` | **`1`** | kill-switch / A/B | A **mirror** pool (`slots == n_experts`) is filled with one sequential read of the tensor straight from the GGUF (contiguous allocation, expert-major stride).  `0` = the per-slot fill (the A/B arm).  Not applicable to a partial pool. |
 | `MOE_HOST_POOL_PLACEMENT_MODE` | **`dio`** | kill-switch / A/B | The transport of every **placement** read (mirror fill, load-time prewarm, band re-layout): `dio` = O_DIRECT, always, whatever `--load-mode` names, because a placement read is not a cache miss — the pool is not the read buffer, so a buffered `pread` first materialises the whole set in the page cache.  `buffered` = the A/B arm; a platform that refuses O_DIRECT falls back to it with one WARN.  **Placement only — the DEMAND transport is `--load-mode`** (§19), the one switch that deliberately does not follow it. |
 | `MOE_HOST_POOL_PREWARM` | `1` | kill-switch | One-shot slot fill when a pool is built, ranked by the heat prior (then the prefill tally, then expert id).  A placement that would leave less than `_PREWARM_RESERVE_MIB` of `MemAvailable` is **DEFERRED** (slots exist, experts arrive on demand), because pinned memory can never be given back. |
@@ -97,6 +98,7 @@ kernel.  **Do not re-add any of it** (§13, `benchmarks/2026-11-01-host-expert-d
 |---|---|---|---|
 | `GGML_CUDA_SLAB` | **on**; **off on Windows HIP** | kill-switch | `0` disables the slab: the plain `cudaMalloc` path returns, with the pre-slab failure mode (a later wide prefill aborting).  The only up-front opt-out.  **On Windows HIP the default is `0`** (r493, contributor PR #484): arming the movable-boundary slab access-violates inside `amdhip64_7.dll` (`hipMemSetAccess() + 0x3F`, `0xC0000005`, 11.8 s into a host-offloaded load on the reporter's box).  The slab is armed **only** for a host-resident-expert model, so that is exactly the crashing configuration and no other Windows run loses it; the init line names the arm that ran and `GGML_CUDA_SLAB=1` still overrides.  **Since r506 the PEER grant is not attempted at all on Windows HIP** (`hipMemSetAccess` access-violates on a non-owner descriptor, contributor PR #496, `INVARIANTS.md` r506): the slab now grants OWNER access only there, `ggml_cuda_slab_peer_copy_ok()` answers "stage" for every pair and cross-device copies take the pinned-host path.  **Since r515 (contributor PR #500, `INVARIANTS.md` r515) the OWNER grant is measured working** on WDDM, and the default stays `0` for cost instead: a direct `amdhip64_7.dll` probe shows `hipMemCreate(S)` consumes 1x S commit and `hipMemMap(S)` another 1x S commit plus 1x S physical host RAM (and 1x S non-local aperture), so `GGML_CUDA_SLAB=1` there caps each GPU's slab at the remaining devices' fair share of `min(35% TotalPhys, (avail_commit - 4 GiB)/2, avail_phys - 4 GiB)` and logs `capping WDDM VMM slab X -> Y GiB` when it binds; the pinned pool's WDDM cap adds the other devices' mapped slabs (`ggml_cuda_slab_mapped_bytes_other`). |
 | `GGML_CUDA_SLAB_NARROW2` | **on** | **kill-switch** (A/B) | Routes an **auxiliary** context's COMPUTE buffer to a pinned region of its own at the top of the slab's reserved VA instead of the work pool's single narrow base, where it would **alias** the target's view.  Two slots: a **draft** context and a context that **borrows** another's memory (`ctx_memory`).  Chosen from the allocating context's own identity through a **thread-local**.  `0` makes such a context bypass the slab entirely.  A pinned region is charged to the *arena* and it is inert when neither context exists (every default run).  Since r560 an upstream HOP-11 shared-buffer draft (`sched_child`) allocates in its parent's shared compute pool and pins NO narrow-2 region; the pinned region remains for an unshared draft (`LLAMA_SHARE_COMPUTE_BUFFERS=0` or a refused share), and pinning from the parent's shared size was issue #560. |
+| `LLAMA_SHARE_COMPUTE_BUFFERS` | **on**, except a Meta (`-sm tensor`) split since r563 | **kill-switch / A/B** | Upstream HOP-11 draft/target compute-buffer sharing.  `0` gives a child (draft) context its own compute buffer.  A Meta split always declines sharing because the Meta buffer reset callback would bump the shared pool generation on every allocation and disable graph reuse (issue #562, r563); on simple CUDA backends sharing stays on and graph reuse is preserved.  Inert without a child/draft context. |
 | `GGML_CUDA_LOW_FREE_MIB` | `512` | **diagnostic**, kill-switch | Warn once per device when an allocation leaves less free VRAM than this (`0` disables).  Nothing is refused — it is the number a "slow"/"aborted" report is missing, including the run's free-VRAM low-water mark.  Skipped while the slab is armed. |
 | `GGML_CUDA_WDDM_FREE` | **on** (Windows only) | **kill-switch** | `cudaMemGetInfo` returns the smaller of HIP's free figure and the adapter's **WDDM** figure, i.e. every process on the card, so the slab, the cache sizing, `--fit` and `GGML_CUDA_MIN_FREE_MIB` see what another process holds.  `0` keeps HIP's figures.  Inert off Windows. |
 | `GGML_CUDA_POOL_WIDE` | **on** | kill-switch | While the wide (prefill) band is armed, the legacy workspace pool serves its **large** temporaries from the slab's wide-phase auxiliary region instead of caching them outside the slab.  `0` keeps every pool allocation outside. |
@@ -394,12 +396,12 @@ to match.
 | `GGML_CUDA_GRAPH_MEM_GEN` | on | kill-switch | `0` disables the per-device graph memory generation: a graph that captured pool temporary / FA-staging / H2D-ring memory freed since is otherwise recaptured. |
 | `GGML_CUDA_Q8_1_ARENA_FREE_OLD` | off | kill-switch (**opt-in**) | `1` restores the immediate `cudaFree` of a grown-out Q8_1 input arena.  Captured graphs keep pointers into it, so this reintroduces the `quantize_q8_1` page fault. |
 | `GGML_CUDA_BF16_SRC1_CACHE` | on | kill-switch | `0` disables the per-graph reuse of the BF16 copy of a shared F32 src1 across the qwen4exp hc-mixer cuBLAS BF16 GEMMs (prefill only).  Bit-identical either way. |
-| `GGML_CUDA_HC_POST_RMS` | **on** | kill-switch | Fuses the qwen4exp prefill chain `DSV4_HC_POST -> RMS_NORM -> MUL(gamma)` into one launch, computing the hc_post sum with the hc_post kernel's own statements and then the norm's own reduction.  Bit-identical to the three ops.  Only reachable under a Meta device and only at prefill width; stands down under `GGML_CUDA_RMS_NORM_VEC=1` and on an aliasing window.  Gate `scripts/gate-prefill-logits.sh --sm tensor` + `scripts/gate-hc-fusions.sh`. |
-| `GGML_CUDA_HC_POST_RMS_DEBUG` | off | **diagnostic** | `1` logs one `fused=1` / `declined=<reason>` line per candidate node at INFO, which is how a gate proves the fusion is live instead of assuming it. |
+| `GGML_CUDA_HC_POST_RMS` | **on** | kill-switch | Fuses the qwen4exp prefill chain `DSV4_HC_POST -> RMS_NORM -> MUL(gamma)` into one launch, computing the hc_post sum with the hc_post kernel's own statements (explicit RN mul/add since r566, matching the unfused chain) and then the norm's own reduction.  Bit-identical to the three ops.  Reachable with the DSV4_HC_POST op in the graph (the Meta/tensor-split default, or `LLAMA_FUSED_DSV4_HC_POST=1`) and only at prefill width; since r566 the post+rms matcher takes priority over the standalone post fold when this window follows, so it fires by default and the standalone fold no longer pre-empts it; stands down under `GGML_CUDA_RMS_NORM_VEC=1` and on an aliasing window.  Gate `scripts/gate-prefill-logits.sh --sm tensor` + `scripts/gate-hc-fusions.sh` (which includes the `GGML_CUDA_HC_POST_RMS_DEBUG=1` census, silent under `GGML_CUDA_HC_POST_RMS=0`). |
+| `GGML_CUDA_HC_POST_RMS_DEBUG` | off | **diagnostic** | `1` logs one `fused=1` / `declined=<reason>` line per candidate node at INFO, which is how a gate proves the fusion is live instead of assuming it.  Since r566 the gate's forced-POST arm counts `fused=1` lines on both split states (834 tensor / 273 layer on gfx1201). |
 | `GGML_CUDA_BF16_PRODUCER` | **on** | kill-switch / diagnostic | Lets the qwen4exp prefill producers of the BF16 GEMM activations write the RNE BF16 copy of their output in the same pass, so the GEMM skips its own conversion.  The F32 output is always written too.  `0` disables both producers; `2` is a debug mode that re-converts every cache hit and compares element by element (it allocates and synchronises, so never time it).  Same gate conditions as the GEMM lookup, so decode is untouched. |
 | `LLAMA_HC_PIN_BLOCK_OUT` | off | kill-switch (**opt-in**) | `1` restores pinning every qwen4exp layer's `block_out` as a prefill graph output (costs ~1.9 GiB of the `-ub 2048` compute buffer). |
 | `LLAMA_HC_MIX_PLANAR` | on | kill-switch | `0` restores the interleaved HC_MIX output instead of the planar layout (both CUDA ops, BF16 and Q8_0).  Byte-identical either way. |
-| `LLAMA_HC_MIX_Q6K` | **on** | kill-switch | `0` keeps the unfused hc chain for a Q8_0-down / Q6_K-up `GGML_OP_HC_MIX` (Qwen4-35B-A3B UD-IQ4_XS; `build_hc_mix` checks the low-rank-256 shape and both hc weights in a non-host buffer).  A Q6_K up always takes the rows8 kernel, so the Q8_0 A/B knobs (`GGML_CUDA_HC_MIX_PREQ`, `_UP_PRELOAD`, `_UP_FUSE`, `_UP_ROWS`) do not apply to it.  §59. |
+| `LLAMA_HC_MIX_Q6K` | **on** (r564 exact path) | kill-switch | The default is the **bit-identical** exact fused Q6_K mixer (0.000000 / 100.000 % vs the chain on gfx1201, gfx1100 and gfx1151); `0` keeps the unfused hc chain for the Q8_0-down / Q6_K-up `GGML_OP_HC_MIX` (Qwen4-35B-A3B UD-IQ4_XS; `build_hc_mix` checks the low-rank-256 shape, Q8_0-or-null inject and both hc weights in a non-host buffer).  A Q6_K up always takes the rows8 kernel, so the Q8_0 A/B knobs (`GGML_CUDA_HC_MIX_PREQ`, `_UP_PRELOAD`, `_UP_FUSE`, `_UP_ROWS`) do not apply to it.  §59. |
 | `LLAMA_CONV_TAIL_CONT` | off | kill-switch (**opt-in**) | `1` restores the `cont` + `cpy` conv-state tail copy instead of the direct strided 2D memcpy. |
 | `LLAMA_SHARE_SLOT_REV` | **on** | kill-switch | The conv-state store's rollback index is built once per graph per device and each conv layer takes its tail as a view; `0` restores upstream's per-layer chain (3 nodes and 3 launches per conv layer per graph).  Bit-identical.  The cost it removes is per **launch**, so it is worth most where a launch is expensive (`GGML_CUDA_DISABLE_GRAPHS=1`, Windows).  Gate `scripts/gate-slot-rev-share.sh`. |
 | `GGML_CUDA_ASYNC_INPUT` | **on** | **kill-switch** | Async graph-input uploads: a `set_tensor` of ≤ 1 MiB into a COMPUTE buffer stages through a per-device 16 MiB pinned ring with a done-event ordering, so the host does not block on every copy; any setup failure falls back to the synchronous path.  `=0` also restores the pre-r90 direct copy from the caller's pointer for the two `set_tensor_*_async` paths.  The ring snapshots through a pinned buffer **unconditionally** — the pre-r90 defect was a copy from a CPU split's output that the next ubatch rewrote.  The 1 MiB limit is `GGML_BACKEND_ASYNC_SNAPSHOT_MAX`, and the scheduler gates its own async path on the same value (§2). |
@@ -2352,14 +2354,23 @@ own bytes; a hit is only a hit when those bytes match.  `=1` therefore measures 
 *tensor's* state next to a *different* tensor's bytes -- a defect that no text arm can see on a single shape, and that
 the LRU's 8 versions can hide until a run crosses one.
 
-## 53. The routed-expert k-quant GEMMs (`GGML_CUDA_DISABLE_MOE_KQ_GEMM`, `GGML_CUDA_MOE_KQ_GEMM_CHECK`, `GGML_CUDA_MOE_KQ_CENSUS`, `GGML_CUDA_MOE_KQ_F16`, `GGML_CUDA_MOE_KQ_F16_GLU`, `GGML_CUDA_MOE_KQ_F16_IQ`, `GGML_CUDA_MOE_KQ_F16_J64`, `GGML_CUDA_MOE_KQ_I8_IQ`) — blocks `0006`/`0012`/`0014`/`0016`, r480, r494, r505, r516, r555
+## 53. The routed-expert k-quant GEMMs (`GGML_CUDA_DISABLE_MOE_KQ_GEMM`, `GGML_CUDA_MOE_KQ_GEMM_CHECK`, `GGML_CUDA_MOE_KQ_CENSUS`, `GGML_CUDA_MOE_KQ_F16`, `GGML_CUDA_MOE_KQ_F16_GLU`, `GGML_CUDA_MOE_KQ_F16_IQ`, `GGML_CUDA_MOE_KQ_F16_J64`, `GGML_CUDA_MOE_KQ_I8_IQ`) — blocks `0006`/`0012`/`0014`/`0016`, r480, r494, r505, r516, r555, r565
 
 The routed expert matrices of a k-quant MoE (`MUL_MAT_ID` over Q4_K / Q5_K experts) leave the routed-compact MMQ
-kernel on RDNA4 for a dedicated GEMM.  **Three paths live here, and they are different kinds of change**:
+kernel on RDNA4 for a dedicated GEMM.  **The exact and f16 paths live here, and they are different kinds of change**:
 
+* the **exact INT8-WMMA k-quant** path (`mmq-moe-kq-f16.cu`, `mkqk_*`, r565) is **default ON** on RDNA4 for routed
+  Q4_K / Q5_K / Q6_K experts: the exact `quantize_mmq_q8_1` activation quantization (DS4 half2 `(d, sum)` for
+  Q4_K/Q5_K, D4 float `d` for Q6_K), register-resident integer weight codes and exact half2 scale pairs, the MMQ
+  accumulation order, `v_wmma_i32_16x16x16_iu8`, J=32/J=64 non-GLU tiles and fused gate+up+SwiGLU.  It is
+  **bit-identical** to the exact chain (confident Qwen4 UD-Q4_K_XL and all-Q6_K Qwen3.6-35B-A3B points: mean KLD
+  **0.000000 / 100.000 %**; greedy text, width probe and `MUL_MAT_ID` identical), and replaces both the in-mmq int8
+  kernel for Q4_K/Q5_K and routed MMQ for Q6_K on its accepted shapes.  `GGML_CUDA_DISABLE_MOE_KQ_GEMM=1` turns it
+  off and restores stock routed MMQ for every k-quant (and also disables the in-mmq int8 kernel);
+  `GGML_CUDA_MOE_KQ_GEMM_CHECK=1` turns the early path off so the old Q4_K/Q5_K bit-for-bit checker runs.
 * the **int8** kernel (`mmq-moe-kq.cu`, PR #477, r480) is the same arithmetic and the same roundings in the same order,
-  so it is **bit-identical** to the MMQ dispatch it replaces, and it has been on by default since r480.  It is a dispatch
-  decision, not a numerics decision.
+  so it is **bit-identical** to the MMQ dispatch it replaces.  It remains the fallback for the shapes the early exact
+  path declines (J != 32, Q6_K, in-place expert source, etc.).  It is a dispatch decision, not a numerics decision.
 * the **f16** kernel (`mmq-moe-kq-f16.cu`, contributor PR #477's opt-in variant, default-on at r494 after
   contributor PR #486's occupancy work — single-buffered `ytile` LDS, the `has_t1` skip, and the fused gate+up+SwiGLU —
   and **opt-in again since r555**, `GGML_CUDA_MOE_KQ_F16=1`) takes all three types (Q4_K / Q5_K / Q6_K) **before** the
@@ -2373,9 +2384,11 @@ kernel on RDNA4 for a dedicated GEMM.  **Three paths live here, and they are dif
   The r494 direction evidence is retained: against a BF16 reference of Qwen4-35B-A3B the f16 arm reads KLD 0.015559 /
   96.053 % vs the int8 arm's 0.016493 / 96.029 % (0.00093 closer to BF16 at the same tokenised point, PPL 2.0089 vs
   2.0085 against BF16 2.0061), consistent with the construction argument; but a path over the exact-fallback limits is
-  never a default.  Since r555 the default is the exact chain again (int8 kernel for Q4_K / Q5_K, MMQ for Q6_K); the
-  opt-in arm keeps the fused gate+up+SwiGLU and measured +8.8 % pp512 / +8.6 % pp2048 at 2 devices (decode flat), and
-  the gate for it is `gate-prefill-logits.sh --candidate-env "GGML_CUDA_MOE_KQ_F16=1"` against a default base.
+  never a default.  Since r565 the default for Q4_K / Q5_K / Q6_K is the exact INT8-WMMA k-quant path above (the
+  r555/v565 exact-chain fallback under `GGML_CUDA_DISABLE_MOE_KQ_GEMM=1` is stock routed MMQ); the opt-in f16 arm
+  keeps the fused gate+up+SwiGLU and measured +8.8 % pp512 / +8.6 % pp2048 at 2 devices (decode flat) in its r555
+  record, and the gate for it is `gate-prefill-logits.sh --candidate-env "GGML_CUDA_MOE_KQ_F16=1"` against a
+  default base.
 * the **exact-integer INT8-WMMA IQ/Q2_0** path (`mmq-moe-kq-f16.cu`, contributor PR #499, r516) is the third kind:
   it keeps the IQ grid/table codes and the exact MMQ Q8_1 activation quantization, uses RDNA4
   `v_wmma_i32_16x16x16_iu8`, the MMQ accumulation order `((float) iacc * ws) * yda`, and the fused gate+up+SwiGLU
@@ -2391,21 +2404,23 @@ against the kernel it replaces.
 
 | variable | default | what it does |
 |---|---|---|
-| `GGML_CUDA_DISABLE_MOE_KQ_GEMM` | unset (= on) | `=1` makes every routed-expert Q4_K / Q5_K launch keep `mul_mat_q_routed_compact`, i.e. the pre-r480 path.  The A/B arm for `scripts/gate-prefill-logits.sh --ab`.  Output is identical either way, so this is a **timing** arm: judge it with a prefill benchmark, never with text. |
-| `GGML_CUDA_MOE_KQ_GEMM_CHECK` | unset (= off) | `=1` runs MMQ, then the new kernel into a NaN-filled copy of `dst`, and counts the values that differ bit for bit, per launch.  A log line per call for the first 8 calls, for every call with a difference and for every 200th (`MOE_KQ_GEMM_CHECK: call N, type q4_K, rows R, nkb K: D of T values differ bit for bit`).  Only the columns an expert writes are compared; the slots no expert writes are counted and reported, not compared.  **Slow** — a gate/diagnostic arm only. |
-| `GGML_CUDA_MOE_KQ_CENSUS` | unset (= off) | `=1` logs one `MOE_KQ_CENSUS dev=N int8=… mmq_j=… mmq_q4=… mmq_in_place=… mmq_other=… f16=… f16_declined=… f16_glu=…` line per device when the context is freed: the launches the int8 kernel took, and why it left the rest to MMQ (`J != 32`, Q4 activations, an in-place expert source, Q6_K, another arch, more than one sample), the f16 kernel's taken/declined counts (the `f16`/`f16_declined`/`f16_glu` counters cover both the f16 path and the exact INT8-WMMA IQ/Q2_0 path), and `f16_glu` — the launches that took the fused `{gate, up, SwiGLU}` triple.  Host-side counts, so a replayed graph adds nothing.  **This is the non-vacuity check for every arm above, and `f16_glu` is the only oracle for the triple fusion**: the fusion is value-neutral, so a text or KLD arm cannot see whether it ran. |
-| `GGML_CUDA_MOE_KQ_F16` | unset (= **off** since r555) | `=1` **opts in** to the f16 WMMA path for routed Q4_K / Q5_K / Q6_K experts (and the fused gate+up+SwiGLU where its shape matches); unset/`=0` leaves the exact chain: the bit-identical int8 kernel (`mmq-moe-kq.cu`) for Q4_K / Q5_K and routed MMQ for Q6_K.  The two arms are NOT bit-identical (f16 rounds weights and activations to f16), so the change is judged by the KLD limits on a point that reaches the routed GEMM at a confident PPL: the r555 confident point reads mean KLD 0.007674 / same-top-p 97.434 % and the all-Q6_K point 0.020436 / 97.886 % (both FAIL), which is why the default is off.  The r494 four-hunk purity (0.000000 / 100.000 %) and its flip A/B (0.024373 / 94.941 % at base PPL 8.04) are the same kernel measured in two switch states: the four hunks are bit-identical in both configurations, and the value change is the switch's own.  Since r555 this switch does NOT disable the exact INT8-WMMA IQ path (that is `GGML_CUDA_MOE_KQ_I8_IQ=0`).  The census gains `f16` (calls taken, both paths) and `f16_declined`. |
+| `GGML_CUDA_DISABLE_MOE_KQ_GEMM` | unset (= on) | `=1` makes every routed-expert k-quant (Q4_K / Q5_K / Q6_K) launch keep the exact routed MMQ chain: it disables both the default exact INT8-WMMA early path and the in-mmq int8 kernel (`mmq-moe-kq.cu`), i.e. the pre-r480 path.  The A/B arm for `scripts/gate-prefill-logits.sh --ab`.  Output is identical either way, so this is a **timing** arm: judge it with a prefill benchmark, never with text. |
+| `GGML_CUDA_MOE_KQ_GEMM_CHECK` | unset (= off) | `=1` disables the early exact INT8-WMMA k-quant path, runs MMQ, then the in-mmq int8 kernel (`mmq-moe-kq.cu`, Q4_K / Q5_K) into a NaN-filled copy of `dst`, and counts the values that differ bit for bit, per launch.  A log line per call for the first 8 calls, for every call with a difference and for every 200th (`MOE_KQ_GEMM_CHECK: call N, type q4_K, rows R, nkb K: D of T values differ bit for bit`).  Only the columns an expert writes are compared; the slots no expert writes are counted and reported, not compared.  **Slow** — a gate/diagnostic arm only. |
+| `GGML_CUDA_MOE_KQ_CENSUS` | unset (= off) | `=1` logs one `MOE_KQ_CENSUS dev=N int8=… mmq_j=… mmq_q4=… mmq_in_place=… mmq_other=… f16=… f16_declined=… f16_glu=…` line per device when the context is freed: the launches the int8 kernel took, and why it left the rest to MMQ (`J != 32`, Q4 activations, an in-place expert source, Q6_K, another arch, more than one sample), the early WMMA path's taken/declined counts (the `f16`/`f16_declined`/`f16_glu` counters cover the exact INT8-WMMA k-quant path, the f16 k-quant path and the exact/f16 IQ/Q2_0 paths; on Qwen4 UD-Q4_K_XL default they read `f16=126/108 f16_declined=0 f16_glu=63/54 int8=0` over dev0/dev1), and `f16_glu` — the launches that took the fused `{gate, up, SwiGLU}` triple.  Host-side counts, so a replayed graph adds nothing.  **This is the non-vacuity check for every arm above, and `f16_glu` is the only oracle for the triple fusion**: the fusion is value-neutral, so a text or KLD arm cannot see whether it ran. |
+| `GGML_CUDA_MOE_KQ_F16` | unset (= **off** since r555) | `=1` **opts in** to the old divergent f16 WMMA path for routed Q4_K / Q5_K / Q6_K experts (and the fused gate+up+SwiGLU where its shape matches).  Unset/`=0` uses the default exact INT8-WMMA k-quant path since r565 (Q4_K / Q5_K / Q6_K); to restore the stock routed MMQ chain use `GGML_CUDA_DISABLE_MOE_KQ_GEMM=1`.  The two arms are NOT bit-identical (f16 rounds weights and activations to f16), so the change is judged by the KLD limits on a point that reaches the routed GEMM at a confident PPL: the r555 confident point reads mean KLD 0.007674 / same-top-p 97.434 % and the all-Q6_K point 0.020436 / 97.886 % (both FAIL), which is why the default is off.  The r494 four-hunk purity (0.000000 / 100.000 %) and its flip A/B (0.024373 / 94.941 % at base PPL 8.04) are the same kernel measured in two switch states: the four hunks are bit-identical in both configurations, and the value change is the switch's own.  Since r555 this switch does NOT disable the exact INT8-WMMA k-quant or IQ paths.  The census `f16`/`f16_declined` counters cover both the f16 arm and the exact early paths. |
 | `GGML_CUDA_MOE_KQ_F16_GLU` | unset (= on) | `=0` turns off the triple fusion `{MUL_MAT_ID(gate), MUL_MAT_ID(up), GLU(SwiGLU)}`: the gate and up GEMMs still run on the routed WMMA kernel (opt-in f16 or the default-on exact INT8-WMMA IQ path), and the GLU node is left in the graph for the ordinary (or `swiglu->down` folded) path.  The fused kernel reads the activation rows into LDS once per K-block, overlaps the two weight fetches against each other's WMMA loops, and applies `silu(gate) * up` in registers at write-back using `ggml_cuda_op_silu_single`'s own formula, so it is **bit-identical** to the unfused chain (measured: one greedy text across `=1`/`=0` on Qwen4-35B-A3B, 2 devices).  Value-neutral, therefore the `f16_glu` census is its gate, not the text. |
 | `GGML_CUDA_MOE_KQ_F16_IQ` | unset (= **off**) | **`=1` OPTS IN** to the f16 WMMA path for `IQ2_S` / `IQ3_XXS` / `IQ3_S` / `IQ4_XS` / `IQ4_NL` / `Q2_0` routed experts (contributor PR #495, r505).  Opt-in and *never* a default, for the `GGML_CUDA_MMB_FP8` reason: it exceeds the prefill-logit limits — mean KLD **0.022948** / same-top-p **96.235 %** against the int8 arm on `Qwen3.8-Flash-Next GSQ-RCO-IQ3_S` (3 devices `-sm layer`, ctx 512, 5120 scored tokens, `ROCBLAS_USE_HIPBLASLT=0`; limit 0.005 / 98.0 %).  The r494 direction argument does **not** transfer: MMQ keeps the IQ codes exact and quantizes only the activation, while this kernel rounds the dequantized weight *and* the activation to f16, and the PPL point reads 2.7355 ± 0.0529 against 2.7238 ± 0.0525 — no closer to the reference.  What it buys: **+12.9 % pp4096 at `-ub 2048`** and **+25.4 %** at the tool's default ubatch on that file, decode flat; every other weight type is bit-identical (the arm is inert outside the six layouts), and with it unset the six IQ layouts keep their default path (the exact INT8-WMMA IQ path unless `GGML_CUDA_MOE_KQ_I8_IQ=0` restores stock MMQ).  The cost record and the arms are `benchmarks/r505-iq-moe-kq-f16-optin.md`; the op oracle is `test-backend-ops -o MUL_MAT_ID -p type_a=iq*` (r505 added the 8-expert cases IQ2_S and IQ3_XXS never had, so it is not vacuous for them).  At r516 `=1` still takes precedence over the default-on exact INT8-WMMA IQ path (`GGML_CUDA_MOE_KQ_I8_IQ`). |
 | `GGML_CUDA_MOE_KQ_I8_IQ` | unset (= **on** since r516) | `=0` restores stock MMQ for `IQ2_S` / `IQ3_XXS` / `IQ3_S` / `IQ4_XS` / `IQ4_NL` / `Q2_0` routed experts (contributor PR #499, r516).  The exact-integer Q8_1 x integer-code `v_wmma_i32_16x16x16_iu8` path in `mmq-moe-kq-f16.cu` with the fused gate+up+SwiGLU and J=32/J=64 tiles; **on by default** because it is bit-identical to stock MMQ on the delivery's prefill-logit gate (mean KLD **0.000000** / same-top-p **100.000 %** against `GGML_CUDA_MOE_KQ_I8_IQ=0` on `Qwen3.8-Flash-Next GSQ-RCO-IQ3_S`, 3 devices `-sm layer`, both J=32 ctx 512 / 4 chunks and J=64 ctx 2048 / 2 chunks, `ROCBLAS_USE_HIPBLASLT=0`; re-checked same-tree at r555 at ctx 2048 / 2 chunks: 0.000000 / 100.000 % with `f16=68/64/60 f16_glu=34/32/30` across the three devices) and one same-seed greedy text across all switch arms, while measuring **+24.6 % pp4096 at `-ub 512`** and **+9.7 % at `-ub 2048`** (decode flat) on that file.  The A/B arm is `scripts/gate-prefill-logits.sh --ab "GGML_CUDA_MOE_KQ_I8_IQ=0"`; since r555 it is independent of `GGML_CUDA_MOE_KQ_F16` (which defaults OFF and no longer disables this path); the census `f16`/`f16_glu` counters are its non-vacuity oracle (measured `f16=94`, `f16_glu=47` over 3 devices for a short prompt on that model).  The op oracle is `test-backend-ops -o MUL_MAT_ID` over all six IQ/Q2_0 layouts (255/255); the record is `benchmarks/2026-12-14-pr499-iq-moe-i8.md`. |
-| `GGML_CUDA_MOE_KQ_F16_J64` | unset (= on, **inside the IQ arms**) | `=0` keeps the IQ arm on the `J = 32` tiles and never launches the `J = 64` 4+4 warp-split fused kernel (IQ256 types) or the `J = 64` down kernel (IQ4_NL / Q2_0), which are taken above 24 tokens per expert on average.  The tiling reorders nothing (each output accumulates over K in the same order), so the two arms are **bit-identical** (one greedy hash) and there is no census for the choice: its oracle is that the arm **moves the rate** (+2.2 % pp4096 at `-ub 2048`, and nothing at a ubatch where the threshold is never crossed).  `=0` applies to the exact INT8-WMMA IQ path too. |
+| `GGML_CUDA_MOE_KQ_F16_J64` | unset (= on) | `=0` keeps the IQ arms and the exact INT8-WMMA k-quant non-GLU arm on the `J = 32` tiles and never launches the `J = 64` 4+4 warp-split fused kernel (IQ256 types), the `J = 64` IQ down kernel (IQ4_NL / Q2_0), or the `J = 64` exact k-quant non-GLU tile, which are taken above 24 tokens per expert on average.  The exact k-quant fused gate+up+SwiGLU kernel always uses J=32.  The tiling reorders nothing (each output accumulates over K in the same order), so the two arms are **bit-identical** (one greedy hash) and there is no census for the choice: its oracle is that the arm **moves the rate** (+2.2 % pp4096 at `-ub 2048`, and nothing at a ubatch where the threshold is never crossed).  `=0` applies to the exact INT8-WMMA IQ path too. |
 
-**What leaves the launch to MMQ, and why there is no switch for it.**  Q6_K always declines the int8 kernel: that
-variant measured 2.27-2.37x **slower** than MMQ's routed kernel on every launch it took (`rocprofv3
---kernel-trace`: 2.76 ms against 1.16 ms on Qwen4-35B-A3B UD-Q4_K_XL, 2.85 against 1.26 on Qwen3.6-35B-A3B Q4_K_M),
-and on a model that mixes enough Q6_K experts it turned the change's net prefill effect negative (-3.9 % on the Qwen4
-shape, `WORKLOG.md` 261211.005).  The f16 kernel does handle Q6_K.  The int8 kernel also declines an in-place expert
-source, more than one sample, a non-RDNA4 device and a CUDA (non-HIP) pass of a hybrid build, where the TU is a stub.
+**What leaves the launch to MMQ, and why there is no switch for it.**  With the exact early path disabled
+(`GGML_CUDA_DISABLE_MOE_KQ_GEMM=1`) the fallback is stock routed MMQ for Q4_K / Q5_K / Q6_K; the old in-mmq int8
+kernel (`mmq-moe-kq.cu`) still declines Q6_K (that variant measured 2.27-2.37x **slower** than MMQ's routed kernel on
+every launch it took, `rocprofv3 --kernel-trace`: 2.76 ms against 1.16 ms on Qwen4-35B-A3B UD-Q4_K_XL, 2.85 against
+1.26 on Qwen3.6-35B-A3B Q4_K_M; it turned the change's net prefill effect negative, -3.9 % on the Qwen4 shape,
+`WORKLOG.md` 261211.005), an in-place expert source, more than one sample, a non-RDNA4 device and a CUDA (non-HIP) pass
+of a hybrid build, where the TU is a stub.  The exact early path (k-quant and IQ) is RDNA4-only and declines a
+non-RDNA4 device, a CUDA pass, an in-place expert source and shapes it cannot serve (the caller keeps MMQ for those).
 
 ---
 
@@ -2590,7 +2605,7 @@ must not lose more than 5 %.  A build with no census line at all is the pre-chan
 rebuilding without the change); a build with the census whose arm never reaches cuBLAS is a SKIP, never a vacuous
 pass.
 
-## 59. The Q6_K hc-up fused mixer and the RDNA3_0 Q6_K short-K mmvq block (contributor PR #516, register @briansp2020) — blocks `0003` / `0010` / `0012`, r514
+## 59. The Q6_K hc-up fused mixer and the RDNA3_0 Q6_K short-K mmvq block (contributor PR #516, register @briansp2020) — blocks `0003` / `0010` / `0012`, r514; **exact default-on at r564**
 
 **What it is.**  Qwen4-35B-A3B `UD-IQ4_XS` stores `hc_attn_up` / `hc_ffn_up` as **Q6_K** (256 x 8192) beside a Q8_0
 `hc_*_down_inject`, so the fused hc mixer (which admitted only Q8_0 or BF16 up weights) fell back to the unfused chain
@@ -2601,44 +2616,90 @@ a Q6_K row is at most two super-blocks, so the 8-warp ksplit block leaves warps 
 K = 512: lanes 0..31) and they only added +0.0f: the output is **bit-identical at every width** (W = 1..8 probe
 maxdiff 0, identical same-seed greedy text on Qwen4 UD-IQ4_XS and Qwen3.6 UD-IQ3_S, gfx1100), and the 256 x 8192
 launch drops 20.7 -> 3.9 us on gfx1100.  K is a weight dimension, so decode and verify take one arm.
-* **blocks `0010` / `0012`** — the fused hc mixer takes a Q6_K up at low rank 256 (`hc_mix_up_collapse_q8_rows8<NT,
-QV, true>` calls `vec_dot_q6_K_q8_1_vdr2` for items 4g + p and reduces in the 1-warp mmvq order), admitted by
-`build_hc_mix` when both hc weights are in a non-host buffer and the up tensor is contiguous at the rank-256 shape.
-The shared op constructor, `supports_op`, the CUDA/CPU op and the combine+mix matcher all accept the pair with the
-same shape predicate, the **CPU reference has a Q6_K-up branch too** (so every backend stays consistent), and
+* **blocks `0010` / `0012`** — the fused hc mixer takes a Q6_K up at low rank 256, admitted by `build_hc_mix` when
+both hc weights are in a non-host buffer, `w_down_f` is rank 256, the up tensor is contiguous at the rank-256 shape
+and `w_inject_f` is Q8_0 or absent.  The shared op constructor, `supports_op`, the CUDA/CPU op and the combine+mix
+matcher all accept the pair with the same shape predicate, the **CPU reference has a Q6_K-up branch too**, and
 `test-backend-ops -o HC_MIX` / `-o HC_COMBINE_MIX` carry Q6_K-up cases at `nt = 1..8`.
 
-**The fused mixer is a NUMERIC ARM, not a rounding-level no-op.**  It is the same arithmetic class the delivered Q8_0
-fused mixer already runs (0.0226 / 93.9 % vs its own chain on UD-Q4_K_XL).  On UD-IQ4_XS the Q6_K-hc class's own
-divergence from its unfused chain is measured at **ub = 8** (the decode/verify band; prefill at ub > 8 stays the exact
-chain, and the canonical dense-27B prefill point is untouched):
+**r564 (correctness audit A1): the Q6_K fused mixer replays the unfused chain bit for bit and is default ON.**
+The r514 fused Q6_K kernel was its own arithmetic, measured at 0.0225-0.0239 mean KLD / ~93.8 % same-top-p against
+the chain (over the 0.005 / 98.0 % limits).  Disabling it restored `-0.000000 / 100.000 %` but cost ~30-45 % decode;
+the maintainer ruled that loss unacceptable, so the path was made exact instead.  Three independent causes were found
+and fixed in blocks `0010` (CUDA kernel / `ggml.c` / `ggml.h`) and `0012` (`build_hc_mix`):
 
-| arch | mean KLD vs stock r513 | same-top p | PPL stock -> fused | width probe W=1..8 |
-|---|---:|---:|---|---|
-| gfx1201 | 0.022543 ± 0.000498 | 93.817 % | 7.1738 -> 7.2054 | PASS maxdiff 0 |
-| gfx1100 | 0.023572 ± 0.000598 | 93.836 % | 7.2054 -> 7.1888 | PASS maxdiff 0 |
-| gfx1151 | 0.023945 ± 0.000552 | 93.824 % | 7.1932 -> 7.1863 | PASS maxdiff 0 (the r514 probe used `GGML_CUDA_MMQ_FEW_WMMA=0`; r531 deleted the D112 arm, so the stock build is now pure unpinned — §34.2) |
+1. **Down Q8_0 dot split/reduction.**  The chain's `mul_mat_vec_q_ksplit` (`calc_nwarps_weight(Q8_0,...)`) uses
+   per-arch nwarps **RDNA4 = 1, RDNA3_5 = 2, RDNA3_0 = 8** and its per-lane partials + cross-warp reduction order;
+   the r514 down kernel hardcoded 8 warps and reduced in a different order.  `hc_mix_down_dots_exact<NT, NW, BPR>`
+   replays the chain's thread item mapping, sequential K order and reduction order per arch, hoists the weight block
+   load out of the token loop, templates `BPR = 256` (the `hc_dim = 8192` shape) for a compile-time unrolled K loop,
+   and adds prefetch-only leading blocks that warm `w_up` into L2.  All three optimizations preserve every
+   per-thread addition and reduction exactly.
+2. **Q6_K up dot entry point.**  The chain selects `vec_dot_q6_K_q8_1` on RDNA3_5, generic/CUDA builds and under
+   `-DGGML_HIP_Q6K_DENSE_VDR1`, and `vec_dot_q6_K_q8_1_vdr2` on RDNA3_0/RDNA4; the fused rows8 kernel now selects
+   the same entry point per arch/build.
+3. **`DSV4_HC_PRE` FMA contraction (resolved at r566, correctness audit A3).**  With the default
+   `LLAMA_FUSED_DSV4_HC_PRE=1`, the chain collapse contracted `sum += x*g` with an FMA; the fused collapse followed it
+   via `ggml_hc_mix_set_dsv4_pre()` (op param 3, block `0010`).  r566 removed that contraction everywhere: the PRE/POST
+   ops and `dsv4_hc_post_rms_f32` now use explicit RN mul/add (`dsv4_mul_rn`/`dsv4_add_rn`, `norm_mul_rn`/`norm_add_rn`),
+   the `hc_gate_mix` lowering and the hc-mixer collapses are non-contracted, the setter is retired, and the post+rms
+   matcher takes priority over the standalone post fold.  The `QV=false` path (RDNA3_5 / `HC_MIX_PIPE=0`) has
+   `hc_mix_quant_v_exact` mirroring `silu(lo/hc)` + the Q8_1 quantizer.  The Q8_0-up mixer is unchanged (audit A2
+   remains open).
 
-The ub <= 8 point on a Q6_K-hc model is therefore **re-baselined** from r513: mean KLD 0.0225-0.0239 against the
-chain, over the 0.005 / 98 % absolute limits (`GREEDY-PURITY.md` §123).  The `LLAMA_HC_MIX_Q6K=0` arm reads
-0.000000 / 100.000 % and is bit-identical.  `llama-bench -fa 1 -ctk q8_0 -ctv q8_0` (2 reps), base -> PR default ->
-0001-only: gfx1100 102.94 -> 146.31 (+42 %) / 112.84, gfx1201 94.17 -> 119.13 (+27 %) / 94.10, gfx1151 55.26 ->
-60.99 (+10 %) / 55.25; pp128 flat on all three.
+**Historical r514 numeric-arm record (superseded at r564).**  At r514 the same fused Q6_K mixer (default ON) measured
+mean KLD 0.022543 / 93.817 % (gfx1201), 0.023572 / 93.836 % (gfx1100), 0.023945 / 93.824 % (gfx1151) against stock
+r513 at `ub = 8`; `LLAMA_HC_MIX_Q6K=0` read 0.000000 / 100.000 %.  That record is preserved in
+`benchmarks/2026-12-14-hc-mix-q6k-up.md` and `GREEDY-PURITY.md` §123; r564 replaces the arithmetic with the exact
+path while keeping the same default and kill-switch.
+
+**Verified on the r564 folded tree (`5ac4c796127e9cc16e07a71a816d18047348e6e1`, derived tip `4974c59d0`).**
+Reaching point: Qwen4-35B-A3B `UD-IQ4_XS`, `llama-perplexity -c 512 -b 512 -ub 8 --chunks 64 -ngl 99 -fa on -lzm on`,
+`ROCBLAS_USE_HIPBLASLT=0`, base arm the recorded chain logits:
+
+| arch / box | default vs chain (mean KLD / same-top-p) | `LLAMA_HC_MIX_Q6K=0` vs chain | greedy 256 default == off | width probe W=1..8 | `gate-hc-fusions.sh` |
+|---|---|---|---|---|---:|---|
+| gfx1201 (3× R9700, `0,1,2`) | **0.000000 / 100.000 %** | **0.000000 / 100.000 %** | 1064 chars `8e1cc9de1f6b` | PASS, maxdiff 0, halves identical | PASS (`464 1dc9d7654a91`) |
+| gfx1100 (`fingon`, 1 device) | **-0.000000 / 100.000 %** | **-0.000000 / 100.000 %** | 1140 chars `1c3534fdf5f4` | PASS, maxdiff 0, halves identical | PASS (`462 dd4b8b6abb62`) |
+| gfx1151 (`halo`, 1 device) | **-0.000000 / 100.000 %** | **-0.000000 / 100.000 %** | 1186 chars `c3cd95203ee5` | PASS, maxdiff 0, halves identical | PASS (`442 121688d4cf5f`) |
+
+On halo the default `DSV4_HC_PRE=1` matches the chain at pre1 exactly (`0.000000 / 100.000 %`); the pre0-vs-pre1
+difference is the pre-existing A3 numeric arm.  The `gate-hc-fusions.sh` census is non-vacuous on all three arches:
+default prints the `w_up=q6_K` `lowrank256-rows8` line and `LLAMA_HC_MIX_Q6K=0` prints no Q6_K line.  The op oracle
+`test-backend-ops -o HC_MIX -o HC_COMBINE_MIX` passes 23/23 per backend / 4/4 backends on gfx1201 and 23/23 / 2/2 on
+both gfx11 boxes.  Canonical `gate-prefill-logits.sh` **0.000017 / 99.922 %**; `check-shlib-symbols.sh` 16/16;
+`check-gen-docs.sh` OK; `check-gpu-faults.sh` clean; whole-set `all` build rc 0; `validate-set.sh` PASS (strict
+21/21, tree match, closure 0, rung 0 unexplained / 3 new defines).
+
+**Performance** (`llama-bench -ngl 99 -fa 1 -ctk q8_0 -ctv q8_0 -p 128 -n 128 -r 2 --lazy-mode off`, interleaved
+default/off):
+
+| box | default tg128 (t/s) | `LLAMA_HC_MIX_Q6K=0` tg128 (t/s) | decode delta | pp128 |
+|---|---:|---:|---:|---|
+| gfx1201 1× R9700 | **110.65 / 110.54** | 76.77 / 76.02 | **+44.8 %** | flat (2045-2052 vs 2056-2065) |
+| gfx1100 `fingon` | **144.85 / 145.63** | 112.95 / 112.45 | **+28.8 %** | flat (noisy, ~1850) |
+| gfx1151 `halo` | **59.15 / 59.16** | 55.93 / 55.92 | **+5.8 %** | flat (1033.6/1015.2 vs 1032.6/1026.7) |
+
+Against a fresh build of the old divergent r563 tree on the same remotes (interleaved, same command/model/flags):
+gfx1100 exact **145.80/145.76** vs old-divergent **145.60/145.56** (flat, +0.1 %); gfx1151 exact **59.14/59.16** vs
+old-divergent **61.71/61.74** (**-4.2 %**).  Local gfx1201 exact 110.6 vs the old divergent ~111.6 (~-0.9 %).  So the
+exact path is free on gfx1100, ~1 % below on gfx1201 and ~4 % below on gfx1151, while retaining **+44.8 / +28.8 /
++5.8 %** over the chain (`LLAMA_HC_MIX_Q6K=0`) and avoiding the ~30-45 % loss of a default-off revert.  Full record:
+`benchmarks/2026-12-18-hc-mix-q6k-exact.md` (raw remote logs `~/gate529/logs-a1/cmp-*.log`).
 
 | variable | default | class | what it does |
 |---|---|---|---|
-| `LLAMA_HC_MIX_Q6K` | unset / `1` = on | **kill-switch** | `0` keeps the unfused hc chain for the Q8_0-down / Q6_K-up pair |
+| `LLAMA_HC_MIX_Q6K` | unset / `1` = on | **kill-switch** | `0` keeps the unfused hc chain for the Q8_0-down / Q6_K-up pair; the default fused path is bit-identical to the chain on all three arches |
 | `GGML_CUDA_MMVQ_RDNA3_Q6K_SHORT_K` | unset / `1` = on, RDNA3_0 only | **kill-switch** | `0` restores the 8-warp ksplit block for dense Q6_K K <= 512 (inert on every other arch) |
-| `GGML_CUDA_HC_UP_CENSUS=1` | unset | **census** | the `hc up:` line now carries `w_up=<type>` beside the existing `pipe/kn/pfc/bpr/pf/qv` set, so the Q6_K arm is visible |
+| `GGML_CUDA_HC_UP_CENSUS=1` | unset | **census** | the `hc up:` line carries `w_up=<type>` beside the existing `pipe/kn/pfc/bpr/pf/qv` set, so the Q6_K arm is visible |
 
-**Notes.**  On gfx1151 the stock r513 build failed the unpinned width probe on this model too (W 1-2 / 3-5 / 6-8
-regimes) — that was the D112 RDNA3_5-only few-row MMQ WMMA exception, not this change: with
-`GGML_CUDA_MMQ_FEW_WMMA=0` base, 0001-only and PR default all PASS (base == 0001-only hashes; PR default differs only
-by the fused mixer).  r531 removed that exception and deleted the arm (§34.2), so no pin is needed any more.  The canonical `gate-prefill-logits.sh` point (dense 27B) has no qwen4exp hc mixer and reads
-0.000000 / 100.000 %; the reaching point is the ub <= 8 one above and `gate-hc-fusions.sh` on a Q6_K-hc file (the
-`mix_op` arm is its numeric/anchored arm).  `gate-hc-fusions.sh` also learns the class: its `census` arm requires a
-`w_up=q6_K` `hc up:` line and its non-vacuity control uses `LLAMA_HC_MIX_Q6K=0` as the stand-down (the Q6_K arm has
-no `UP_PRELOAD` path); on UD-IQ4_XS the Q8_0 `output_hc_up` head may still print its own line in that arm.
+**Notes.**  The canonical `gate-prefill-logits.sh` point (dense 27B) has no qwen4exp hc mixer and reads
+0.000017 / 99.922 % (unchanged); the reaching point is the ub <= 8 Q6_K-hc table above and `gate-hc-fusions.sh` on a
+Q6_K-hc file (`mix_op` now coincides with the chain on this class).  **A3 carried-over finding (resolved at r566):** adding `#pragma clang fp contract(off)` to `dsv4_hc_pre` /
+`dsv4_hc_pre_f32_vec4` made `LLAMA_FUSED_DSV4_HC_PRE=1` bit-identical to `=0` on gfx1201 at r564; r566 shipped the
+complete exact fix (explicit RN mul/add in the PRE/POST ops and the post+rms kernel, non-contracted mixer collapse,
+retired setter, post+rms matcher priority) and re-anchored `gate-hc-fusions.sh`; both DSV4 ops are hard arms and every
+reaching class/split reads 0.000000 / 100.000 % against the chain.
 
 ## 60. The CPU multimodal-projector file mapping (`MTMD_MMAP`) — block `0018`, r534
 

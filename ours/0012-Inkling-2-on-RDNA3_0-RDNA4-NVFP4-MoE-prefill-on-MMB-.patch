@@ -508,7 +508,7 @@ index b624c03c99..24ff2a3300 100644
          }
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 702f02864d..0c1da4016c 100644
+index 8dc82d8e8f..3b434ee680 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -44,6 +44,7 @@

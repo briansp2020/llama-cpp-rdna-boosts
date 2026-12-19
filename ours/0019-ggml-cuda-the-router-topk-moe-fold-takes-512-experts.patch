@@ -45,7 +45,7 @@ unchanged, decode +0.6..1.5 %.  GGML_CUDA_ROUTER_TOPK_RDNA3_VERIFY=0: RDNA3_0 ke
  4 files changed, 203 insertions(+), 78 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 0c1da4016c..f28fce682c 100644
+index 3b434ee680..ec4a060658 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -5903,11 +5903,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap

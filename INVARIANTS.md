@@ -148,7 +148,7 @@ Record: `WORKLOG.md` 261117.007.
 ## r309 (2026-11-17, `WORKLOG.md` 261117.008)
 
 1. **A gate arm must pin EVERY switch it does not name, because one has a split-dependent default.**  `cparams.fused_dsv4_hc_post = meta_split_active` (`src/llama-context.cpp`), so a `-sm tensor` run turns DSV4_HC_POST on — and `build_hc_mix`/`build_hc_combine` take their DSV4 branch only on the CHAIN path, so `LLAMA_FUSED_HC_MIX=1`/`=COMBINE=1` makes those ops UNREACHABLE.  `gate-hc-fusions.sh`'s old reference arm therefore was not the chain on a tensor split: `LLAMA_FUSED_HC_COMBINE=0` ran DSV4_HC_POST, `=1` ran GGML_OP_HC_COMBINE, and the gate reported that as a combine disagreement (IQ4_NL 446 `a5d0ec7b809d` vs 459 `9f8819c4c2c5`, at r303 and identically at r302 — the split-dependent default predates r303).  With all four switches pinned, the true chain and every op arm on that class read **450 `bc46095cf4c6`** at `-sm tensor`: the combine op and the CUDA matchers ARE exact.  A reference arm must be the all-switches-off state, not "whatever the model defaults to on this split".
-2. **The DSV4 HC pre/post ops and the fused HC_MIX op are numeric arms by measurement, not aliases.**  Both replace the same intermediate at a different reduction order: the pre/post HC16 bf16 producer slots are a documented re-baseline (**0.013217 / 96.392 %** and **0.013198 / 96.186 %** vs the chain on the BF16-hc class; **0.015568 / 96.451 %** over 20 x 512 wikitext), and the fused mixer's inject half is the fused band dot (`hc_mix_down_dots`) where the chain uses `build_lora_mm(w_inject, xn)` — **mean KLD 0.000000 / same-top-p 100.000 %**, rounding level, yet enough to flip a greedy near-tie (GSQ-IQ3_XXS `-sm tensor`: chain 449 `d62340fbf566`, mixer 449 `6a102dbc62d6`; under `-sm layer` they coincide).  A text hash is NOT a valid oracle for "the mixer fusion is inert"; an anchored arm per (class, split state) is.  Issue #228's `/hc` convention defect is a ~15-logit drift and still fails every arm.
+2. **The DSV4 HC pre/post ops and the fused HC_MIX op are numeric arms by measurement, not aliases.**  Both replace the same intermediate at a different reduction order: the pre/post HC16 bf16 producer slots are a documented re-baseline (**0.013217 / 96.392 %** and **0.013198 / 96.186 %** vs the chain on the BF16-hc class; **0.015568 / 96.451 %** over 20 x 512 wikitext), and the fused mixer's inject half is the fused band dot (`hc_mix_down_dots`) where the chain uses `build_lora_mm(w_inject, xn)` — **mean KLD 0.000000 / same-top-p 100.000 %**, rounding level, yet enough to flip a greedy near-tie (GSQ-IQ3_XXS `-sm tensor`: chain 449 `d62340fbf566`, mixer 449 `6a102dbc62d6`; under `-sm layer` they coincide).  A text hash is NOT a valid oracle for "the mixer fusion is inert"; an anchored arm per (class, split state) is.  Issue #228's `/hc` convention defect is a ~15-logit drift and still fails every arm.  **(r566 correction: the DSV4 HC pre/post ops are now bit-identical to the chain and hard arms; the HC16 producer-slot rounding is the separate opt-in `GGML_CUDA_MMB_HC16=1` arm; the fused HC_MIX inject half remains numeric — audit A2.)**
 3. **A generated text is a per-split AND per-class-state reference, so record anchors per state.**  The `defaults` arm (no env) says which state a run is in: it must equal `all_ops` (Meta device present, `fused_dsv4_hc_post` auto-ON) or `ops_no_post` (one device / `-sm layer`).  The gate prints it and picks its anchor set, so the same script works on `-sm tensor` and `-sm layer`; a change to the auto rule becomes a FAIL.
 
 Record: `WORKLOG.md` 261117.008.
@@ -179,7 +179,7 @@ Established by `TODO` #345 (the r308 vacuity CLASS), block 05's (layer `0004`) d
    | `glm5-next` | obs | obs | obs | obs |
    | `kimi-k31`, `deepseek32`, `dots3note`, `glm-dsa`, `mistral-large4` | **query** | **query** | — (no tensor arm) | obs |
 
-   `require_observed = true` would have DISABLED a working feature: `deepseek41` builds `TOP_K_MASK` at runtime (`deepseek41.cpp` compressed attention) but not in its 1-token probe graph; qwen4exp builds `DSV4_HC_PRE/POST` only above `HC_FUSED_MAX_TOKENS`/`HC_BF16_MAX_TOKENS` (single-token runs the fused `HC_MIX`/`HC_COMBINE` band).  For `DSV4_HC_POST` that is a NUMERIC regression: the unfused chain reads NMSE 1.74e-01 under the Meta device (r309).
+   `require_observed = true` would have DISABLED a working feature: `deepseek41` builds `TOP_K_MASK` at runtime (`deepseek41.cpp` compressed attention) but not in its 1-token probe graph; qwen4exp builds `DSV4_HC_PRE/POST` only above `HC_FUSED_MAX_TOKENS`/`HC_BF16_MAX_TOKENS` (single-token runs the fused `HC_MIX`/`HC_COMBINE` band).  For `DSV4_HC_POST` that was a NUMERIC regression: the unfused chain read NMSE 1.74e-01 under the Meta device (r309; resolved at r566, where the op and the chain are bit-identical on every split and the Meta default is kept as a historical choice).
 2. **The direct query is faithful exactly when the backend predicate reads SOURCE TYPES, and no other probe can be built.**  `ggml-cuda.cu`'s `DSV4_HC_PRE/COMB/POST` cases are F32 type checks and `TOP_K_MASK`'s is a mask-type check (F16/F32), so a minimal all-F32 (resp. F16-mask) op answers the real question.  `ggml_cuda_lightning_indexer_generic_supported()` is **shape**-dependent (`q->ne[0] == 128`, a 64/32/4 head width), so no single probe shape answers for dsv4 (64 heads) and qwen4exp (4): that descriptor stays inert (`auto_flid = false`) and the models gate on their own geometry (`qwen4exp.cpp`'s `lightning_indexer_op_supported()` queries the real per-layer shape).  Every backend has a generic fallback for the indexer, so unsupported is SLOW, not wrong.
 3. **Under `-sm tensor` the query IS the split-safety condition.**  `model.dev_layer(il)` is the Meta device, whose `supports_op` is `all_of()` over the tensor-parallel children, so one query per distinct acting device answers for every layer and device (same argument as `qsa_op_supported()`).  Query each distinct device once.
 4. **The gate's `splits` bound is a property of the LAYOUT, not the probe.**  `ggml_backend_sched` counts one segment per backend boundary: 1 on a single device and on a tensor split (the Meta backend is ONE backend), **N+1** on an N-device layer split — measured 4 at NGPU=3 because the output layer is placed back on device 0.  The r308 form (`splits > 1` fails) can only pass on 1-GPU/tensor arms; its `plain`/`mtp` arms also leave `LLAMA_QSA_DENSE_DECODE_UNTIL` at the box default (SPARSE on gfx1151 `32768`, DENSE on gfx1201 unbounded), so `plain` declines by OBSERVATION on halo and by PLACEMENT on the R9700.  Pin `KVROWS_EXPECT` or derive it.
@@ -384,6 +384,8 @@ Record: `WORKLOG.md` 261120.004, `archive/docs/patch-notes-history.md` (r382 blo
 1. **Anchor the reference arm.**  A row of anchors is a *relative* statement; the reference is the absolute one and tells you the row is stale.
 2. **Re-derive a row together.**  Re-anchoring one arm to the current text erases a real move; re-anchoring the whole row (chain included) is a dated statement of shipped behaviour.
 3. **Suspect the gate before the re-base.**  A red gate on a re-based tree needs the previous release's own binaries on the same arm set first — `LLAMA_CLI=…/bin-r327/llama-cli ./scripts/gate-….sh`.  Two minutes of that refuted a carried blocker.
+
+r566 re-anchored the `fusedmixer` rows together after the DSV4 pre/post ops became exact hard arms; the chain anchor is still what catches a moved reference.
 
 Record: `RUNGS.md` R18.4, `archive/work/upstream-rebase-261120/COLD-START.md` §8, `WORKLOG.md` 261121.003.
 
@@ -5917,6 +5919,8 @@ Record: `WORKLOG.md` 261213.024; `patches/README.md` (the `261213.024` amendment
 
 Record: `WORKLOG.md` 261214.001/002; `patches/README.md` blocks `0003` / `0010` / `0012`; `DIAGNOSTIC.md` §59;
 `GREEDY-PURITY.md` §123; `benchmarks/2026-12-14-hc-mix-q6k-up.md`; `archive/work/hc-mix-q6k-r512/`.
+**Superseded at r564:** the fused Q6_K mixer now replays the unfused chain bit for bit and stays default ON
+(`LLAMA_HC_MIX_Q6K=0` is the chain fallback) -- see r564 below.
 
 ## r515 (2026-12-14, contributor PR #500) -- the Windows WDDM `-sm tensor` + `GGML_CUDA_SLAB=1` crash is a missing
 `ggml_cuda_set_device()` on the async copy paths, and a WDDM `hipMemMap` bills 1x host RAM + 2x commit
@@ -7258,3 +7262,187 @@ Record: `WORKLOG.md` 261218.013; `patches/README.md` 261218.012 amendment; `DIAG
 
 Record: `WORKLOG.md` 261218.014; `patches/README.md` 261218.014; `DIAGNOSTIC.md` §1.3;
 `benchmarks/2026-12-18-issue-560-draft-shared-compute.md`; `archive/work/issue-560/`.
+
+## r561 (2026-12-18, contributor PR #559, `@zhq445078388`) — disk prompt-cache hardening: compat id, checksum v3, chunked I/O, sleep L1 release
+
+1. **The disk prompt-cache compat id must cover resolved context state and the runtime environment, not an
+   allow-list.**  `llama_state_seq_compat_id` now hashes `rope_scaling_type`, flash-attention/KV-unified/offload/
+   batch/thread geometry, `rs_replay`, the KV window/pool/MTP/fusion flags and per-layer indexer RoPE; the server
+   compat id adds topology, overrides, batch/draft geometry and a sorted scan of the runtime environment
+   namespaces (`GGML_*`, `LLAMA_*`, `MOE_*`, `MTP_*`, `MTMD_*`, `HIP_*`, `ROCR_*`, `ROCBLAS_*`, `HSA_*`, `AMD_*`,
+   `GPU_*`, `CUDA_*`, `ROCM_*`, `OMP_*`, `KMP_*`, `HCC_*`, plus loader/cache path variables).  The submission's
+   209-name allow-list omitted `MOE_EXPERT_CACHE_MIB`, `MOE_EXPERT_CACHE_MIB_TOTAL`, `MOE_EXPERT_HEATMAP`,
+   `MOE_EXPERT_PREFILL_IN_PLACE`, `MOE_HOST_POOL_MIB`, `GGML_CUDA_CUBLAS_WS_MIB`, `GGML_CUDA_ROCBLAS_DEVMEM_MIB`,
+   `GGML_HIP_FA_TILE_GQA6_FOLD` (not bit-identical by construction) and `LLAMA_SPEC_ALIGN_WIDTH_BAND`; a new knob
+   must not be able to bypass the id silently.
+2. **Cache files are header v3 with a streaming XXH3-64 checksum and 64 MiB chunked I/O.**  The payload hash
+   covers `main`, `drft`, and every checkpoint header + data (not the top-level header, whose fields are
+   validated by bounds/name checks); a mismatch throws into the existing warn/remove path.  `read_bytes`/
+   `write_bytes` loop in <= 64 MiB chunks for >2 GiB states on Windows/macOS; legacy v2 files are rejected and
+   removed on scan.  `destroy()` releases the L1 prompt-cache RAM after `flush_prompt_cache()` when
+   `--cache-disk` is active, so `--sleep-idle-seconds` sleep drops RSS (~1931 -> 1002 MiB on the 4B gate arm)
+   and wake restores from disk with identical text.
+3. **The compat id hashes the environment, not dynamic MoE residency state.**  The evolving `<model>.moe-heatmap`
+   sidecar and the auto-sized arena are not in the fingerprint; for cross-restart reproducibility on a partial
+   expert arena pin `MOE_EXPERT_HEATMAP=load` and an explicit `MOE_EXPERT_CACHE_MIB` (`GREEDY-PURITY.md` §89).
+4. **Verification.**  `test-server-component` 76/76 (554 assertions), `scripts/gate-cache-disk.sh` PASS 18/18
+   (default-off census compatibility, restart restore + metrics, sleep/wake RSS, compat rejection including the
+   previously missing env names and Qwen4 `LLAMA_QSA_KEYS_ONLY`, 1-bit corruption recovery, shared-prefix reuse,
+   quota eviction), `validate-set.sh` PASS with block closure 0 and syntax 66 unchanged; tree
+   `c93487d89b95953e215972f38e0d4e1cded946af`, derived tip `0e181848c`.
+
+Record: `WORKLOG.md` 261218.016; `patches/README.md` 261218.016; `ENVIRONMENT.md` §15; `MANIFESTS.md` gate 73;
+`archive/work/prompt-cache-disk-hardening-r557/`.
+
+## r562 (2026-12-18, GitHub issue #556) — the replay-speed cliff is MES fresh-process-context state; a guarded in-process KFD re-arm poll and 2 MiB host-pool VMAs make the fast mode deterministic
+
+1. **The mode is GPU-side MES state, not a free-VRAM or llama.cpp flag.**  The arming action is the first MES `SET_SHADER_DEBUGGER` on a fresh KFD process context (`AMDKFD_IOC_RUNTIME_ENABLE` -> `kfd_dbg_set_mes_debug_mode` -> `amdgpu_mes_set_shader_debugger` with a fresh `pdd->proc_ctx_bo`, `cntl=8` TRAP_EN=1, ret 0): it flips a warm 47.7 t/s server to ~82-86 t/s, and the graph-replay penalty disappears.  Ruled out: free-VRAM reads (`ggml_cuda_pool_floor_refuses` never fires; no per-token `hipMemGetInfo`), clocks/CPU, host-alias throughput, GART/HDP/TLB flushes, `ADD_QUEUE`, `SET_SHADER_DEBUGGER` on an existing proc ctx, and GFXOFF.
+2. **Decay is khugepaged SVM invalidation -> KFD queue evict/restore.**  With 4 KiB-aligned host-pool mmaps khugepaged collapses boundary PMDs and the collapse invalidates KFD SVM, which runs `kfd_process_evict_queues`/`restore` and drops the MES state.  Every `pool_mmap_thp_alloc` VMA is now 2 MiB aligned in start and rounded to a 2 MiB length, so the 120 host pools are fully huge with no boundary PMD; `evicted_ms` stays 0 across a 14 s idle past the 10.24 s grid.  The alignment removes the decay source but does not arm the state by itself.
+3. **The arming route is an in-process 0.5 s KFD poll (`MOE_HOST_POOL_KFD_REARM`, default on).**  A detached thread started once a host pool exists runs `open("/dev/kfd")` -> `AMDKFD_IOC_CREATE_PROCESS` -> `AMDKFD_IOC_RUNTIME_ENABLE(mode_mask=0)` -> `close()`.  Linux + `GGML_USE_HIP` only; no-op where the ioctls are absent/ENOTTY/EINVAL/ENOSYS; `close` frees the 4 KiB proc-ctx BO each cycle (GTT flat).  On Qwen4-35B-A3B Q8_0 (1 R9700, `-ncmoe 48 -lme mirror --kv-unified --kv q8_0`, default khugepaged) 600-token runs read 86.18-86.20 t/s, greedy text is byte-identical slow vs armed (warm `6995c0ac22918f50`, req `6d8e92f7eb613b1a`), and `MOE_HOST_POOL_KFD_REARM=0` restores ~48 t/s.  Caveat: the state is a MES firmware side effect, not a documented API; the durable fix is kernel-side (7.3.8's RS64 proc-ctx-array slot-0 aliasing is a candidate).
+4. **On r561 the host-pool allocation context these lines edit lives in block `0012`, not `0008`.**  Block ownership is per line/rung: the saved patch first applies cleanly at the block `0012` rung; amend there via `git rebase --autosquash` rather than `recut-chain.py` (which re-derives attribution for the whole chain).
+
+Record: `WORKLOG.md` 261218.023; `archive/work/issue-556-mmproj-speed/README.md` §10-§12.
+
+## r563 (2026-12-18, GitHub issue #562) -- HOP-11 shared compute buffers must decline a Meta (`-sm tensor`) split: the Meta reset callback invalidated graph reuse every pass
+
+1. **The r545 -> r559 per-pass latency regression was HOP-11 sharing, not the MMB/MOE audit flips.**
+   `d316259b1` (carried at r546) creates the draft scheduler as a `ggml_backend_sched_new_child()` of the target
+   and shares one compute-buffer pool.  `ggml_gallocr_alloc_graph()` resets the shared buffers on every
+   allocation; `ggml_vbuffer_has_reset()` treats the Meta buffer's `.reset = ggml_backend_meta_buffer_reset`
+   callback as state-freeing and increments `pool->gen`, invalidating the other scheduler's graph.  The target
+   and draft alternate, so `graphs reused` stayed 0 and every forward pass rebuilt/split/allocated the graph.
+2. **It affects homogeneous tensor splits too.**  Reproduced on 2x gfx1201 (homogeneous) with `draft-mtp n3`,
+   Qwen4-35B-A3B UD-Q4_K_XL, `-sm tensor`: pre-fix 121.9 t/s (`graphs reused = 0`) vs
+   `LLAMA_SHARE_COMPUTE_BUFFERS=0` 162.9 t/s (`graphs reused = 10`).  Single GPU and `-sm layer` kept reuse
+   (simple CUDA buffers have `.reset = NULL`).
+3. **Rule: `sched_shared_parent()` declines sharing when any backend is `GGML_BACKEND_DEVICE_TYPE_META`.**  The
+   draft falls back to its own compute buffer and both contexts reuse graphs; fixed default reads 162.6 t/s
+   with `graphs reused = 10` and the Meta-decline log line.  Validated with `gate-prefill-logits` (0.000017 /
+   99.922 %), `gate-mtp-dev-rows`, `gate-spec-purity`, `gate-meta-slot`, coherence 4B 3-GPU tensor
+   (`1c5d32ac537d` / `7e6229b260f6`), shlib 16/16, gen-docs OK, whole-set `all` build rc 0.
+
+Record: `WORKLOG.md` 261218.025; `archive/work/issue-562-multiar-spec-decode/README.md`; `patches/README.md` block
+`0000` (261218.025).
+
+## r564 (2026-12-18, correctness audit A1) — the fused Q6_K hc mixer is made bit-identical to the unfused chain and stays default ON
+
+1. **Three independent arithmetic differences made the r514 Q6_K fused mixer a numeric arm (0.0225-0.0239 KLD /
+   ~93.8 % same-top-p).**  (a) The down Q8_0 dots did not match the chain's `mul_mat_vec_q_ksplit`: the chain takes
+   per-arch nwarps **RDNA4 = 1, RDNA3_5 = 2, RDNA3_0 = 8** (`calc_nwarps_weight`), and its per-lane K-split partials
+   plus cross-warp reduction order were replaced by an 8-warp kernel that reduced in a different order.  (b) The Q6_K
+   up dot always called `vec_dot_q6_K_q8_1_vdr2`; the chain selects `vec_dot_q6_K_q8_1` on RDNA3_5, generic/CUDA
+   builds and under `-DGGML_HIP_Q6K_DENSE_VDR1`, and `_vdr2` only on RDNA3_0/RDNA4.  (c) With the default
+   `LLAMA_FUSED_DSV4_HC_PRE=1`, the chain's collapse contracts `sum += x*g` with an FMA; the fused collapse used
+   `#pragma clang fp contract(off)`.
+2. **The exact path keeps default ON and `LLAMA_HC_MIX_Q6K=0` as the chain kill-switch.**  `hc_mix_down_dots_exact<NT,
+   NW, BPR>` replays the chain's item mapping, sequential K order and reduction order per arch, hoists the weight block
+   load out of the token loop, templates `BPR = 256` for the `hc_dim = 8192` shape (compile-time unrolled K loop) and
+   adds prefetch-only leading blocks for `w_up` (all arithmetic-preserving).  A separate `hc_mix_quant_v_exact` covers
+   the `QV=false` path, and the rows8 kernel calls the same Q6_K dot entry point the chain dispatch selects per
+   arch/build.  `ggml_hc_mix_set_dsv4_pre(dst_t, cparams.fused_dsv4_hc_pre)` (new op param 3 setter in block `0010`,
+   called from block `0012`'s `build_hc_mix`) makes the collapse use `__fmaf_rn` when the chain runs DSV4_HC_PRE;
+   `up_q6k` also requires `w_inject_f` to be Q8_0 or absent.  Block ownership: `hc-mix.cu` + `ggml.h` + `ggml.c`
+   setter in block `0010`, `qwen4exp.cpp` in block `0012`; no block was added or renumbered.  The Q8_0-up mixer is
+   unchanged (audit A2 remains open).
+3. **Exactness and speed on the folded tree (`5ac4c796127e9cc16e07a71a816d18047348e6e1`, derived tip `4974c59d0`).**
+   Reaching point Qwen4-35B-A3B `UD-IQ4_XS`, `-c 512 -b 512 -ub 8 --chunks 64 -ngl 99 -fa on -lzm on`,
+   `ROCBLAS_USE_HIPBLASLT=0`: default vs chain base and `LLAMA_HC_MIX_Q6K=0` vs chain base both read **0.000000 /
+   100.000 %** on gfx1201 (3x R9700), gfx1100 (`fingon`) and gfx1151 (`halo`); greedy 256-token default == off on all
+   three (`8e1cc9de1f6b`, `1c3534fdf5f4`, `c3cd95203ee5`); width probe W=1..8 PASS maxdiff 0 with identical logs;
+   `gate-hc-fusions.sh` PASS on all three (`464 1dc9d7654a91`, `462 dd4b8b6abb62`, `442 121688d4cf5f`) with
+   non-vacuous census; `test-backend-ops -o HC_MIX -o HC_COMBINE_MIX` 23/23 per backend on all three; canonical
+   `gate-prefill-logits.sh` 0.000017 / 99.922 %; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; GPU journal
+   clean; whole-set `all` build rc 0; `validate-set.sh` PASS (closure 0, rung 0 unexplained / 3 new defines).
+   Performance (`llama-bench -fa 1 -ctk q8_0 -ctv q8_0 -p 128 -n 128 -r 2 --lazy-mode off`, interleaved): gfx1201 1x
+   R9700 tg128 **110.65/110.54 vs 76.77/76.02 (+44.8 %)**; gfx1100 **145.2 vs 112.7 (+28.8 %)**; gfx1151 **59.2
+   vs 55.9 (+5.8 %)**; pp128 flat on all three.  Against a fresh build of the old divergent r563 tree (interleaved,
+   same flags, temporary build dirs removed after): gfx1100 exact **145.8 vs 145.6 (flat, +0.1 %)**, gfx1151 exact
+   **59.15 vs 61.72 (-4.2 %)**, local gfx1201 exact 110.6 vs old-divergent ~111.6 (~-0.9 %).  So the exact path is
+   free on gfx1100, ~1 % below on gfx1201 and ~4 % below on gfx1151.  On
+   halo the default `DSV4_HC_PRE=1` matches chain pre1 exactly; the pre0/pre1 difference is the pre-existing A3 arm.
+4. **A3 carried-over finding (not shipped here; resolved at r566).**  Adding `#pragma clang fp contract(off)` to
+   `dsv4_hc_pre` and `dsv4_hc_pre_f32_vec4` made `LLAMA_FUSED_DSV4_HC_PRE=1` bit-identical to `=0` on gfx1201; it was
+   not shipped at r564 because it moves every qwen4exp default text/anchor.  r566 ships the complete A3 fix (explicit
+   RN mul/add in the pre/post ops and the post+rms kernel, non-contracted collapse in the mixer, and the matcher
+   priority fix; see the r566 entry below).
+
+Record: `WORKLOG.md` 261218.027; `DIAGNOSTIC.md` §59; `GREEDY-PURITY.md` §123; `ENVIRONMENT.md` §59;
+`patches/README.md` 261218.027; `benchmarks/2026-12-18-hc-mix-q6k-exact.md`;
+`wip/correctness-audit-2026-12-15/RESOLUTION-A1.md`.
+
+
+## r565 (2026-12-18, correctness audit A4) — exact INT8-WMMA routed-expert k-quant GEMM default ON
+
+1. **The default routed Q4_K / Q5_K / Q6_K path is an exact-integer INT8-WMMA kernel**, not the old int8/MMQ chain and
+   not the divergent f16 arm: `mkqk_*` in `mmq-moe-kq-f16.cu` (block `0006`) uses MMQ's exact `quantize_mmq_q8_1`
+   activation quantization (DS4 half2 `(d, sum)` for Q4_K/Q5_K, D4 float `d` for Q6_K), register-resident integer
+   weight codes and exact half2 scale pairs, `v_wmma_i32_16x16x16_iu8`, and the reference accumulation order
+   (`sum += dmA.x*dsB.x*float(C); sum += dmA.y*dsB.y` for Q4_K/Q5_K; `sum += (float(C)*(float(sc)*float(d)))*d_y` for
+   Q6_K), with J=32/J=64 non-GLU tiles and a fused gate+up+SwiGLU kernel.  Confident Qwen4-35B-A3B UD-Q4_K_XL
+   (`-c 2048 --chunks 8 -ub 2048 --device 0,1 -sm layer`) and all-Q6_K Qwen3.6-35B-A3B points read **0.000000 /
+   100.000 %** against the exact chain; Qwen3.8-Flash-Next GSQ-RCO-IQ3_S exact IQ control stays 0.000000 / 100.000 %
+   vs `GGML_CUDA_MOE_KQ_I8_IQ=0`.
+2. **Switches are preserved with one deliberate default change.**  `GGML_CUDA_DISABLE_MOE_KQ_GEMM=1` disables the
+   early exact k-quant path AND the in-mmq int8 kernel, restoring stock routed MMQ for all three types;
+   `GGML_CUDA_MOE_KQ_GEMM_CHECK=1` keeps the old Q4_K/Q5_K bit-for-bit checker arm (new path off; `MUL_MAT_ID`
+   1617/1617 on the default arm); `GGML_CUDA_MOE_KQ_F16=1` still selects the old divergent f16 k-quant arm and
+   reproduces its recorded **0.007674 / 97.434 %** on the confident Qwen4 point; unset/`=0` now means the exact fast
+   path, not the old chain; `GGML_CUDA_MOE_KQ_F16_GLU=0` and `GGML_CUDA_MOE_KQ_F16_J64=0` also gate the exact
+   k-quant fusion/non-GLU J=64 tile; `GGML_CUDA_MOE_KQ_I8_IQ=0` and `GGML_CUDA_MOE_KQ_F16_IQ=1` are unchanged.
+   Census `f16`/`f16_declined`/`f16_glu` covers the exact early path too (Qwen4 prefill default `f16=126/108
+   f16_declined=0 f16_glu=63/54 int8=0`; `GLU=0` `f16_glu=0`; disabled `f16=0 mmq_j=63/54 mmq_other=126/108`).
+3. **Performance cost of exactness is recorded, not hidden.**  On Qwen4 UD-Q4_K_XL, 2 devices `-sm layer -fa 1
+   --lazy-mode off`, `llama-bench -p 512,2048 -n 64 -r 5`: r564 exact chain **4263.20 / 4295.32 t/s**, r565 exact
+   default **4489.48 / 4506.67 t/s** (+5.3 / +4.9 %), old f16 opt-in **4651.99 / 4683.83 t/s** (exact default is
+   -3.5 / -3.8 % below the divergent arm), decode flat.  `llama-batched-bench -npl 1,4,8`: default PP
+   3897/4084/4092 vs disabled 3053/3720/3776 and old f16 3978/4225/4310 t/s, TG flat.
+4. **The new path is RDNA4-gated and compiles clean on gfx1100/gfx1151** (device TU compile verified on both);
+   no non-RDNA4 runtime path changes.  Canonical `gate-prefill-logits.sh` **0.000017 / 99.922 %**, greedy 256-token
+   text default == disabled == `GLU=0` (`1070 chars sha=20aff136f206` on Qwen4; `859 chars sha=0e1e59e500e8` on
+   Qwen3.6 Q6_K), width probe PASS maxdiff 0, whole-set `all` build rc 0, `validate-set.sh` PASS, rung 0 unexplained,
+   closure 0, syntax 66 == ratchet, shlib 16/16, gen-docs OK, GPU journal clean.
+
+Record: `WORKLOG.md` 261218.029; `DIAGNOSTIC.md` §53; `ENVIRONMENT.md` §53; `patches/README.md` 261218.029;
+`benchmarks/2026-12-18-moe-kq-f16-exact-default.md`;
+`wip/correctness-audit-2026-12-15/RESOLUTION-A4-EXACT.md`.
+
+## r566 (2026-12-18, correctness audit A3) — DSV4_HC_PRE/_POST are bit-identical to the unfused chain and remain default on their existing graph-selected arms
+
+1. **The divergence was FMA contraction, not a producer-slot design choice.**  The fused DSV4 HC pre/post ops and the
+   fused post+rms kernel contracted `MUL` + `ADD` into an FMA, while the unfused chain runs each MUL and ADD as its own
+   kernel and rounds each product before the add.  Block `0012`'s `dsv4-hc.cu` uses explicit RN mul/add helpers
+   (`dsv4_mul_rn`/`dsv4_add_rn`, HIP `v_mul_f32_e32`/`v_add_f32_e32`, CUDA `__fmul_rn`/`__fadd_rn`) in `dsv4_hc_pre`
+   (gated/affine/non-gated), `dsv4_hc_pre_f32_vec4` and `dsv4_hc_post`, with sums starting at their first term and the
+   gated/affine branches doing sigmoid then multiply; `norm.cu`'s `dsv4_hc_post_rms_f32` uses `norm_mul_rn`/`norm_add_rn`
+   for the post sum (the RMS square-sum keeps matching `rms_norm_f32`); block `0010`'s `hc-mix.cu` collapses are
+   non-contracted as well (`hc_mix_collapse_inject`, the BF16 up collapses).  `hyperconn.cu` stops passing
+   `use_fma=true` to the `DSV4_HC_PRE` lowering.  The A1 op-param-3 setter `ggml_hc_mix_set_dsv4_pre` and its
+   declaration are retired (decision rows in `patches/FILE-SET-RETIREMENTS.tsv`).
+2. **The post+rms matcher must win over the standalone post fold.**  `ggml-cuda-try-fuse.cu`'s standalone
+   `SCALE,UNARY,SCALE,DSV4_HC_POST` / `UNARY,SCALE,DSV4_HC_POST` matches pre-empted the
+   `DSV4_HC_POST -> RMS_NORM -> MUL` (`GGML_CUDA_HC_POST_RMS`) matcher whenever that window followed, so the combined
+   pass was not reached on the default prefill path (the old post path was 2-3 % slower than the chain).
+   `hc_post_rms_candidate()` makes both standalone folds decline when a matching RMS_NORM -> MUL window follows, and
+   the post+rms census (`GGML_CUDA_HC_POST_RMS_DEBUG=1`) fires (834 lines tensor, 273 layer, 154 on each remote);
+   `GGML_CUDA_HC_POST_RMS=0` silences it and stays byte-identical.
+3. **Exactness is 0.000000 / 100.000 % on every reaching class and split; no default changed.**  Qwen4 UD-Q4_K_XL and
+   UD-IQ4_XS in-domain (`ctx 2048`, `chunks 8`, `ub 2048`) layer and tensor: default, PRE-only, POST-only and
+   `GGML_CUDA_HC_POST_RMS=0` all read 0.000000 / 100.000 % against their chain bases (old pre-fix 0.0075-0.0082 /
+   ~97.1-97.4 %).  Flash-Next IQ4_NL PROJFIX 10-chunk (old PRE 0.023725 / 96.588 %) and the new 40-chunk point, and
+   BF16-hc GSQ-IQ3_XXS 10-chunk (old PRE 0.016071 / 97.020 %, POST 0.016490 / 97.255 %) all read 0.000000 / 100.000 %
+   for default/PRE/POST.  Greedy 256-token text is identical default vs chain on those classes/splits; Qwen4
+   UD-Q4_K_XL isolates A3 with `LLAMA_FUSED_HC_MIX=0` (default == chain), leaving only the A2 Q8_0-mixer residual.
+   `gate-hc-fusions.sh` PASSes both split states with `dsv4_pre_op`/`dsv4_post_op` as HARD arms; the split state is
+   read from the `-lv 4` resolve log because both states are text-identical.  The opt-in HC16 producer-slot arm
+   (`GGML_CUDA_MMB_HC16=1`, 0.015575 / 95.259 %) remains a separate, documented BF16-rounding numerics arm and stays
+   off by default.
+4. **Cost of exactness is within noise.**  Interleaved old r565 vs r566 (`--lazy-mode off`, Qwen4): pp512/pp2048/tg64
+   flat within <1 % on 1, 2 and 3 devices; with the priority fix POST default is on par or slightly better than the
+   chain; `llama-batched-bench -npl 1,4,8` flat.  Oracles: `test-backend-ops` DSV4 29/29 and HC_MIX/HC_COMBINE_MIX
+   23/23; width probe Q4_K_XL + IQ4_XS PASS maxdiff 0; canonical prefill-logit 0.000017 / 99.922 %; whole-set `all`
+   build rc 0; `validate-set.sh` PASS; rung 0 unexplained / 2 allowed; closure 0; syntax 66 == ratchet; shlib 16/16;
+   gen-docs OK; GPU journal clean; remotes re-synced on `ggml-cuda-try-fuse.cu` and rebuilt clean.
+
+Record: `WORKLOG.md` 261218.031; `DIAGNOSTIC.md` §7.4/§59; `ENVIRONMENT.md` §7.4/§59; `GREEDY-PURITY.md` §61;
+`patches/README.md` 261218.031; `benchmarks/2026-12-18-dsv4-hc-pre-post-exact.md`;
+`wip/correctness-audit-2026-12-15/RESOLUTION-A3.md`.

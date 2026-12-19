@@ -1283,7 +1283,7 @@ index 3ff3c3fac7..8a49fe552d 100644
      typedef tile<16, 8, int>   tile_A;
      typedef tile<8,  8, int>   tile_B;
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index d4238fbeee..980ebe03ac 100644
+index 6ccddbb600..372f8bb8ff 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
 @@ -231,6 +231,9 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co

@@ -836,7 +836,7 @@ index 45297bdeae..7af2f5f1c7 100644
          case GGML_OP_SCALE:
          case GGML_OP_SET:
 diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
-index 3bc7db6999..bd7e340b7e 100644
+index 8f1779716d..b4178f1ded 100644
 --- a/ggml/src/ggml-cuda/common-context.cuh
 +++ b/ggml/src/ggml-cuda/common-context.cuh
 @@ -470,6 +470,15 @@ struct ggml_backend_cuda_context {
@@ -1329,7 +1329,7 @@ index 7de32f2383..026c3139a5 100644
          }
          return (void *) (uintptr_t) ((char *) base + ret_off);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 6f9fd6e318..ae767db4ef 100644
+index 417153b6ec..012642012f 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -4827,6 +4827,9 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
@@ -1818,7 +1818,7 @@ index 892abe76d2..11d0af154d 100644
      // counters follow the routed lanes' (lane index = the number of routed lanes)
      block_q8_1 * shared_glu_q8 = nullptr;
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index dad0b06408..ad8b4771c6 100644
+index 94d3d719a4..8584548ac9 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
 @@ -536,6 +536,7 @@ static bool ggml_cuda_mul_mat_q_pair_impl(ggml_backend_cuda_context & ctx, ggml_
@@ -2927,10 +2927,10 @@ index 55d6ce35c0..7bacd6c58b 100644
                                               // mapping and every GPU read is served through the bounded
                                               // pinned host pool (MOE_HOST_POOL_MIB/FRAC).  Costs some prefill
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index effecdb340..f5b9037791 100644
+index 9acdbcc9ea..51408a267b 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -3200,6 +3200,14 @@ bool llama_context::set_adapter_cvec(
+@@ -3208,6 +3208,14 @@ bool llama_context::set_adapter_cvec(
      // one), so 512 MiB is comfortably below anything worth reclaiming.
      static const size_t GGML_DROP_RESERVE_SLACK_BYTES = (size_t) 512 << 20;
  
@@ -2945,7 +2945,7 @@ index effecdb340..f5b9037791 100644
  llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret, int lane) {
      if (mctx && !mctx->apply()) {
          LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
-@@ -3286,7 +3294,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -3294,7 +3302,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
              // `drop_observed` is the WIDE prefill region, so an equally-wide SECOND prefill would compare
              // equal and never release the wide layout or re-arm the arena (r85 regression: the second
              // request keeps the wide work buffer and a small arena, decode ~half speed).
@@ -2954,7 +2954,7 @@ index effecdb340..f5b9037791 100644
                  drop_now = true;
                  break;
              }
-@@ -3305,7 +3313,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -3313,7 +3321,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
      // afterwards).  Measure the narrow layout once with a size-only reserve and pin the floor BEFORE the
      // first wide view is placed, so the ring is carved for that prefill too.  The size-only reserve is
      // the same probe the `drop_now` path already uses (`split_only`, no allocation).
@@ -2963,7 +2963,7 @@ index effecdb340..f5b9037791 100644
              cparams.ctx_type != LLAMA_CONTEXT_TYPE_MTP) {
          slab_narrow_pinned = true;
          const uint32_t n_rs_seqs = probe_n_rs_seqs();
-@@ -3371,7 +3379,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -3379,7 +3387,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
          // re-reserves above the ring (`stage_set` has already marked the request wide).  Symmetric with the
          // `drop_now` wide -> narrow transition below; consecutive prefill ubatches (`n_tokens_prev >= 64`)
          // keep the wide buffer.
@@ -2972,7 +2972,7 @@ index effecdb340..f5b9037791 100644
              ggml_backend_sched_drop_buffers(sched.get());
          }
      }
-@@ -3537,6 +3545,15 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -3545,6 +3553,15 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
  
          ggml_backend_sched_reset(lane_sched(lane));
          ggml_backend_sched_set_eval_callback(lane_sched(lane), cparams.cb_eval, cparams.cb_eval_user_data);
@@ -2988,7 +2988,7 @@ index effecdb340..f5b9037791 100644
  
          //const auto t_start_us = ggml_time_us();
  
-@@ -4091,7 +4108,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -4099,7 +4116,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      }
  
      while (true) {
@@ -3008,7 +3008,7 @@ index effecdb340..f5b9037791 100644
          if (!mctx) {
              return -2;
          }
-@@ -5297,6 +5325,7 @@ ggml_cgraph * llama_context::graph_reserve(
+@@ -5305,6 +5333,7 @@ ggml_cgraph * llama_context::graph_reserve(
      }
  
      ggml_backend_sched_reset(lane_sched(lane));
@@ -3470,7 +3470,7 @@ index 0825386be5..91569c82d5 100644
      // env: LLAMA_LAZY_READER_STATS
      ~llama_model_qwen4exp() override {
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 8448a5958f..14d57378fe 100644
+index d8e8625b4e..88c5579823 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -744,6 +744,14 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
@@ -3502,7 +3502,7 @@ index 8448a5958f..14d57378fe 100644
  
      // there is no output_norm: the final hyper-connection mixer carries it
      // the gammas load as [n_embd, hc] so the grouped norm multiplies them without a graph reshape
-@@ -1274,7 +1289,11 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+@@ -1277,7 +1292,11 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
          ggml_build_forward_expand(gf, ple_emb);
      }
  
@@ -3540,7 +3540,7 @@ index 86de6a4a7e..71e101e1e4 100644
                          invalid_param = true;
                          break;
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 42433c8f6c..04f72aeaaf 100644
+index a80febfaf3..c372df6ef9 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -1,3 +1,4 @@
@@ -3548,7 +3548,7 @@ index 42433c8f6c..04f72aeaaf 100644
  #include "server-context.h"
  #include <atomic>
  #include <thread>
-@@ -4925,6 +4926,25 @@ private:
+@@ -4928,6 +4929,25 @@ private:
          std::vector<server_slot *> generating;
          std::vector<server_slot *> drafting;
  
@@ -3574,7 +3574,7 @@ index 42433c8f6c..04f72aeaaf 100644
          // determine which slots are generating and drafting
          iterate(slots, [&](server_slot & slot) {
              if (slot.state != SLOT_STATE_GENERATING || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
-@@ -4950,7 +4970,7 @@ private:
+@@ -4953,7 +4973,7 @@ private:
                  const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
                  const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
  
@@ -3583,7 +3583,7 @@ index 42433c8f6c..04f72aeaaf 100644
  
                  if (n_draft_max > 0) {
                      GGML_ASSERT(slot.can_speculate());
-@@ -5733,7 +5753,16 @@ private:
+@@ -5736,7 +5756,16 @@ private:
                          slot.prompt.tokens.push_back(cur_tok);
  
                          // break at the last user message, or at user messages at least min step past the last checkpoint

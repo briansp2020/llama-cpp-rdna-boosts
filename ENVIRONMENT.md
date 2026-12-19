@@ -339,7 +339,7 @@ leave the GPU IRQ cores free (`AGENTS.md`).
 | `GGML_CUDA_MMQ_J_MAX` | tuning | tuning | MMQ `J` tile width cap. |
 | `GGML_Q6_COMPACT_J` | tuning | tuning | Q6 compact-`J` variant. |
 | `GGML_CUDA_ENABLE_RDNA3_5_SINGLE_TOKEN_FUSIONS` | off | **opt-in** (`-of rdna35-single-token-fuse`), RDNA3.5 only | The qwen4exp weighted-down single-token chain. |
-| `GGML_CUDA_SPLICE_GATHER`, `GGML_CUDA_SCALE_UNARY`, `GGML_CUDA_HC_MIX_BAND`, `GGML_CUDA_HC_MIX_PREQ`, `GGML_CUDA_DISABLE_HC_COMB`, `GGML_CUDA_DISABLE_HC_MIX`, `LLAMA_FUSED_HC_MIX`, `LLAMA_FUSED_HC_COMBINE`, `LLAMA_FUSED_DSV4_HC_PRE`/`POST`, `LLAMA_HC_MIX_BF16`, `GGML_CUDA_LIGHTNING_INDEXER4_GFX1100`/`GFX1201`, `LLAMA_INDEXER_NOBLOCK`, `LLAMA_INDEXER_NOGROUP` | off / default-on | tuning | Model-specific fused chains; A/B only.  `DSV4_HC_POST` has a **split-mode-dependent default**: the fused op whenever a Meta (tensor-split) device is in play, the plain chain otherwise (the chain is faster on one device but not correct across a tensor split).  The qwen4exp `LLAMA_FUSED_HC_MIX` / `_HC_COMBINE` are two **independent** arms and each must reproduce its own chain **with the two DSV4 switches pinned OFF** — that is the oracle `scripts/gate-hc-fusions.sh` checks.  The fused mixer is a numeric arm (its inject half is the fused band dot, the chain's is the lora GEMM), so the gate anchors it per class and split state.  The three CUDA-side `GGML_CUDA_DISABLE_HC_*` knobs disable matchers over the unfused chain, so on a default qwen4exp build they are inert. |
+| `GGML_CUDA_SPLICE_GATHER`, `GGML_CUDA_SCALE_UNARY`, `GGML_CUDA_HC_MIX_BAND`, `GGML_CUDA_HC_MIX_PREQ`, `GGML_CUDA_DISABLE_HC_COMB`, `GGML_CUDA_DISABLE_HC_MIX`, `LLAMA_FUSED_HC_MIX`, `LLAMA_FUSED_HC_COMBINE`, `LLAMA_FUSED_DSV4_HC_PRE`/`POST`, `LLAMA_HC_MIX_BF16`, `GGML_CUDA_LIGHTNING_INDEXER4_GFX1100`/`GFX1201`, `LLAMA_INDEXER_NOBLOCK`, `LLAMA_INDEXER_NOGROUP` | off / default-on | tuning | Model-specific fused chains; A/B only.  Since r566 the `LLAMA_FUSED_DSV4_HC_PRE`/`_POST` ops are bit-identical to the unfused chain on every reaching class/split and are HARD arms in `scripts/gate-hc-fusions.sh`; the historical `DSV4_HC_POST` split-mode-dependent default (fused op whenever a Meta/tensor-split device is in play, plain chain otherwise) is kept and is now text-identical either way.  The qwen4exp `LLAMA_FUSED_HC_MIX` / `_HC_COMBINE` are two **independent** arms and each must reproduce its own chain **with the two DSV4 switches pinned OFF** — that is the oracle `scripts/gate-hc-fusions.sh` checks.  The fused mixer is a numeric arm (its inject half is the fused band dot, the chain's is the lora GEMM), so the gate anchors it per class and split state.  The three CUDA-side `GGML_CUDA_DISABLE_HC_*` knobs disable matchers over the unfused chain, so on a default qwen4exp build they are inert. |
 | `GGML_CUDA_FA_KQ_BLOCKS_REUSE` | **off** = opt-in `=1` | **opt-in** (`-of fa-kq-blocks-reuse`) | The packed FA KV-group bitmap is built ONCE per graph evaluation and shared by its attention layers (the first layer builds it into a context-owned 64 KiB buffer, later layers reuse it when the mask tensor, its `data` pointer, the stream and the producer's whole argument list match).  **Bit-identical by construction.**  Off by default because it buys nothing here — its case is launch cost (Windows/WDDM), which this repo does not validate.  Reach: needs a multi-sequence ubatch or the RDNA4 band at depth.  **The key is the producer's ARGUMENTS, not a hash of its body: re-audit it whenever the band's tile/KV split moves.** |
 | `GGML_CUDA_HC_NT_STORE` | **`0` (off)** | **opt-in**, tuning (`-of`-less) | `=1` makes the qwen4exp combine/norm kernel (`hc_combine_norm_f32`, block `0012`) write `out_res` / `out_xn` with non-temporal (streaming) stores and read `block_out` / `res` / `gamma` through 128-bit `float4` loads, instead of the plain scalar path.  **A cache policy, never a value: both arms are bit-identical** (one greedy hash, Qwen3.8-Flash-Next IQ3_S).  It is a *trade* — the two outputs are read again by the next kernels of the block — and on this repo's own box the trade is neutral (pp4096 +0.5 % at best over two runs a side, decode flat) while the contribution measured −4.8 % on the kernel's own time on Windows / 2 cards, which is a platform this repo does not validate.  Hence: accepted, default **off**, and no gate claims it.  The `float4` loads carry their own 16-byte alignment check (`block_out` / `res`), separate from the `vec4` predicate, which selects the reduction *grouping* and must not be tightened. |
 | `GGML_CUDA_GRAPH_OPT` | off | **opt-in**, diagnostic/experimental | The concurrent fork/join scheduler: a decode graph whose `attn_norm` forks 3 ways runs the branches on their own streams and joins before attention.  The stream-number layout is a contract — `0` compute, `1..4` copy streams, `5..7` the branch streams, `static_assert`ed and printed by a `-lv 4` census.  Gate `scripts/gate-graph-opt-streams.sh` (**needs `--fit off`**, or no concurrent event is created and it fails rather than passing vacuously).  Measured effect is inside noise. |
@@ -752,6 +752,18 @@ reused; the copy itself is bounded by `--cache-ram` (`0` disables the prompt cac
 A **context checkpoint** is a different copy: on a hybrid/recurrent (or SWA) model the memory cannot roll back,
 so the server saves the parts it cannot re-derive (up to `--ctx-checkpoints`); `LLAMA_SERVER_CKPT_REUSE`
 governs that copy, and it is not bounded by `--cache-ram`.
+
+When upstream's disk prompt cache (`--cache-disk DIR`, `--cache-disk-max-size`, `--cache-disk-min-tokens`)
+is enabled, the compatibility fingerprint covers backend topology/overrides, batch/thread geometry, KV
+rotation, indexer RoPE, and the runtime environment namespaces (`GGML_*`, `LLAMA_*`, `MOE_*`, `MTP_*`,
+`MTMD_*`, `HIP_*`, `ROCR_*`, `ROCBLAS_*`, `HSA_*`, `AMD_*`, `GPU_*`, `CUDA_*`, `ROCM_*`, `OMP_*`, `KMP_*`,
+`HCC_*` plus the loader/cache path variables) as a scan rather than a fixed allow-list, so a new numeric,
+kernel-selection or layout knob cannot silently bypass it; cache files carry a streaming XXH3-64 payload
+checksum (header v3) with 64 MiB chunked I/O, and `--sleep-idle-seconds` sleep releases the L1 host RAM cache
+after flushing to disk (no new environment variables; gate: `scripts/gate-cache-disk.sh`).  The fingerprint
+hashes the environment, not the evolving MoE heat-map sidecar or the auto-sized arena, so for cross-restart
+reproducibility on a partial expert arena pin `MOE_EXPERT_HEATMAP=load` and an explicit `MOE_EXPERT_CACHE_MIB`
+(`GREEDY-PURITY.md` §89).
 
 *The kill-switches, A/B arms and diagnostics for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §15.*
 
@@ -1503,23 +1515,28 @@ exists only to disable it for an A/B, a bisect or a report.
 
 ## 53. (pointer) the routed-expert k-quant GEMMs, and the opt-in IQ/Q2_0 extension — diagnostics, not end-user variables
 
-The RDNA4 routed-expert GEMMs for Q4_K / Q5_K experts are bit-identical to the MMQ dispatch they replace and are on
-by default.  The f16 variant that was default-on at r494 is not bit-identical, and **since r555 it is opt-in
-(`GGML_CUDA_MOE_KQ_F16=1`, default off)**: its confident-point exact-fallback A/B reads mean KLD 0.007674 / same-top-p
-97.434 % on Qwen4-35B-A3B UD-Q4_K_XL and 0.020436 / 97.886 % on the all-Q6_K Qwen3.6-35B-A3B point, over the 0.005 /
-98.0 % limits, so a path over the limits is not a default (its product is still closer to the BF16/f32 reference than
-int8 — 0.015559 vs 0.016493 KLD against a BF16 base — and the opt-in arm keeps the fused gate+up+SwiGLU and +8.8 %
-pp512 / +8.6 % pp2048 at 2 devices).  The IQ / Q2_0 routed-expert layouts (`IQ2_S` / `IQ3_XXS` / `IQ3_S` / `IQ4_XS` /
-`IQ4_NL` / `Q2_0`) have **two** paths: since r516 (contributor PR #499) the default is an exact-integer Q8_1 x integer
-code INT8-WMMA path (`mmq-moe-kq-f16.cu`), bit-identical to stock MMQ on the prefill-logit gate and a measured
-prefill win (+24.6 % pp4096 at `-ub 512`, +9.7 % at `-ub 2048` on `Qwen3.8-Flash-Next IQ3_S`, decode flat), disabled
-only by `GGML_CUDA_MOE_KQ_I8_IQ=0` and (since r555) independent of `GGML_CUDA_MOE_KQ_F16`; the r505 opt-in f16 IQ arm
-(`GGML_CUDA_MOE_KQ_F16_IQ=1`, contributor PR #495) is still selectable and still off by default because it costs mean
-KLD **0.0229** / 96.2 % same-top-p against the int8 arm, over the delivery's 0.005 / 98.0 % limit (MMQ keeps the IQ
-codes exact and quantises only the activation; that kernel rounds both the dequantized weight and the activation to
-f16).  With `GGML_CUDA_MOE_KQ_F16_IQ` unset the r505 arm never runs, and disabling all routed-expert WMMA takes both
-`GGML_CUDA_MOE_KQ_F16=0` (its default) and `GGML_CUDA_MOE_KQ_I8_IQ=0`.  Their kill switches, the bit-for-bit checker
-and the census are documented in `DIAGNOSTIC.md` §53.  Nothing in this section is needed to run the delivery.
+The RDNA4 routed-expert GEMMs for Q4_K / Q5_K / Q6_K are now served by the **exact-int32 INT8-WMMA path** default
+ON since r565 (`mmq-moe-kq-f16.cu`): same Q8_1 quantization, integer weight codes and MMQ accumulation order, so it is
+bit-identical to the exact chain (confident Qwen4 UD-Q4_K_XL and all-Q6_K Qwen3.6-35B-A3B points: 0.000000 / 100.000 %
+vs the chain; +5.3 % / +4.9 % pp512/pp2048 over the r564 exact chain).  `GGML_CUDA_DISABLE_MOE_KQ_GEMM=1` restores
+stock routed MMQ for all k-quants.  The f16 variant that was default-on at r494 is not bit-identical, and **since r555
+it is opt-in (`GGML_CUDA_MOE_KQ_F16=1`, default off)**: its confident-point exact-fallback A/B reads mean KLD 0.007674 /
+same-top-p 97.434 % on Qwen4-35B-A3B UD-Q4_K_XL and 0.020436 / 97.886 % on the all-Q6_K Qwen3.6-35B-A3B point, over
+the 0.005 / 98.0 % limits, so a path over the limits is not a default (its product is still closer to the BF16/f32
+reference than int8 — 0.015559 vs 0.016493 KLD against a BF16 base — and the opt-in arm keeps the fused
+gate+up+SwiGLU, measured +8.8 % pp512 / +8.6 % pp2048 at 2 devices in its r555 record).  The IQ / Q2_0 routed-expert
+layouts (`IQ2_S` / `IQ3_XXS` / `IQ3_S` / `IQ4_XS` / `IQ4_NL` / `Q2_0`) have **two** paths: since r516 (contributor
+PR #499) the default is an exact-integer Q8_1 x integer code INT8-WMMA path (`mmq-moe-kq-f16.cu`), bit-identical to
+stock MMQ on the prefill-logit gate and a measured prefill win (+24.6 % pp4096 at `-ub 512`, +9.7 % at `-ub 2048` on
+`Qwen3.8-Flash-Next IQ3_S`, decode flat), disabled only by `GGML_CUDA_MOE_KQ_I8_IQ=0` and (since r555) independent of
+`GGML_CUDA_MOE_KQ_F16`; the r505 opt-in f16 IQ arm (`GGML_CUDA_MOE_KQ_F16_IQ=1`, contributor PR #495) is still
+selectable and still off by default because it costs mean KLD **0.0229** / 96.2 % same-top-p against the int8 arm,
+over the delivery's 0.005 / 98.0 % limit (MMQ keeps the IQ codes exact and quantises only the activation; that kernel
+rounds both the dequantized weight and the activation to f16).  With `GGML_CUDA_MOE_KQ_F16_IQ` unset the r505 arm
+never runs, and disabling all routed-expert WMMA takes `GGML_CUDA_DISABLE_MOE_KQ_GEMM=1` (k-quant exact path) and
+`GGML_CUDA_MOE_KQ_I8_IQ=0` (IQ/Q2_0 exact path); `GGML_CUDA_MOE_KQ_F16=0` is its default and does not disable the
+exact paths.  Their kill switches, the bit-for-bit checker and the census are documented in `DIAGNOSTIC.md` §53.
+Nothing in this section is needed to run the delivery.
 
 ## 54. (pointer) the RDNA4 dense K-quant large-batch route — a diagnostic, not an end-user variable
 
@@ -1590,11 +1607,17 @@ documented here only because the delivery sets its default.  The verification is
 `scripts/gate-cublas-residency.sh` (gate 66); the kill switches and the before/after census are
 [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §58.
 
-## 59. (pointer) the Q6_K hc-up fused mixer and the RDNA3_0 Q6_K short-K mmvq block — diagnostics, not end-user variables
+## 59. (pointer) the Q6_K hc-up fused mixer, the DSV4 HC pre/post ops and the RDNA3_0 Q6_K short-K mmvq block — diagnostics, not end-user variables
 
-`LLAMA_HC_MIX_Q6K`, `GGML_CUDA_MMVQ_RDNA3_Q6K_SHORT_K` and the `GGML_CUDA_HC_UP_CENSUS=1` `w_up=` field are
-kill-switches and a census, not end-user tuning.  The 3-arch KLD/tg128 matrix, the numeric-arm/re-baseline note for
-the ub <= 8 Q6_K-hc point, and the two switches are [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §59.
+`LLAMA_HC_MIX_Q6K`, `GGML_CUDA_MMVQ_RDNA3_Q6K_SHORT_K`, `GGML_CUDA_HC_POST_RMS` (and its `_DEBUG` census),
+`GGML_CUDA_HC_UP_CENSUS=1` and the `w_up=` field are kill-switches and diagnostics, not end-user tuning.  Since r564
+the fused Q6_K hc mixer is bit-identical to the unfused chain on gfx1201/gfx1100/gfx1151 (0.000000 / 100.000 %
+default vs `LLAMA_HC_MIX_Q6K=0`) and remains default ON, with `=0` the exact chain fallback; since r566 the DSV4
+`HC_PRE`/`_POST` ops and the `HC_POST_RMS` fusion are bit-identical to the chain on every reaching class/split too
+(0.000000 / 100.000 % default/PRE/POST, `dsv4_pre_op`/`dsv4_post_op` hard arms), and `GGML_CUDA_HC_POST_RMS=0` is
+the unfused three-op chain.  The opt-in `GGML_CUDA_MMB_HC16=1` BF16 producer-slot arm remains a separate numerics
+arm (0.015575 / 95.259 %) and stays off by default.  The 3-arch KLD/tg128 matrix, the r514 numeric-arm history,
+the DSV4 exactness table and the short-K block are [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §59.
 
 ## 60. (pointer) the CPU multimodal-projector file mapping — a kill switch, not an end-user variable
 

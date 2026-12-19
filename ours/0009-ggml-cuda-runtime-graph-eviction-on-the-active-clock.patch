@@ -48,7 +48,7 @@ Its grid stall pad on RDNA4 only (rdna-boosts PR #397) is in the release since r
  2 files changed, 145 insertions(+), 20 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
-index fb42b115d3..308be2a926 100644
+index f21fc68373..8bc7b67fee 100644
 --- a/ggml/src/ggml-cuda/common-context.cuh
 +++ b/ggml/src/ggml-cuda/common-context.cuh
 @@ -564,12 +564,13 @@ struct ggml_backend_cuda_context {
