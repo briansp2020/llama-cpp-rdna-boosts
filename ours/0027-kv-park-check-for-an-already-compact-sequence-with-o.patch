@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 18 Dec 2026 10:34:39 +0000
-Subject: [PATCH 27/29] kv park: check for an already compact sequence with one
+Subject: [PATCH 27/30] kv park: check for an already compact sequence with one
  pass over the cell arrays
 
 r540 compacts the solo slot on every request launch (compact_solo_slot, unified KV).  In the common case the
