@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 8 Dec 2026 21:21:53 +0000
-Subject: [PATCH 02/27] qwen4exp: gate copy before attention on prefill-sized
+Subject: [PATCH 02/28] qwen4exp: gate copy before attention on prefill-sized
  graphs
 
 * qwen4exp: gate copy before attention on prefill-sized graphs so Qcur_full dies early (LLAMA_GATE_EARLY)
@@ -12,10 +12,10 @@ Subject: [PATCH 02/27] qwen4exp: gate copy before attention on prefill-sized
  1 file changed, 9 insertions(+)
 
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 88c5579823..3dfde944f7 100644
+index 54da0ea0e5..3cc42e4e7a 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -3515,6 +3515,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+@@ -3519,6 +3519,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
          ggml_element_size(Qcur_full) * n_embd_head);
      gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
      cb(gate, "gate_reshaped", il);

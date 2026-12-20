@@ -20,6 +20,7 @@
   - run a prebuilt ROCm image (10.2, `ghcr.io/stew675/llama-cpp-rdna-boosts`): [`CONTAINERS.md`](CONTAINERS.md).
 - **What to read next**: [`patches/README.md`](patches/README.md) (per block, its knobs),
   [`ENVIRONMENT.md`](ENVIRONMENT.md) and [`DIAGNOSTIC.md`](DIAGNOSTIC.md) (every variable),
+  [`HIGH-SPEED.md`](HIGH-SPEED.md) (opt-in lossy high-speed one-liner), 
   [`COMMUNITY-CONFIG.md`](COMMUNITY-CONFIG.md) (measured configuration tables), the top of
   [`WORKLOG.md`](WORKLOG.md) (what changed recently).
 
@@ -48,7 +49,18 @@ gated-delta-net prefill, BF16 KV and WMMA flash-attention, fused MoE and
 k-quant decode paths, a hybrid all-reduce, qwen4exp (Qwen3.8-Flash-Next)
 support, and an attention-memory campaign that frees several GiB of VRAM.
 
+**Correctness note (A6, r568).**  On RDNA4 with a user's `ROCBLAS_USE_HIPBLASLT=0` determinism pin, the
+pinned-mode BF16 dense GEMMs now run exact-order FP32-FMA MMB kernels that reproduce rocBLAS/TensileLite's
+`MT64x32x8_SE_AMAS2...GSU1` and `MT128x32x16_SE...GSU3` orders bit for bit (0.000000 KLD against the pinned
+stock chain; candidate logits file byte-identical), so the pin is cheap without moving numerics; the old
+divergent WMMA/tiny arm remains available only as an opt-in lossy diagnostic arm (see `INVARIANTS.md` r568,
+`DIAGNOSTIC.md` §10.2 and `benchmarks/2026-12-19-mmb-bf16-exact-order.md`).  A load-time `warn:` line on stderr
+(visible without `-lv`) announces this choice when the pinned default is active and the legacy lossy arm would be
+faster; the opt-in lossy speed settings are listed in [`HIGH-SPEED.md`](HIGH-SPEED.md).
+
 **Everything this delivery adds is default-on — you should not need to set any environment variable.**
+If you want maximum benchmark numbers and accept changed numerics, [`HIGH-SPEED.md`](HIGH-SPEED.md) collects the
+lossy speed switches into a copy-paste one-liner and a short table.
 [`ENVIRONMENT.md`](ENVIRONMENT.md) documents every end-user variable the set adds or repoints — the opt-ins,
 the tuning values and the options, with their defaults — and [`DIAGNOSTIC.md`](DIAGNOSTIC.md) holds the
 kill-switches, A/B arms and diagnostics, which you only reach for when something is wrong or you are bisecting.
@@ -78,6 +90,11 @@ re-base; release `v20-8e821c729-r535`).  `release.json` is authoritative; the nu
   whose base carries upstream's own commit; the two `src/models/qwen4exp.cpp` adaptations it needed live in
   [block 0010](patches/README.md#0010--f3--the-qwen4exp-hyper-connection--lightning-indexer--qsa-family) now
   (`TODO` #426).  A Qwen4 checkpoint loads from the base itself.
+- **exact sequence-parallel prefill (r569, correctness audit A5):** `LLAMA_SEQPAR` ships ON on non-Windows and
+  its per-layer gathers now use the **exact F32 wire**, bit-identical to `LLAMA_SEQPAR=0`; the lossy wire remains
+  opt-in (see [`HIGH-SPEED.md`](HIGH-SPEED.md)).  See
+  [block 0012](patches/README.md#0012--f5--the-modelloadergraphcontext-seams) and
+  [`ENVIRONMENT.md`](ENVIRONMENT.md) §21.
 
 Each block is one `git am` commit, and the series is linear (a block assumes its predecessors), so the set
 is applied whole.
@@ -295,7 +312,9 @@ HIP_VISIBLE_DEVICES=0,1,2 ./build/bin/llama-cli -m <model> -ngl 99 -sm tensor -m
 >
 > **KV-cache quantisation:** a **source build** compiles native flash-attention K/V pairs for `f16`, `bf16`,
 > `q8_0`, `q5_1`, `q4_0`, `iq4_nl` and `f8_e4m3` (seven; `q4_1` and `q5_0` were retired at r443), so every
-> KV cache type a consumer has a reason to pick is read natively.  The **images** ship five of them (`f16`, `bf16`, `q8_0`, `q5_1`, `f8_e4m3`) for their own size
+> KV cache type a consumer has a reason to pick is read natively.  Use `iq4_nl` where a model recipe names
+> `q4_1` (same-or-smaller cache, lower KLD at depth) and `q5_1` where it names `q5_0`; both are in the
+> default pair set.  The **images** ship five of them (`f16`, `bf16`, `q8_0`, `q5_1`, `f8_e4m3`) for their own size
 > budget: a `q4_0`/`q4_1`/`q5_0`/`iq4_nl` cache in an image still works but stages through f16 -- correctness
 > unaffected, decode slower at depth (measured -22 % with a q4_0 27B cache at d98304) -- so in an image use
 > `-ctk q8_0 -ctv q8_0` (or `q5_1`) for a long context:

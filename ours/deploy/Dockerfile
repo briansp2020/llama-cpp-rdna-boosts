@@ -8,8 +8,8 @@
 # in the README.  GGML_NATIVE=ON tunes the CPU code for the machine that builds the image.
 FROM rocm/dev-ubuntu-24.04:10.2.0-full AS build
 ARG UPSTREAM=c4b6890f8ae6051f1e6be32637de1319fc58fb61
-ARG RELEASE=v20-c4b6890f8-r566
-ARG TREE=2f19432eae76
+ARG RELEASE=v20-c4b6890f8-r578
+ARG TREE=833907e0beb2
 ARG AMDGPU_TARGETS=gfx1201
 ARG JOBS=
 RUN apt-get update && apt-get install -y --no-install-recommends git cmake libssl-dev ca-certificates \

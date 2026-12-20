@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 18 Dec 2026 10:34:39 +0000
-Subject: [PATCH 27/27] kv park: check for an already compact sequence with one
+Subject: [PATCH 27/28] kv park: check for an already compact sequence with one
  pass over the cell arrays
 
 r540 compacts the solo slot on every request launch (compact_solo_slot, unified KV).  In the common case the
@@ -115,10 +115,10 @@ index ba6ef527ee..f57d41bce3 100644
  
      std::vector<uint32_t> src;
 diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
-index 567e1e5dd2..17df3854b6 100644
+index 9a487aeb73..6d55c83cd7 100644
 --- a/src/llama-memory-hybrid-idx.cpp
 +++ b/src/llama-memory-hybrid-idx.cpp
-@@ -528,6 +528,8 @@ void llama_memory_hybrid_idx::state_read(llama_io_read_i & io, llama_seq_id seq_
+@@ -529,6 +529,8 @@ void llama_memory_hybrid_idx::state_read(llama_io_read_i & io, llama_seq_id seq_
              // a restore that rewrites cells does it behind the pool layout's back
              if (!sinfos_attn.empty()) {
                  mem_idx_stale_set(seq_id, 0);
@@ -127,7 +127,7 @@ index 567e1e5dd2..17df3854b6 100644
              }
          }
  
-@@ -586,7 +588,22 @@ bool llama_memory_hybrid_idx::attn_idx_in_step(llama_seq_id seq_id) const {
+@@ -587,7 +589,22 @@ bool llama_memory_hybrid_idx::attn_idx_in_step(llama_seq_id seq_id) const {
      }
  
      for (llama_seq_id s = 0; s < LLAMA_MAX_SEQ; ++s) {
@@ -151,7 +151,7 @@ index 567e1e5dd2..17df3854b6 100644
              return false;
          }
      }
-@@ -660,6 +677,12 @@ bool llama_memory_hybrid_idx::seq_compact(llama_seq_id seq_id) {
+@@ -661,6 +678,12 @@ bool llama_memory_hybrid_idx::seq_compact(llama_seq_id seq_id) {
      if (!attn_idx_in_step(seq_id) || !mem_idx->can_compact(seq_id)) {
          return false;
      }

@@ -1,29 +1,29 @@
-# ours: our production stack on top of the current rdna-boosts release (r566)
+# ours: our production stack on top of the current rdna-boosts release (r578)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v20-c4b6890f8-r566`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `c4b6890f8` + the
+**Base:** `v20-c4b6890f8-r578`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `c4b6890f8` + the
 release). The patches apply to that release, not to the files beside `ours/` on this branch: a GitHub sync can move
 those to a newer release, and the release tags are not copied to forks.
 
 ```
 git clone -b ours https://github.com/briansp2020/llama-cpp-rdna-boosts ours-branch
-git clone -b v20-c4b6890f8-r566 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
+git clone -b v20-c4b6890f8-r578 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout c4b6890f8
-bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r566 release
+bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r578 release
 git am ../ours-branch/ours/*.patch                               # 28 patches (0001-0028)
-git rev-parse HEAD^{tree}                                        # 2f19432eae76...
+git rev-parse HEAD^{tree}                                        # 833907e0beb2...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
 *Reproducing it*), `deploy/docker-compose.yaml` (our production compose file, local paths replaced by
 `./models`) and `tools/mkhead.py` (one step of the draft-head recipe).
 
-## Performance (r566 + 27, 2026-12-18)
+## Performance (r578 + 28, 2026-12-19)
 
 One 2x R9700 box in the production configuration (see *Reproducing it*): 256K context, 4 slots, MTP speculative
 decoding (draft n-max 3) with ngram-mod drafts (n-max 7, `LLAMA_SPEC_NGRAM_GATE=1`), greedy requests.
@@ -36,18 +36,18 @@ generated tokens over decode time. Mean of 2 runs after 1 warm-up, one slot, one
 
 | depth | PP (t/s) | TTFT (s) | TG (t/s) |
 |---|---|---|---|
-| 0 | 2946 | 0.70 | 135 |
-| 8K | 3187 | 0.64 | 141 |
-| 16K | 3041 | 0.67 | 139 |
-| 24K | 3086 | 0.66 | 156 |
-| 32K | 2881 | 0.71 | 157 |
-| 40K | 3011 | 0.68 | 163 |
-| 48K | 2772 | 0.74 | 156 |
-| 56K | 2840 | 0.72 | 164 |
-| 64K | 2875 | 0.71 | 163 |
-| 128K | 2586 | 0.79 | 148 |
-| 192K | 2379 | 0.86 | 150 |
-| 240K | 2252 | 0.91 | 138 |
+| 0 | 2942 | 0.70 | 135 |
+| 8K | 3017 | 0.68 | 141 |
+| 16K | 2939 | 0.70 | 139 |
+| 24K | 3075 | 0.67 | 156 |
+| 32K | 3051 | 0.67 | 156 |
+| 40K | 2853 | 0.72 | 162 |
+| 48K | 2769 | 0.74 | 155 |
+| 56K | 2756 | 0.74 | 163 |
+| 64K | 2802 | 0.73 | 163 |
+| 128K | 2512 | 0.82 | 147 |
+| 192K | 2375 | 0.86 | 150 |
+| 240K | 2242 | 0.91 | 139 |
 
 TG is draft-assisted and moves with draft acceptance (64-92 % of drafted tokens accepted per depth here) more than with
 depth. Our runner differs from the site's (not public) in three ways: llama-server's native `/completion` with
@@ -67,7 +67,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `2f19432eae76`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `833907e0beb2`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -228,7 +228,25 @@ Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0017 
 `llama-cli -fa on -c 32768`, 256 greedy tokens: decode 128.3 t/s after a short prompt and 118.6 at a 22K prompt; with
 the MTP head 166.3 and 158.1.
 
-## Validation (r566 + 28, 2026-12-19)
+## Validation (r578 + 28, 2026-12-19)
+
+- Rebased from r566 onto r578 (same upstream `c4b6890f8`). r574 reworked the expert cache's take-over promises (a
+  lock-free pending-promise count, a locked table lookup, promises consumed only when both fused lanes commit);
+  0001 and 0007 were adapted to it: our mmap tier now clears and makes promises through the release's setter, the
+  in-place-miss check runs after the release's repair, and the mmap staging branch zeroes the r573 padding tail.
+  The other 26 patches apply unchanged.
+- Production model: greedy, the 4.4K prompt set, mid prefill, both depth texts and the 256K needle (6,358) give the
+  r566 + 28 hashes; full-logit KLD 0.000000 against r566 + 28 (same top token 100 %); 0 faults; no host-staged peer
+  copies, no re-filled skipped copies, no in-place misses in the log.
+- Qwen4-35B-A3B (Q4_K_M) long-prompt output moves with r578; the stock r578 build gives the same hash. Short prompts
+  and MTP are unchanged.
+- Validation suites (7-model comparison against the stock release, one-GPU production configuration, `-sm layer` and
+  `-sm tensor`, Inkling-2-Mini plain and DSpark): every reference hash, 0 faults. Depth curve: within the run-to-run
+  spread of r566 + 27 (one run). No stress run.
+- `deploy/Dockerfile` was not rebuilt from scratch for r578; the source it builds (release tag + `apply-all.sh` +
+  `git am`, from a fresh clone) is tree `833907e0beb2`.
+
+### r566 + 28 (2026-12-19)
 
 - 0028 is new (the Muse Glimmer sandwich-norm fold); 0001-0027 are unchanged.
 - Production model: 0028 never matches (its census logs no fused chain); greedy and the 4.4K prompt set give the

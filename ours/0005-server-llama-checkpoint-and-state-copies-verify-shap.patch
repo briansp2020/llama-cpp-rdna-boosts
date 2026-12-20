@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 20:41:03 +0000
-Subject: [PATCH 05/27] server / llama: checkpoint and state copies --
+Subject: [PATCH 05/28] server / llama: checkpoint and state copies --
  verify-shape checkpoint tail, ubatch data block reuse, copies queued before
  the next batch and in rounds
 
@@ -240,10 +240,10 @@ index a32c50c7a4..bc20269364 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index a51291f041..e861cb0157 100644
+index 210980599b..45b9698333 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1407,6 +1407,7 @@ llama_context::llama_context(
+@@ -1412,6 +1412,7 @@ llama_context::llama_context(
  }
  
  llama_context::~llama_context() {
@@ -251,7 +251,7 @@ index a51291f041..e861cb0157 100644
      // give the Meta view-slot pair back: the pair belongs to the BUFFER, so a later context may reuse it
      meta_slot_pairs().release(meta_slot_pair);
      meta_slot_pair = -1;
-@@ -5822,6 +5823,57 @@ static bool llama_state_async_enabled(size_t total) {
+@@ -5824,6 +5825,57 @@ static bool llama_state_async_enabled(size_t total) {
      return total <= max_bytes || llama_state_banded_enabled();
  }
  
@@ -309,7 +309,7 @@ index a51291f041..e861cb0157 100644
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
  // pinned regions and the device copies back to back, so a 112.6 MiB recurrent checkpoint paid ~5.3 ms of
  // memcpy plus ~6.4 ms of device copies per restore (and 5.7 + 6.3 per save) serially.  The pieces are cut into
-@@ -6612,6 +6664,25 @@ public:
+@@ -6614,6 +6666,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -335,7 +335,7 @@ index a51291f041..e861cb0157 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -6927,6 +6998,25 @@ public:
+@@ -6929,6 +7000,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -361,7 +361,7 @@ index a51291f041..e861cb0157 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -8928,6 +9018,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+@@ -8930,6 +9020,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
      return ctx->state_seq_set_data(seq_id, src, size, flags);
  }
  

@@ -200,7 +200,7 @@ is worth keeping moves it to that archive under its own number rather than growi
 | **§89 addendum (r310)** | on a **covering** pool the prior is *not* the carrier: the Flash-Next IQ3_XXS host-expert shape at 1 GPU `-ncmoe 47` (141 tensors / 40 012.5 MiB pinned, `h = 1.0000`, `evictions = 0`) reads the **same** text with `MOE_EXPERT_HEATMAP=load` and with `MOE_EXPERT_HEATMAP=0`, 3/3 each — the §89 mechanism needs a *partial* arena to bite.  What does move it there is `ROCBLAS_USE_HIPBLASLT` (`296/91ef8940d66e` off, 3/3, against `302/fb8da5c09068` on, 4/4), i.e. the §44 library rule.  So a host-expert text arm pins **both** states, and a KLD point records both in its identity (`gate-prefill-logits.sh --pin`, r310); `TODO` #344 retired | numbers + doctrine (r310, `benchmarks/2026-11-18-host-expert-prefill-oracle.md`) |
 | **§90** | a mixed K/V pair is a new kernel family, and the tile instantiation, the F16-scratch allocator and the RDNA4 band must read **one** V-type function, or a native read and a staged scratch disagree: optional block `0101` (block 17 of r287 until the r288 re-org) gives `flash_attn_tile` a second type parameter (`type_V`) and instantiates head 256 only (K `q8_0` with V `q4_0` / `q5_0` / `q5_1`), and `ggml_cuda_fattn_tile_type_V()` is the function the launcher's `need_f16_V`, `ggml_cuda_flash_attn_ext_get_alloc_size` and the tile dispatch all ask, so a pair cannot be read natively while its F16 scratch is still reserved (the three earlier drifts: the missing q4_0 arm, the mixed-K/V NaNs that read raw q4_0 as F16, the missing RDNA2 bf16 scratch).  The pair is reachable only through two different `--cache-type-*` values; same-type caches are bit-identical, and `GGML_CUDA_FA_KV_MIXED=0` restores the staged path (11-12 % behind at 32768 cells, 25 % at 100000 on a 2-GPU tensor split).  A new pair owes the whole W=1..8 sweep, and the RDNA4 band and the tile are different families: gate **both** (`GGML_HIP_FA_BAND_WMMA=0` / `GGML_CUDA_FA_WMMA_256=0` for the tile) | doctrine + fix (r287, optional `0101` -- block 17 of r287 until the r288 re-org, PR #312; `scripts/gate-mixed-kv.sh`; `WORKLOG.md` r287) |
 | **§91** | a kernel family chosen by the **exact verify width** is a purity break even when it is faster, so it may only ship as an opt-in whose floor cannot reach 1 column, and the release must prove the OFF arm is untouched: block 07's WMMA `iu8` verify family (`--wmma-verify off\|auto\|N`, default **off**) replaces the K-split `mmvq` kernel for N..8 columns and leaves 1 column on it, so while it is ON a W=1 decode and a W=8 verify of the same state take different kernels -- invariant 1 above, violated by construction.  Same real-number result, different accumulation order (**3.2e-7 relative** against the K-split kernel at widths 2..8, Q8_0 1.7e-7), but greedy text **does** move with it on (DFlash2 n7: recall, prose and code hashes all differ from the OFF arm), which is why it is not default-on and why `=1` is clamped to 2.  Its worth is width-shaped and **type-shaped** (content-fixed, `-npl 1..8`: -8.5 % at 2 columns, +1.9 % at 6, +9.4 % at 8 on 1 GPU; -5.7 %/-4.4 %/+10.6 % on a 2-GPU tensor split; Q8_0 -1.0 %/+1.4 %/+3.7 %), and the *reason* the floor cannot simply drop is measured: **at 2-4 columns the K-split kernel is at 92-98 % of the DRAM roof** (590-630 GB/s of 644 on a 253-479 MB matrix), so no narrower tile or dot-product form has anything to win there, and a full 16x16 tile whatever the column count (an `iu8` WMMA cannot be narrowed) is worth 3-8 % against a kernel that is at the roof (**r312**, `TODO` #329 retired -- the family stays opt-in and width-split; default-on is blocked by the W=1 purity break, not by the low band).  So since r312 `auto` is a **per-type** floor (5 for Q4_K/Q5_K, 8 for Q6_K/IQ4_XS/Q8_0, from a one-`MUL_MAT` DRAM-cold sweep) and an explicit `N` is the uniform calibration arm; a blanket 7 still paid Q6_K's -0.4 % at 7 and never reached the K-quants' 5- and 6-column wins, worth +2.9 % at 6 columns end to end and neutral elsewhere, on one card and on a 2-GPU `tensor` split.  Widths >8 are MMQ so an adaptive MTP `n_max 12` arm is neutral.  The OFF arm is byte-identical to r311 on both the spec and the plain-decode arms (spec `56612340f420`, and an explicit floor 7 `b7d28482ca5f` on both builds), which is the release's purity evidence | doctrine + an opt-in kernel family (r290, block 07, PR #317 by @burnoutIA; **r312** per-type `auto`; `scripts/gate-prefill-logits.sh` and the four-axis on the OFF arm; `WORKLOG.md` 261115.002, 261118.005) |
-| **§92** | **a feature that splits the per-token chain across devices is a batch-width change, not a reordering of the collective it replaces -- and it may not be called rounding-neutral**: sequence parallelism (block 12, `LLAMA_SEQPAR`, default **on**, `LLAMA_SEQPAR=0` off) runs the qwen4exp hyper-connection mixers, gated norms, shared expert and their GEMMs on each device's own token slice of a 2+-device `-sm tensor` prefill ubatch, so that chain executes at `T/n` instead of `T`.  The claim that only the reduce-scattered sums' order changes is **false and is disproved by the feature's own switch**: `LLAMA_SEQPAR_RS=0` (all-reduce + local slice, the identical values) reads the **same** 0.014184 / 96.373 % as `RS=3`, so the divergence is the half-width GEMM tiling and reduction order across the whole per-token chain -- the same class as changing `-ub`. On the delivery's family-switch point (Flash-Next GSQ-RCO IQ3_XXS, 2 devices `--sm tensor`, `-ncmoe 47 -ot per_layer_token_embd.*=CPU`, `ROCBLAS_USE_HIPBLASLT=0`) it reads **0.014184 / 96.373 %** against a same-kernel `-ub 256` control of **0.013587 / 96.225 %** and a base PPL of 2.8450 (control 2.8502), i.e. it misses the absolute limits (0.005 / 98 %) and is 4 % above the control on KLD while *better* on top-p; the bf16 gather wire is exactly its own round-only control (`GGML_SEQPAR_GATHER_ROUND=1`, both 0.014372 on the reviewer's box).  The F32 wire reads **0.010644 / 96.833 %** (better than the control on both) but is **-2.1 %** on the default RCCL-ring chain where the gather bytes are the cost -- so the shipped default is the bf16 wire with that documented trade, and it can never be quoted as rounding-level. **The band it may engage in is the GRAPH's, not a threshold's**: a token-split ubatch at or below the fused hyper-connection decode band cannot be served (`GGML_OP_HC_MIX`/`HC_COMBINE` assert mirrored inputs), so `LLAMA_SEQPAR_MIN` is clamped to **17** since r296 and decode/verify graphs are below it by construction | doctrine + fix (r291, block 12, contributor PR #315 by @briansp2020; `scripts/gate-seqpar.sh`; `benchmarks/2026-11-15-seqpar.md`; `WORKLOG.md` 261115.004, 261116.003) |
+| **§92** | **a feature that splits the per-token chain across devices is a batch-width change, not a reordering of the collective it replaces -- and it may not be called rounding-neutral**: sequence parallelism (block 12, `LLAMA_SEQPAR`, default **on**, `LLAMA_SEQPAR=0` off) runs the qwen4exp hyper-connection mixers, gated norms, shared expert and their GEMMs on each device's own token slice of a 2+-device `-sm tensor` prefill ubatch, so that chain executes at `T/n` instead of `T`.  The claim that only the reduce-scattered sums' order changes is **false and is disproved by the feature's own switch**: `LLAMA_SEQPAR_RS=0` (all-reduce + local slice, the identical values) reads the **same** 0.014184 / 96.373 % as `RS=3`, so the divergence is the half-width GEMM tiling and reduction order across the whole per-token chain -- the same class as changing `-ub`. On the delivery's family-switch point (Flash-Next GSQ-RCO IQ3_XXS, 2 devices `--sm tensor`, `-ncmoe 47 -ot per_layer_token_embd.*=CPU`, `ROCBLAS_USE_HIPBLASLT=0`) it reads **0.014184 / 96.373 %** against a same-kernel `-ub 256` control of **0.013587 / 96.225 %** and a base PPL of 2.8450 (control 2.8502), i.e. it misses the absolute limits (0.005 / 98 %) and is 4 % above the control on KLD while *better* on top-p; the bf16 gather wire is exactly its own round-only control (`GGML_SEQPAR_GATHER_ROUND=1`, both 0.014372 on the reviewer's box).  The F32 wire reads **0.010644 / 96.833 %** (better than the control on both) but is **-2.1 %** on the default RCCL-ring chain where the gather bytes are the cost -- so the shipped default is the bf16 wire with that documented trade, and it can never be quoted as rounding-level. **The band it may engage in is the GRAPH's, not a threshold's**: a token-split ubatch at or below the fused hyper-connection decode band cannot be served (`GGML_OP_HC_MIX`/`HC_COMBINE` assert mirrored inputs), so `LLAMA_SEQPAR_MIN` is clamped to **17** since r296 and decode/verify graphs are below it by construction  **Superseded at r569 (A5, correctness audit):** the shipped gather wire is now the **exact F32 wire** and is bit-identical to `LLAMA_SEQPAR=0` across the 2/3-device Flash-Next and Qwen4 matrix (0.000000 / 99.990-100.000 %; greedy text identical), with the BF16 wire kept only as an opt-in lossy A/B arm (`LLAMA_SEQPAR_GATHER_BF16=1`); the Qwen4 divergence found in the matrix was a token-count MMB dispatch floor on the shared-expert gate, fixed by `ggml_mul_mat_set_full_tokens` reading the full batch token count in the MMB floor.  The remaining ~4 % exact-wire cost is PCIe link bytes (campaign `wip/seqpar-gather-overlap/`).  See §125. | doctrine + fix (r291, block 12, contributor PR #315 by @briansp2020; `scripts/gate-seqpar.sh`; `benchmarks/2026-11-15-seqpar.md`; `WORKLOG.md` 261115.004, 261116.003; **exact F32 default at r569**) |
 | **§93** | **a fusion that reads an expert table DIRECTLY is only reachable above the decode/verify band when that table is DEVICE-resident, so an in-place contract for it is unverifiable — and must not be assumed to be the carrier of a residency-dependent text:** a routed `MUL_MAT_ID` whose weight is a host buffer is its own single-node scheduler split, so `gate`/`up`/`GLU` never share a graph and the four prefill MoE fusions (MMB routed GLU, the MMQ gate+up+GLU triple, the MMQ shared-quantize pair, the MMQ `swiglu→down` fold) decline for SHAPE on every `-ncmoe` arm (census 0/0 on 35B-A3B Q8_0/Q4_K_M/Q3_K_M and Flash-Next IQ3_XXS, `-sm layer` and `-sm tensor`; `pair=0/117` only on a fully device-resident model, where the cache has no tables).  So the r258/r266 in-place stand-down guarded a case that cannot occur, a 'residency selected the kernel set' differential must be re-attributed before it is fixed, and the contract is still worth carrying (three-state: NONE / IN_PLACE / MIXED-stand-down) because it is what makes the fusions residency-neutral *if* a config ever reaches them.  Read the `-lv 4` census (`prefill MoE fusions: <kind>=<in_place>/<staged> … mixed_lanes=N`) first | doctrine + finding (r297, blocks 09/10, `TODO` #327 retired; `benchmarks/2026-11-16-prefill-in-place-fusion-contract.md`) |
 | **§94** | **a table resolved from a recycled scheduler buffer must be identified by its SEMANTIC ROLE, not by device + layer — and a take-over's "do not fill the copy" promise must be repairable:** a layer's `ffn_gate_exps`/`ffn_up_exps`/`ffn_down_exps` share a device and a layer number, and a layer's routed ops are issued back to back, so the graph allocator's recycled `input_cpy` address is routinely a *sibling role's*; the hooks resolve the host master (right role) while the consumer's redirect resolved the copy pointer, so a stale alias made the redirect serve the neighbour's arena in place — `blk.43.ffn_up_exps` computed from `blk.43.ffn_down_exps` (`nan`, then `-2.1e7`, Flash-Next + MTP, 2 devices `-sm layer`, `-c 32768`), one near-tie flip, and a degenerate continuation where a capture bakes the wrong pointer in.  The role check is one in-place string compare per routed op and rejects once in a 24 K-token prompt; the fallback is the existing `(layer, sem_role, device)` key.  A byte validator cannot see it (`MOE_EXPERT_CACHE_VALIDATE=3` read 0 `MISMATCH` on the NaN arm: the arena held the model's bytes).  Separately, a hook's promise that the scheduler may skip `input_cpy` can be broken by an arena eviction landing between the hook and the consumer's launch, so the consumer re-fills the skipped buffer from the host master when the promise is still outstanding for that buffer (`MOE_EXPERT_TAKEOVER_FAULT=1` proves the path byte-identical to the staged arm; ordinary runs read `broken=0 repaired=0`) | doctrine + fix (r298, blocks 09/10/15, `TODO` #335 + #336 retired; `benchmarks/2026-11-16-in-place-read-alias-role.md`, `INVARIANTS.md` r298) |
 | **§95** | a mid-run tier fault leaves a MIXTURE, and a mixture is gated on the LOGITS — its ~1e-5 association difference is a near-tie coin flip in the text, so a wholesale fault arm keeps the byte-identical assertion and a mixture arm additionally proves the mixture is REAL | doctrine + fix (r299, `TODO` #282; `scripts/gate-host-pool.sh` `pinlate`) |
@@ -227,7 +227,7 @@ is worth keeping moves it to that archive under its own number rather than growi
 | **§117** | a "bit-identical" fold is a claim about the EMITTED per-launch arithmetic, so its instrument is a per-call byte compare against the launches it replaces -- not text, not perplexity, not the prefill logits -- and the portability of that claim is per ARCH (the contraction is decided per kernel and per device pass), which is what an arch-gated default set means: gfx1151 compared equal and is on, RDNA2/CDNA and the non-AMD backends are off with `=1` as the escape hatch.  Two corollaries: a reorder that exists to FEED a matcher belongs to that matcher's switch (a kill switch that leaves the reorder running is a different graph under a name that says it is stock), and the fold's value must pass an empty `asm` before an F16 cache cast or the compiler folds the product into the conversion and rounds once where the standalone path rounds twice | doctrine + fix (r428, block `0011`, contributor PR #402; `scripts/gate-gemma4-decode-fusions.sh`, `benchmarks/2026-12-04-gemma4-decode2-fusions.md`) |
 | **§116** | a graph-shape matcher is code that DIES SILENTLY: upstream re-expressing the same chain (a per-expert scale moved onto the matmul operand) makes the matcher dead code, a bit-identical fusion that stops matching reads the same text as one that runs -- so the census is the claim -- and a fusion that reuses its input's memory needs its OWN alias rule, because the general no-overlap checker does not protect it, it disables it | doctrine + fix (r411, block `0011`, contributor PR #396; `scripts/gate-gemma4-decode-fusions.sh`) |
 | **§122** | a fused TWO-DESTINATION arm owes the `-1` slot its zero in every destination it writes (an unwritten one reads back NaN), and "no test can select this arm" must be checked against the test matrix — `-o MUL_MAT_FUSION` selects the routed MMQ pair on its `skip=1, 17-token` row | doctrine + fix (r491, blocks `0011`/`0012`; `TODO` #405 retired) |
-| **§123** | a fused mixer for a Q6_K up weight must either **replay the unfused chain bit for bit** (then it may be default-on with a kill-switch) or be recorded as an over-limit numeric arm; r514 shipped it as a numeric arm (0.0225-0.0239 / ~93.8 %, over the 0.005 / 98.0 % limits), and **r564 made it exact and default-on** (0.000000 / 100.000 % vs `LLAMA_HC_MIX_Q6K=0` on gfx1201/gfx1100/gfx1151; width purity W=1..8 maxdiff 0; greedy text identical; census non-vacuous), keeping `LLAMA_HC_MIX_Q6K=0` as the chain fallback; a shared op constructor that admits a new type pair still owes the CPU reference and `test-backend-ops` oracle | doctrine + fix (r514 and r564, blocks `0003`/`0010`/`0012`, contributor PR #516; `DIAGNOSTIC.md` §59) |
+| **§123** | a fused mixer for a Q6_K **or Q8_0** up weight must either **replay the unfused chain bit for bit** (then it may be default-on with a kill-switch) or be recorded as an over-limit numeric arm; r514 shipped the Q6_K mixer as a numeric arm (0.0225-0.0239 / ~93.8 %) and **r564 made it exact and default-on**; the Q8_0-up mixer was 0.0226 / 93.9 % on UD-Q4_K_XL at ub 8 and **r567/A2 made it exact and default-on** (exact down/inject ksplit nwarps + BPR 8/10 up butterfly + BPR=320 unroll and `y_v` finisher; -0.000000 / 100.000 % vs chain on Qwen4 UD-Q4_K_XL in-domain ub 8 layer/tensor, STEW675 lowrank-320 and gfx1100/gfx1151, greedy identical, width probe maxdiff 0, census `band320-rows-exact`), with `LLAMA_FUSED_HC_MIX=0` the chain fallback (and `LLAMA_HC_MIX_Q6K=0` for the Q6_K pair); the BF16-hc 0.000000/100 % reading is a different class/point and stays rounding-level, not a text-hard arm; a shared op constructor that admits a new type pair still owes the CPU reference and `test-backend-ops` oracle | doctrine + fix (r514/r564/r567, blocks `0003`/`0010`/`0012`, contributor PR #516; `DIAGNOSTIC.md` §59) |
 
 ---
 
@@ -995,6 +995,35 @@ identical text).  The ROCm-version relationship is in `README.md` and `ENVIRONME
 version probe (`INVARIANTS.md` r336).
 
 *Narrative:* `archive/docs/GREEDY-PURITY-FINDINGS.md` §44.
+
+### §44 addendum (r568, correctness audit A6) — the pinned BF16 dense GEMMs are now bit-identical to the stock chain; the r336 family switch is gone
+**The rule is unchanged: the delivery never pins hipBLASLt.**  What changed is that a user who *does* pin it
+no longer moves the arithmetic.  At r336 the pinned qwen4exp BF16 dense GEMMs (hyper-connection mixer, BF16
+router, shared-expert gate) switched from rocBLAS/TensileLite to MMB's BF16 WMMA/tiny kernels: prefill recovered
++30 % over the stock pinned chain, but the pinned arm became a different kernel family (0.011824 / 96.638 % vs
+stock on the Flash-Next pinned point).  **At r568 the pinned path is exact-order FP32-FMA kernels matching the
+pinned chain bit for bit**: `mmb_bf16_exact_kernel` replays the measured `MT64x32x8_SE_AMAS2...GSU1` order
+(per-64-row-tile cyclic StaggerU DepthU=8 blocks, sequential `fmaf`) and `mmb_bf16_exact_gsu3_kernel` replays
+`MT128x32x16_SE...GSU3` + `PostGSU3` (16-K blocks dealt to 3 partials by `block % 3`, `(p0+p1)+p2`).  The
+measured selection boundary is `T<=64` declined to stock, `M>64` GSU1, `M==64 && T<128` GSU1, `M<=64` otherwise
+`K>=768` GSU3 / `K<768` GSU1.  The pinned default now reads **0.000000 / 99.992 % PASS** against the pinned stock
+base with a **byte-identical `.kld`** (sha256 `9c06af09...`; the 99.992 % is the gate's uint16 base logprob top-tie
+artifact, reproduced by stock-vs-stock), hipBLASLt-on stays 0.000000 / 100.000 %, stale r336 bases remain valid
+for the pinned arm, and the old divergent WMMA/tiny family lives only behind `GGML_CUDA_MMB_BF16_LEGACY=1` for
+A/B evidence (reproducing 0.011824 / 96.638 %).  A load-time `warn:` hint on stderr (visible without `-lv` in
+`llama-cli`, `llama-perplexity` and `llama-server`) announces when the pinned exact default is active on RDNA4
+with >= 8 MiB of eligible BF16 dense weights, naming `GGML_CUDA_MMB_BF16_LEGACY=1`, its ~3110 vs ~2537 t/s
+benefit and its ~0.0118 / ~96.6 % KLD cost; it is silent when an arm is already chosen, on gfx11 and when the
+weights are not on a GPU (`INVARIANTS.md` r568 item 7, `DIAGNOSTIC.md` §10.2).
+
+**A fast WMMA path cannot be made exact.**  A 16x16x16 BF16 WMMA sums 16 products in hardware's tree order;
+the products are exact in FP32 but the rounding is not sequential FMA.  Every non-bit-identical option measured
+on this model reads ~0.013 KLD (rotated WMMA 0.013540 / 96.565 %, `v_dot2_f32_bf16` 0.012987 / 96.597 %), and a
+bit-exact WMMA emulation would have to use one nonzero product per 16-K lane (16x waste), ~13x slower than the
+exact scalar FMA kernel because the old WMMA arm is only 1.23x faster end-to-end (3109.6 vs 2537.4 t/s).  So the
+fast lossy path was closed rather than promoted; the exact path recovers +18.3 % prefill over stock pinned
+(2537.4 vs 2145.1 t/s) and pays -18.4 % against the old WMMA arm.  See `INVARIANTS.md` r568 and
+`benchmarks/2026-12-19-mmb-bf16-exact-order.md`.
 
 ### §44 addendum (r340, `TODO` #362) — the 10.2 mapping is measured **structurally**: 10.2 offers ONE solution where 10.1 offers 18
 **The rule is unchanged, and the delivery still never pins it.**  What is new is that the ROCm-version mapping
@@ -3967,14 +3996,14 @@ default ON; `LLAMA_HC_MIX_Q6K=0` remains the exact chain fallback.  Separately, 
 block (block `0003`) is bit-identical at every width.
 
 **Rule.**  (1) **A fused mixer is either bit-identical to its chain or it is a numeric arm.**  A path that replays the
-chain may be default-on with a kill-switch (the r564 rule); a path that is its own arithmetic moves the class's default
-logits and must be recorded as an over-limit numeric arm/re-baseline (the r514 rule, still true of the Q8_0 mixer,
-audit A2).  The r564 exact Q6_K path fixes three independent arithmetic differences from the chain: the Q8_0 down
-dots' per-arch `mul_mat_vec_q_ksplit` split/reduction (`hc_mix_down_dots_exact<NT,NW,BPR>`, nwarps RDNA4=1 /
-RDNA3_5=2 / RDNA3_0=8, same item mapping and reduction order, BPR=256 unrolled K loop, hoisted weight block, w_up L2
-prefetch blocks), the Q6_K up dot entry point (`vec_dot_q6_K_q8_1` on RDNA3_5/generic/VDR1, `_vdr2` on RDNA3_0/RDNA4),
-and the `DSV4_HC_PRE` FMA contraction in the collapse (`ggml_hc_mix_set_dsv4_pre(dst_t, cparams.fused_dsv4_hc_pre)`,
-op param 3, `__fmaf_rn` only when the chain runs DSV4_HC_PRE).
+chain may be default-on with a kill-switch (the r564/r567 rule); a path that is its own arithmetic moves the class's
+default logits and must be recorded as an over-limit numeric arm/re-baseline (the r514 rule).  The r564 exact Q6_K
+path fixes the Q8_0 down dots' per-arch `mul_mat_vec_q_ksplit` split/reduction, the Q6_K up dot entry point
+(`vec_dot_q6_K_q8_1` on RDNA3_5/generic/VDR1, `_vdr2` on RDNA3_0/RDNA4) and the collapse contraction (r566/A3).  The
+r567 exact Q8_0-up path shares the down/inject ksplit kernel (`hc_mix_down_dots_exact<NT,NW,BPR>` with the chain's
+per-arch nwarps RDNA4 long-K 1 / short-K 8, RDNA3_5 2, RDNA3_0 8, BPR 256/320 unroll, hoisted weight block, w_up L2
+prefetch, optional per-group `y_v` finisher) and adds `hc_mix_up_collapse_q8_exact<NT,QV,Q6K,BPR>` with the chain's
+BPR 8/10 up butterfly (`x[a] = d[a] + (a<2 ? d[8+a] : 0)` at BPR 10) and the non-contracted collapse.
 (2) **The exactness gate has four oracles**: full reaching-point (`UD-IQ4_XS`, `-c 512 -b 512 -ub 8 --chunks 64`)
 mean KLD **0.000000 / 100.000 %** default vs `LLAMA_HC_MIX_Q6K=0` on gfx1201, gfx1100 and gfx1151 (both arms against
 the chain base); greedy 256-token text identical on all three; width probe W=1..8 PASS maxdiff **0** with default and
@@ -4012,5 +4041,88 @@ arm, resolved at r566 (now 0.000000 / 100.000 % between both arms).
 -0.000000 / 100.000 % on all three.  Full r514 record: `benchmarks/2026-12-14-hc-mix-q6k-up.md`.
 
 Record: `WORKLOG.md` 261214.001 and 261218.027; `INVARIANTS.md` r514/r564; `DIAGNOSTIC.md` §59;
-`benchmarks/2026-12-18-hc-mix-q6k-exact.md`; `wip/correctness-audit-2026-12-15/RESOLUTION-A1.md`;
+`benchmarks/2026-12-18-hc-mix-q6k-exact.md`; `archive/work/correctness-audit-2026-12-15/RESOLUTION-A1.md`;
 `archive/work/hc-mix-q6k-r512/`.
+
+## 124 (r568, block `0006`, correctness audit A6) — a bit-exact BF16 dense GEMM must replay the pinned FMA order; WMMA tree accumulation is a numeric arm, and its exact emulation wastes 16x
+
+**Claim.**  Under `ROCBLAS_USE_HIPBLASLT=0` on RDNA4, rocBLAS/TensileLite serves qwen4exp's BF16 dense GEMMs with
+`MT64x32x8_SE_AMAS2...GSU1` (FP32 FMA on widened BF16 operands, per-M-tile cyclic StaggerU DepthU=8 blocks,
+sequential `fmaf`) or `MT128x32x16_SE_AMAS0...GSU3` + `PostGSU3` (16-K blocks dealt to 3 partials by `block % 3`,
+`(p0+p1)+p2`).  MMB's previous BF16 WMMA/tiny path was a different summation order and read 0.011824 / 96.638 %
+against the pinned stock chain on Flash-Next GSQ-RCO-IQ3_S; every non-bit-identical variant tried (rotated WMMA
+0.013540 / 96.565 %, `v_dot2_f32_bf16` 0.012987 / 96.597 %) also failed the 0.005 / 98.0 % limits.  The r568
+fix replaces the default pinned path with exact-order FP32-FMA kernels and keeps the old divergent path behind
+`GGML_CUDA_MMB_BF16_LEGACY=1`.
+
+**Rule.**  (1) **Replay the pinned chain's FMA order when claiming an exact fast path** — widening BF16 to FP32
+is exact, so the only variable is summation order; a WMMA/tensor-core 16-term dot is a different association and
+is a numeric arm, never a default.  (2) **Measure the kernel selection boundary, including the N/T window**: the
+sweep gives `T<=64` declined to stock, `M>64` GSU1, `M==64 && T<128` GSU1, `M<=64` otherwise `K>=768` GSU3 /
+`K<768` GSU1; `M<=64 -> GSU3` alone is wrong for `M=64, T=65..127` and `K<768`.  (3) **The bit-identical oracle is
+the `.kld` bytes plus KLD**: the candidate `.kld` is byte-identical to the pinned stock base and to the
+stock-vs-stock control (sha256 `9c06af09...`); 99.992 % same-top-p with 0.000000 KLD is the gate's uint16 base
+quantization top-tie artifact, not a divergence.  (4) **An exact WMMA emulation is not an escape**: it requires
+one product per 16-K lane (16x waste) and is ~13x slower than scalar FMA because WMMA is only 1.23x faster
+end-to-end here; report the ceiling and stop, do not churn on ~0.013 variants.  (5) **The exact FMA kernel's
+ceiling is the widen-ALU/FMA ratio (1:4 -> ~80 % of the measured 12.9 TMAC/s FP32 peak); the 8x8 64-acc tile
+reaches 63-70 % and is 1.27-1.75x faster than pinned rocBLAS on model shapes, all `diff=0`.  (6) **A faster
+lossy alternative behind an opt-in is announced, not silent**: the load-time stderr `warn:` hint names
+`GGML_CUDA_MMB_BF16_LEGACY=1`, the measured benefit and the KLD cost when the exact default is active, and is
+silent once the operator has chosen an arm or on gfx11; write it to stderr because `llama-cli`'s default
+verbosity filters library WARN.
+
+**Numbers.**  Pinned base `r336-pinned-stock.kld` (PPL 2.7322, sha256 `9c06af09...`): default **0.000000 /
+99.992 % PASS**, `.kld` byte-identical; hipBLASLt-on **0.000000 / 100.000 % PASS**; legacy `=1` 0.011824 /
+96.638 %, `LEGACY+TINY_M_BF16=0` 0.012710 / 96.817 %, `LEGACY+TINY_BF16_XH=0` 0.012474 / 96.760 %; census 0
+hipBLASLt-on / 160 pinned exact lines (80 gsu1 + 80 gsu3) / 0 pinned `BF16_DENSE=0` / 0 exact + 80 old pinned
+legacy; greedy all arms `638 chars sha=9bd5ee1fc23e`; width probe `P=4096 ub=2048` PASS maxdiff 0 with hashes
+identical to stock; `test-backend-ops -o MUL_MAT` 3070/3071 (known `f16`); canonical prefill-logit 0.000017 /
+99.922 % PASS; remotes gfx1100/gfx1151 A8 Q5_0 -0.000005 / 100.000 % PASS with greedy `922 29c25dbc361b` /
+`1026 4166b4906a48`; performance stock 2145.1, exact **2537.4** (+18.3 %), legacy 3109.6 t/s.
+
+**Hint numbers (r568 follow-up, final tree `22c63e23...`).**  The stderr hint fires by default in `llama-cli`
+(default verbosity), `llama-perplexity` and `llama-server` on the pinned Flash-Next point (340 tensors / 1449.4
+MiB full load; 2 / 12.5 MiB at `-ngl 1`; 2-device `-sm tensor` Meta setup 1 line), and is silent on hipBLASLt
+unset/`=1`, `BF16_DENSE=0`, `BF16_LEGACY=0|1`, `GGML_CUDA_MMB=0`, `GGML_CUDA_MMB_BF16W=0`, `-ngl 0`,
+Qwen3.5-4B Q8_0 and gfx1100/gfx1151; pinned KLD 0.000000 / 99.992 %, canonical 0.000017 / 99.922 %, greedy
+unchanged.
+
+Record: `WORKLOG.md` 261219.004/261219.005; `INVARIANTS.md` r568; `DIAGNOSTIC.md` §10.2; `ENVIRONMENT.md` §10.2;
+`MANIFESTS.md` gate 06; `patches/README.md` 261219.004/261219.005; `benchmarks/2026-12-19-mmb-bf16-exact-order.md`;
+`archive/work/correctness-audit-2026-12-15/RESOLUTION-A6.md`.
+
+## 125 (r569, blocks `0000`/`0006`/`0012`, correctness audit A5) — a sequence-parallel wire must be exact by default, and a token-split GEMM's dispatch floor must read the FULL batch's token count
+
+**Finding.**  The r291 design shipped the bf16 gather wire as default on the argument that the per-layer
+`hc_mixed` gathers feed BF16 GEMMs that round their src1 anyway.  On the r568 exact-default chain that was the
+only over-limit arm: F32 wire bit-identical to `LLAMA_SEQPAR=0` on the Flash-Next gate point (gate 0.000000 /
+100.000 %) while the bf16 wire read 0.012732 / 96.461 %.  The exact F32 wire also exposed a second class: the
+Qwen4-35B-A3B files have an **F32** shared-expert gate (`ffn_gate_inp_shexp`, BF16 in Flash-Next) whose MMB
+tiny-M path is admitted only at `T >= mmb_min_t` (512); seqpar's token-local slice (`T/n`) fell below the floor
+and took a different kernel than the OFF graph, reading 0.020393 / 94.608 % (UD-Q4_K_XL), 0.023367 / 94.902 %
+(UD-IQ4_XS) and 0.021819 / 93.971 % (Q8_0).
+
+**Rule.**  (1) The shipped sequence-parallel gather wire is the exact F32 wire and must remain bit-identical to
+`LLAMA_SEQPAR=0`; the lossy bf16 wire is A/B-only (`LLAMA_SEQPAR_GATHER_BF16=1`, `GGML_SEQPAR_GATHER_ROUND=1`
+its control).  (2) A token-split local GEMM's arithmetic-family dispatch must key its token-count floors on the
+FULL batch token count, not the local slice: `ggml_mul_mat_set_full_tokens` records it in `op_params[2]` (block
+`0000`), `ggml_cuda_mmb_supported_mm` reads it for the MMB floors while shape/grid use the local slice (block
+`0006`), and `build_layer_ffn` marks the shared gate under seqpar (block `0012`).  Never lower a global floor to
+compensate — that moves the `LLAMA_SEQPAR=0` path.  (3) Per-site BF16 wire selection was measured and declined:
+attention-site only 0.012924 KLD, FFN-site only 0.012326, both 0.012732 — every gathered `hc_mixed` also feeds a
+quantized-weight GEMM whose src1 quantization is not bf16-equivalent on these models.
+
+**Numbers.**  Default F32 wire vs OFF: Flash-Next ub512/1024/2048/4096, ub2048 ctx2048 ch10, 3 devices, RS=0,
+relaxed-tensor, ce, IQ3_S/IQ4_NL/STEW675, and Qwen4 UD-Q4_K_XL ub512/1024/2048, UD-IQ4_XS, Q8_0 3 dev —
+0.000000 / 99.990-100.000 % (greedy text Flash-Next `91ef8940d66e` = OFF, Qwen4 `f6dca7b22ebd` = OFF).
+`gate-seqpar.sh` re-cut PASS (default arm absolute limits, BF16 arm 0.012732/96.461 % == its round-only control,
+ON text == OFF text, census non-vacuous); canonical prefill-logit 0.000017 / 99.922 %; validate-set PASS tree
+`416d7fddd6d26a52b2faab1138f8a5f9c68ac614` (derived tip `617e05cec`).  Performance (interleaved, `llama-bench
+-p 8192/31500 -b/-ub 4096`): F32 default +8.8-9.0 % over OFF on 2 devices (auto/ce), +4.3-5.4 % on 3; 4.1-4.8 %
+(2 dev)/7.1-7.3 % (3 dev) below BF16; batched `-npl 1,4,8` prefill +5.4/+11.0/+11.4 %, decode flat.  The ~4 % is
+PCIe link bytes (96 gathers/ubatch x `[2560,T]` F32; ~2.0 GiB/rank at ub4096; raw peer copy 14/27 GB/s one-way/
+bidirectional); overlap campaign `wip/seqpar-gather-overlap/`.
+
+Record: `WORKLOG.md` 261219.008; `benchmarks/2026-12-19-seqpar-f32-exact.md`; `INVARIANTS.md` r569;
+`archive/work/correctness-audit-2026-12-15/RESOLUTION-A5.md`; `MANIFESTS.md` gate 12; `patches/README.md` 261219.008.

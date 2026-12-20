@@ -1,4 +1,4 @@
-From f1da4a7941055e714cfb7c7331624472b8e93f14 Mon Sep 17 00:00:00 2001
+From 8cbf95951d35849c09bf6cee940f626979559348 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:45 -0600
 Subject: [PATCH 03/20] rdna-boosts: block 0003: the quantize/dispatch API:
@@ -65,7 +65,7 @@ r550 (follow-up): the BF16 gate/beta pair (mmvf.cu) and the MMQ matmul pair (mmq
 
 r553 (contributor PR #554, @katalystnord, register in CONTRIBUTORS.md): RDNA4 int8 WMMA accumulation and narrow dense MMQ tiles. Every K block starts its int32 accumulator at the bits of 1.5*2^23 and subtracts that in float instead of v_cvt_f32_i32 (exact: |sum| <= 2^19), and dense RDNA4 launches with fewer than nsm/4 tiles take the narrowest valid J. Bit-exact; Qwen3.8-27B IQ3_S pp512/pp2048 +2.6/+2.2 % on one R9700.
 ---
- ggml/include/ggml.h                           |  11 +
+ ggml/include/ggml-qsa.h                       |  11 +
  ggml/src/ggml-backend-impl.h                  |  12 +
  ggml/src/ggml-backend-meta.cpp                |  10 +
  ggml/src/ggml-backend.cpp                     |   2 +
@@ -79,7 +79,7 @@ r553 (contributor PR #554, @katalystnord, register in CONTRIBUTORS.md): RDNA4 in
  ggml/src/ggml-cuda/common-rdna-host.cuh       |   8 +
  ggml/src/ggml-cuda/cpy-batch.cu               |   7 +
  ggml/src/ggml-cuda/dequantize.cuh             |  63 ++
- ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh   |  37 +
+ ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh   |  36 +
  ggml/src/ggml-cuda/fusion-predicates.cuh      |  39 +
  ggml/src/ggml-cuda/fwht.cu                    |  16 +-
  ggml/src/ggml-cuda/fwht.cuh                   |   8 +
@@ -125,16 +125,16 @@ r553 (contributor PR #554, @katalystnord, register in CONTRIBUTORS.md): RDNA4 in
  tests/test-backend-meta-plan.cpp              |   8 +
  tests/test-fp8.cpp                            |   5 +-
  tools/server/server-common.h                  |   5 +
- 60 files changed, 4616 insertions(+), 341 deletions(-)
+ 60 files changed, 4615 insertions(+), 341 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/fusion-predicates.cuh
  create mode 100644 ggml/src/ggml-cuda/mmvq-rdna-params.cuh
  create mode 100644 ggml/src/ggml-cuda/mmvq-rdna.cuh
 
-diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index a56f7a1cb..179013c85 100644
---- a/ggml/include/ggml.h
-+++ b/ggml/include/ggml.h
-@@ -2443,6 +2443,8 @@ extern "C" {
+diff --git a/ggml/include/ggml-qsa.h b/ggml/include/ggml-qsa.h
+index 4f7afb15c..97eebcf95 100644
+--- a/ggml/include/ggml-qsa.h
++++ b/ggml/include/ggml-qsa.h
+@@ -18,6 +18,8 @@ extern "C" {
              struct ggml_tensor  * v,
              struct ggml_tensor  * idx,
              struct ggml_tensor  * mask,
@@ -143,7 +143,7 @@ index a56f7a1cb..179013c85 100644
              struct ggml_tensor  * cell_vis,
              struct ggml_tensor  * q_vis);
  
-@@ -2550,6 +2552,15 @@ extern "C" {
+@@ -117,6 +119,15 @@ extern "C" {
              int                   n_ctx_orig,
              float                 freq_base,
              float                 freq_scale,
@@ -183,7 +183,7 @@ index 8b21ad3b6..3cd675037 100644
  
          // (optional) sort/optimize the nodes in the graph
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index b941200c7..b308f1881 100644
+index 136433a06..17ef19fe1 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -236,7 +236,9 @@ static bool ggml_backend_meta_device_supports_op(ggml_backend_dev_t dev, const g
@@ -209,7 +209,7 @@ index b941200c7..b308f1881 100644
      ggml_backend_meta_device_context * ctx = (ggml_backend_meta_device_context *) dev->context;
          ggml_backend_dev_slab_stage_set(d, arm);
  
-@@ -3714,10 +3722,12 @@ static bool ggml_backend_meta_stage_input(ggml_backend_t backend, ggml_tensor *
+@@ -3737,10 +3745,12 @@ static bool ggml_backend_meta_stage_input(ggml_backend_t backend, ggml_tensor *
  
  static float ggml_backend_meta_stage_h2d_gbps(ggml_backend_t backend) {
      const size_t n_backends = ggml_backend_meta_n_backends(backend);
@@ -223,7 +223,7 @@ index b941200c7..b308f1881 100644
              return 0.0f;
          }
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 5b0f4d4e8..5e1f503c4 100644
+index 0ef17d783..2dbf369f8 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -3394,6 +3394,7 @@ static bool sched_stage_exposure_decides(ggml_backend_sched_t sched, struct ggml
@@ -1084,7 +1084,7 @@ index ab1d8e688..dcb1d7141 100644
 +void ggml_cuda_ar_stage_hook_run(int device, cudaStream_t stream,
 +                                 const float * data, int64_t count);
 diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
-index 058fad219..5db000fc9 100644
+index cb0b818f7..99e900b66 100644
 --- a/ggml/src/ggml-cuda/common-context.cuh
 +++ b/ggml/src/ggml-cuda/common-context.cuh
 @@ -82,7 +82,13 @@ struct ggml_cuda_device_info {
@@ -1305,10 +1305,10 @@ index a8409ce69..a4804bfe0 100644
  static __device__ __forceinline__ void dequantize_mxfp4(const void * vx, const int64_t ibs, dst_t * yy, const int tid) {
  
 diff --git a/ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh b/ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh
-index fe2d3c17e..a680e1060 100644
+index fe2d3c17e..89a7c17a5 100644
 --- a/ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh
 +++ b/ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh
-@@ -1,5 +1,42 @@
+@@ -1,5 +1,41 @@
 +    const int blocks_per_wave = nsm * max_blocks_per_sm;
 +    const auto pick_parallel_blocks = [&](const int limit) {
 +        int pb = std::min(max_blocks_per_sm, limit);
@@ -1350,10 +1350,9 @@ index fe2d3c17e..a680e1060 100644
 +    GGML_UNUSED(bias);
 +
 +    // Skip unused kernel variants for faster compilation:
-+
 diff --git a/ggml/src/ggml-cuda/fusion-predicates.cuh b/ggml/src/ggml-cuda/fusion-predicates.cuh
 new file mode 100644
-index 000000000..a4493aee4
+index 000000000..e812822f1
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/fusion-predicates.cuh
 @@ -0,0 +1,39 @@
@@ -1372,7 +1371,7 @@ index 000000000..a4493aee4
 +
 +// Can the sigmoid -> MUL -> ADD chain (`sig`, `mul`, `add`) run as one launch?  In-place destinations are allowed
 +// where the allocator picks them (the ADD may BE x or y), but never over the gate and never partially.
-+static inline static bool ggml_cuda_sigmoid_mul_add_disjoint(const ggml_tensor * a, const ggml_tensor * b) {
++static inline bool ggml_cuda_sigmoid_mul_add_disjoint(const ggml_tensor * a, const ggml_tensor * b) {
 +    const char * a0 = (const char *) a->data;
 +    const char * b0 = (const char *) b->data;
 +    return a0 + ggml_nbytes(a) <= b0 || b0 + ggml_nbytes(b) <= a0;
@@ -1477,10 +1476,10 @@ index 0f67e797c..897479453 100644
                  reg[j + k + step] = x - y;
              }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-moe-cache-hooks.cu b/ggml/src/ggml-cuda/ggml-cuda-moe-cache-hooks.cu
-index bb88360a7..a9337ceea 100644
+index 3ea052ef0..d04117150 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-moe-cache-hooks.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-moe-cache-hooks.cu
-@@ -180,6 +180,7 @@ void ggml_backend_cuda_stage_wait(ggml_backend_t backend, ggml_backend_event_t e
+@@ -192,6 +192,7 @@ void ggml_backend_cuda_stage_wait(ggml_backend_t backend, ggml_backend_event_t e
  
      ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
      ggml_cuda_set_device(cuda_ctx->device);
@@ -1488,7 +1487,7 @@ index bb88360a7..a9337ceea 100644
  static bool  g_h2d_done[GGML_CUDA_MAX_DEVICES] = {};
  
  static float cuda_h2d_gbps(int dev) {
-@@ -189,6 +190,7 @@ static float cuda_h2d_gbps(int dev) {
+@@ -201,6 +202,7 @@ static float cuda_h2d_gbps(int dev) {
      // Cache (a 64 MiB probe reads ~25 GB/s on a x4 link because the L3 serves it).  Timed with a
      // synchronous copy so it needs no event API (this toolchain does not alias cudaEventCreate /
      // cudaEventElapsedTime).
@@ -1496,7 +1495,7 @@ index bb88360a7..a9337ceea 100644
      bool  * done = g_h2d_done;
      if (dev < 0 || dev >= GGML_CUDA_MAX_DEVICES) { return 0.0f; }
      if (done[dev]) {
-@@ -225,6 +227,7 @@ static float cuda_h2d_gbps(int dev) {
+@@ -237,6 +239,7 @@ static float cuda_h2d_gbps(int dev) {
      const int64_t t1 = ggml_time_us();
  
      const double sec = double(t1 - t0) / 1e6;
@@ -1504,7 +1503,7 @@ index bb88360a7..a9337ceea 100644
      GGML_LOG_INFO("%s: H2D bandwidth calibration: %.1f GB/s (%zu MiB x3 in %.2f ms, from %s)\n", __func__, double(bw[dev]), sz >> 20, 1000.0*sec, d_slab ? "the slab arena" : "cudaMalloc");
      if (d_slab) {
          ggml_cuda_slab_arena_free(dev, d, sz);
-@@ -264,6 +267,7 @@ float ggml_cuda_device_h2d_gbps(int device) {
+@@ -276,6 +279,7 @@ float ggml_cuda_device_h2d_gbps(int device) {
  // transport region's carve decision -- runs at the model-load preflight, before the slab exists and long before
  // the scheduler's lazy 512 MiB calibration.  The buffers are allocated and released inside the call: 4 MiB of
  // transient VRAM, no slab interaction (there is no slab yet), no retained allocation.
@@ -1512,7 +1511,7 @@ index bb88360a7..a9337ceea 100644
  float ggml_cuda_device_h2d_fill_gbps(int device, size_t piece) {
      if (device < 0 || device >= GGML_CUDA_MAX_DEVICES) {
          return 0.0f;
-@@ -303,6 +307,7 @@ float ggml_cuda_device_h2d_fill_gbps(int device, size_t piece) {
+@@ -315,6 +319,7 @@ float ggml_cuda_device_h2d_fill_gbps(int device, size_t piece) {
      } else {
          best = (double) piece / ((double) med * 1.0e3);   // bytes / us -> GB/s
      }
@@ -1521,7 +1520,7 @@ index bb88360a7..a9337ceea 100644
                    "%lld/%lld/%lld/%lld/%lld us) -- the staged transport's granularity, not the 512 MiB link "
                    "ceiling\n", __func__, device, best, (double) piece / 1048576.0,
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 21d8f35f2..db52e6e62 100644
+index 5dfeb72ac..e84b3c64c 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -4,6 +4,7 @@
@@ -1533,7 +1532,7 @@ index 21d8f35f2..db52e6e62 100644
             mode == GGML_ROPE_TYPE_MROPE  || mode == GGML_ROPE_TYPE_IMROPE;
  }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index c22bcc71c..853d2f6cf 100644
+index 2cf237d66..7e1040222 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -41,6 +41,8 @@
@@ -6018,10 +6017,10 @@ index 51b2a0b7b..e4ee68f48 100644
  void moe_cache_init(int device) {
      {
 diff --git a/ggml/src/ggml-cuda/moe-expert-cache.h b/ggml/src/ggml-cuda/moe-expert-cache.h
-index 6e0bbf00a..e800e0487 100644
+index 1c417a76f..2a81fff52 100644
 --- a/ggml/src/ggml-cuda/moe-expert-cache.h
 +++ b/ggml/src/ggml-cuda/moe-expert-cache.h
-@@ -181,4 +181,16 @@ bool moe_cache_serves_in_place(const struct ggml_tensor * weight, int64_t n_tok,
+@@ -187,4 +187,16 @@ bool moe_cache_serves_in_place(const struct ggml_tensor * weight, int64_t n_tok,
  // prefill MoE fusion down for a served-in-place table must ask this too, or the kill-switch arm would also
  // lose its fusions and would no longer be the pre-r258 path -- every A/B of this feature, including the
  // prefill-logit gate's `--ab` arm, would then measure two changes at once.
@@ -7480,10 +7479,10 @@ index c4c7d7c59..16df68a7a 100644
                          }
                      }
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 735f4609d..aab37f7dc 100644
+index db3850817..0c21348e1 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -5848,6 +5848,8 @@ struct ggml_tensor * ggml_flash_attn_qsa(
+@@ -5860,6 +5860,8 @@ struct ggml_tensor * ggml_flash_attn_qsa(
          struct ggml_tensor  * v,
          struct ggml_tensor  * idx,
          struct ggml_tensor  * mask,
@@ -7492,7 +7491,7 @@ index 735f4609d..aab37f7dc 100644
          struct ggml_tensor  * cell_vis,
          struct ggml_tensor  * q_vis) {
      GGML_ASSERT(ggml_can_mul_mat(k, q));
-@@ -5885,6 +5887,12 @@ struct ggml_tensor * ggml_flash_attn_qsa(
+@@ -5897,6 +5899,12 @@ struct ggml_tensor * ggml_flash_attn_qsa(
      }
  
      // permute(0, 2, 1, 3)

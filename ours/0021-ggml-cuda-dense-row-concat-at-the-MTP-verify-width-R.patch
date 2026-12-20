@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 14:34:11 -0800
-Subject: [PATCH 21/27] ggml-cuda: dense row concat at the MTP verify width
+Subject: [PATCH 21/28] ggml-cuda: dense row concat at the MTP verify width
  (RDNA3_0, Q8_0)
 
 At an MTP verify width the shared-expert gate and up GEMVs of every layer, and the K and V GEMVs of every attention
@@ -32,7 +32,7 @@ W 1..8), MTP-2 / MTP-3 1K-token greedy and acceptance, depth2, Q4_K_M / Qwen3.6 
  1 file changed, 65 insertions(+), 4 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index a52c26b121..dbad3d9b77 100644
+index 90aebbf9a3..36851028d4 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1564,6 +1564,21 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
@@ -76,7 +76,7 @@ index a52c26b121..dbad3d9b77 100644
              fusion_local.cat_x[k]   = x->data;
              fusion_local.cat_dst[k] = (float *) fusion->cat_dst[k]->data;
              fusion_local.cat_row[k] = nrows_launch;
-@@ -3495,7 +3515,17 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3496,7 +3516,17 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
          return 0;
      }
      const int cc_cat = ggml_cuda_info().devices[ctx.device].cc;
@@ -94,7 +94,7 @@ index a52c26b121..dbad3d9b77 100644
          const bool same  = t->src[0]->type == node->src[0]->type;
          const bool other = !same && t != node && (ggml_cuda_mmvq_cat2_ok(node->src[0]->type, t->src[0]->type, cc_cat) ||
                                                    ggml_cuda_mmvq_cat2_ok(t->src[0]->type, node->src[0]->type, cc_cat));
-@@ -3503,8 +3533,8 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3504,8 +3534,8 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
                 (same || other) && t->src[0]->ne[0] == node->src[0]->ne[0] &&
                 (!same || t->src[0]->nb[1] == node->src[0]->nb[1]) && ggml_is_matrix(t->src[0]) && t->src[0]->buffer != nullptr &&
                 ggml_backend_buffer_get_usage(t->src[0]->buffer) != GGML_BACKEND_BUFFER_USAGE_COMPUTE &&
@@ -105,7 +105,7 @@ index a52c26b121..dbad3d9b77 100644
      };
      if (!ok(node)) {
          return 0;
-@@ -3581,7 +3611,38 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3582,7 +3612,38 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
      for (int k = 0; k < n_mm; ++k) {
          total += mm[k]->ne[0];
      }
@@ -145,7 +145,7 @@ index a52c26b121..dbad3d9b77 100644
          for (int k = 0; k < n_mm; ++k) {
              if (mm[k]->ne[0] % 2 != 0) {
                  return 0;
-@@ -3618,7 +3679,7 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3619,7 +3680,7 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
          same_type = same_type && mm[k]->src[0]->type == type;
      }
      mmvq_gdn_epi_m gm;
