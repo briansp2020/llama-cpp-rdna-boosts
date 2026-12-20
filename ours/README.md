@@ -15,8 +15,8 @@ git clone -b v20-c4b6890f8-r578 https://github.com/stew675/llama-cpp-rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout c4b6890f8
 bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r578 release
-git am ../ours-branch/ours/*.patch                               # 29 patches (0001-0029)
-git rev-parse HEAD^{tree}                                        # d9317e33cd52...
+git am ../ours-branch/ours/*.patch                               # 30 patches (0001-0030)
+git rev-parse HEAD^{tree}                                        # a6ed1f78d4f6...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
@@ -67,7 +67,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `d9317e33cd52`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `a6ed1f78d4f6`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -130,7 +130,7 @@ results for several engines on R9700 cards with its own runner.
 - **0001** is everything outside `moe-expert-cache.cu` that predates the 2026-12-01 cleanup; **0007** is our
   `--host-experts mmap` expert-cache tier. The release's `moe-expert-cache.cu` stays as released: our code lives in
   `moe-expert-tier.inc` and `moe-expert-tier-state.inc` and runs only for sparse (mmap) tables.
-- **0002-0029** each cover one area; a patch lists its changes in the order they were added.
+- **0002-0030** each cover one area; a patch lists its changes in the order they were added.
 - A fix to one of our patches goes into that patch, not into a new one.
 - Every behaviour change has an environment switch. The table gives the value that turns it off (or the opt-in).
   Changes marked bit-identical give the same output on or off.
@@ -168,6 +168,7 @@ results for several engines on R9700 cards with its own runner.
 | 0027 | **kv park: check for an already compact sequence with one pass over the cell arrays**<br>Since r540 the solo slot is compacted on every request launch (unified KV). Usually the sequence already sits in cells [0, n) in position order, but `can_compact`, `seq_compact` and the hybrid `attn_idx_in_step` each walked the set of (position, cell) pairs to find that out, about eight walks per launch on a hybrid model with an indexer cache: ~95 ms per request at 245K context before the prompt is evaluated. `llama_kv_cells::seq_is_compact` checks the same layout in one pass over the cell arrays (every cell in [0, n) non-empty, holding only this sequence, positions strictly increasing); the three callers return early on it with the result the walks would give, and any other layout takes the old path. Nothing moves or changes value. Flash-Next time to first token outside prompt eval 62 -> 20 ms at 128K, 125 -> 38 ms at 240K<br>- hybrid: `seq_compact` leaves the pool layout and the derived pool rows alone when both caches are already compact, and a state restore that rewrites cells drops the derived pool rows itself (they stayed valid over the old contents; the per-launch drop had hidden that for a solo slot only) | none |
 | 0028 | **Muse Glimmer sandwich norms: post norm + residual + next input norm in one launch**<br>Muse Glimmer's post-attention and post-FFN norms (RMS_NORM MUL ADD) are each followed by the next input norm (RMS_NORM MUL) whose output feeds a quantized GEMV. `rms_norm_post_pre_f32` does both in one launch (decode and the speculative verify band, up to 8 rows); each half is the code of the launch it replaces, so the outputs and the Q8_1 rows are bit-identical. On by default on RDNA3_0 and RDNA4 (bit-compared there). Muse-Glimmer-1.5-30B UD-Q4_K_XL decode: R9700 +2.2 % (+1.3-1.4 % with the DFlash-2 drafter), 7900 XTX +1.4 to +2.3 %. Never matches on Qwen3.8-Flash-Next, Qwen4-35B-A3B or gemma-4 (their output is unchanged) | `GGML_CUDA_FUSE_NORM_PP=0` |
 | 0029 | **ggml-cuda: the GDN conv claim follows the one-token fold rule**<br>At one token the release's direct GDN conv fold also needs the q / k l2 norm pair after the conv, but the claim that stands upstream's conv-state and prologue node gathers down used the structural pattern alone. Where the pair does not match (Mistral NemoChonk) the chain was claimed, the fold declined at every compute and the plain CONCAT / SSM_CONV / CPY chain ran. The claim now adds the structural part of the decode rule; the alloc deps keep the pattern. NemoChonk decode +1.4 %, bit-identical; Qwen-family graphs have the pair and do not change. | none (bit-identical) |
+| 0030 | **ggml-cuda / sched: the graph token count skips hyper-connection stream mixes**<br>The CUDA graph path read the token count from the first matmul with a constant 2-D weight; on Mistral NemoChonk that is the hyper-connection read (hc weights {n_stream} times streams [n_stream, n_embd*n_tokens]), so every one-token decode counted as n_embd tokens and no graph was ever captured. A constant weight with K <= 16 is now skipped; after a skip a count is taken only where it is proven (a MUL_MAT_ID whose ne[2] divides the skipped width, or an [n_embd, n_tokens] activation), otherwise the old over-report stays, so no graph gets a smaller count than before. The scheduler's staging width uses a copy of the same rule for any split that holds such a matmul, so the two widths agree. NemoChonk decode +4.7 %, bit-identical; the production model never meets such a matmul (`GGML_CUDA_GRAPH_TRACE=1` counters read 0). | none (bit-identical) |
 
 ## Settings that matter for this series
 
@@ -229,7 +230,23 @@ Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0017 
 `llama-cli -fa on -c 32768`, 256 greedy tokens: decode 128.3 t/s after a short prompt and 118.6 at a 22K prompt; with
 the MTP head 166.3 and 158.1.
 
-## Validation (r578 + 29, 2026-12-20)
+## Validation (r578 + 30, 2026-12-20)
+
+- r578 + 29 plus 0030: the graph token count skips hyper-connection stream mixes (constant weights with K <= 16) and
+  takes a later count only where it is proven, in the CUDA graph path and in the scheduler's staging width alike.
+  Mistral NemoChonk decode (upstream's model commits ported): every one-token graph had been counted as n_embd tokens
+  and never captured; now captured and replayed, +4.7 % (60.2 vs 57.5 t/s, same text).
+- Production model: greedy, the 4.4K prompt set, mid prefill, both depth texts and the 256K needle (6,358) give the
+  r578 + 29 hashes; full-logit KLD 0.000000 (PPL 2.555718) against r578 + 29; 0 faults. With `GGML_CUDA_GRAPH_TRACE=1` the new
+  counters read 0 on both GPUs and in the scheduler (no production graph meets such a matmul), and the captured
+  widths are the same as r578 + 29. Qwen4-35B-A3B (Q4_K_M): the r578 + 28 hashes.
+- Validation suites (7-model comparison against the stock release, one-GPU production configuration, `-sm layer` and
+  `-sm tensor`, Inkling-2-Mini plain and DSpark): PASS (0 problems, 0 warnings). Performance section: r578 + 28 (the production model's
+  graphs do not change). No stress run.
+- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
+  from a fresh clone) is tree `a6ed1f78d4f6`.
+
+### r578 + 29 (2026-12-20)
 
 - r578 + 28 plus 0029: the GDN conv claim follows the one-token fold rule, so a chain the release's decode fold
   cannot take keeps upstream's conv-state fusion (Mistral NemoChonk decode +1.4 % with upstream's model commits
