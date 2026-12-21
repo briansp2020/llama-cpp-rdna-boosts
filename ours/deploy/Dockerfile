@@ -9,7 +9,7 @@
 FROM rocm/dev-ubuntu-24.04:10.2.0-full AS build
 ARG UPSTREAM=c4b6890f8ae6051f1e6be32637de1319fc58fb61
 ARG RELEASE=v20-c4b6890f8-r578
-ARG TREE=81cc0b92fdeb
+ARG TREE=b88b56417171
 ARG AMDGPU_TARGETS=gfx1201
 ARG JOBS=
 RUN apt-get update && apt-get install -y --no-install-recommends git cmake libssl-dev ca-certificates \

@@ -15,8 +15,8 @@ git clone -b v20-c4b6890f8-r578 https://github.com/stew675/llama-cpp-rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout c4b6890f8
 bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r578 release
-git am ../ours-branch/ours/*.patch                               # 34 patches (0001-0034)
-git rev-parse HEAD^{tree}                                        # 81cc0b92fdeb...
+git am ../ours-branch/ours/*.patch                               # 35 patches (0001-0035)
+git rev-parse HEAD^{tree}                                        # b88b56417171...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
@@ -67,7 +67,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `81cc0b92fdeb`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `b88b56417171`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -130,7 +130,7 @@ results for several engines on R9700 cards with its own runner.
 - **0001** is everything outside `moe-expert-cache.cu` that predates the 2026-12-01 cleanup; **0007** is our
   `--host-experts mmap` expert-cache tier. The release's `moe-expert-cache.cu` stays as released: our code lives in
   `moe-expert-tier.inc` and `moe-expert-tier-state.inc` and runs only for sparse (mmap) tables.
-- **0002-0034** each cover one area; a patch lists its changes in the order they were added.
+- **0002-0035** each cover one area; a patch lists its changes in the order they were added.
 - A fix to one of our patches goes into that patch, not into a new one.
 - Every behaviour change has an environment switch. The table gives the value that turns it off (or the opt-in).
   Changes marked bit-identical give the same output on or off.
@@ -173,6 +173,7 @@ results for several engines on R9700 cards with its own runner.
 | 0032 | **model: NemoChonk built-in MTP (upstream #35052, cherry-picked)**<br>Upstream's MTP head support for NemoChonk, unchanged. | none for other models |
 | 0033 | **models: NemoChonk recurrent rollback (upstream #35206, cherry-picked)**<br>Upstream's commit that lets NemoChonk's GDN state roll back for draft verification (the release's replay engine), unchanged. | none for other models |
 | 0034 | **NemoChonk: `-sm tensor` (GDN heads split, MTP and recurrent rollback, shared expert split)**<br>The GDN layers split by whole heads. Their k, v and beta are laid out [r][h][x] (three householder steps outermost), so every GDN tensor is segmented with the same head boundary in each segment and each device keeps the same layout with its share of heads; the boundary is placed in heads, so `-ts` rounds every segment alike. Recurrent rollback: the pending k / v / gate-beta caches split like k, and every column of the replay conv row is two segments (k and v heads differ in width), so on a tensor split the rollback window is clamped to 4 drafts and the server caps its drafts at it (`llama_n_rs_seq_lowered`; a longer draft would take the checkpoint path, which is not exact for NemoChonk). The MTP head (separate or embedded) uses the release's rules. Meta backend: a concat of two sources split on the concat axis is split on that axis (it used to abort), and `ggml_set_split_hint` gives the split dim of a VIEW / RESHAPE whose head axis sits inside an outer step axis (set by NemoChonk only). The single-KV-head attention layers keep the release's rules (each layer on one device); experts, dense FFN, the shared expert and the vocab head split. NemoChonk-Nano decode with MTP +27-34 % over `-sm layer` + MTP (141.6 vs 107.7 t/s at depth 0), without MTP 77 vs 60 t/s. | `-sm layer` and other models: none; NemoChonk `-sm tensor` is new (KLD 0.0015 against `-sm layer`); shared expert split: `LLAMA_NC_TP_SHEXP=0` |
+| 0035 | **NemoChonk: hyper-connection mixer on a tiny-K F32 matmul kernel, write and read fused**<br>NemoChonk's hyper-connection read ({3} x streams) and write (mix {3,3} x streams + w {1,3} x u) are F32 matmuls with K and M of 1 or 3 over n_embd x n_tokens columns; through BLAS they took ~750 us of each decoded token (244 calls). A one-thread-per-column kernel takes F32 matmuls with K and M in {1, 3} and at least 64 columns; it sums like hipBLASLt's sgemm (fmaf from +0 over ascending k) and is bit-identical to it on every call checked. The graph builds the write's update product before the stream mix (the sum is the same either way), and the backend fuses update product, stream mix, their sum and the next read into one kernel. NemoChonk-Nano decode `-sm tensor` 76.7 -> 83.4 t/s (+9 %), `-sm layer` 60 -> 64 t/s (+7 %), with MTP +6-9 %; prefill +28-72 % (NemoChonk section). Also avoids a rocBLAS sgemm bug (columns from 2^22 on left unwritten, `ROCBLAS_USE_HIPBLASLT=0` only) at the 2K-prefill shape. | bit-identical; kernel: `GGML_CUDA_TINY_K_MM=0`; fusion: `GGML_CUDA_HC_WRITE_FUSE=0`; `GGML_CUDA_TINY_K_MM=2` checks every call against BLAS and reports at exit |
 
 ## Settings that matter for this series
 
@@ -236,18 +237,36 @@ the MTP head 166.3 and 158.1.
 
 ## Mistral NemoChonk-Nano
 
-NemoChonk support is upstream llama.cpp's (0031-0033, cherry-picked until the release carries it); 0029, 0030 and 0034 are ours. Unsloth `NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL`, 2x R9700, llama-server `-fa on -c 81920 -ub 2048 -b 2048`, `bench/llbench.py` (2048 new tokens, 256 generated) at each depth; MTP = `--spec-type draft-mtp -md mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf --spec-draft-n-max 3` (PP / TG, t/s):
+NemoChonk support is upstream llama.cpp's (0031-0033, cherry-picked until the release carries it); 0029, 0030, 0034 and 0035 are ours. Unsloth `NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL`, 2x R9700, llama-server `-fa on -c 81920 -ub 2048 -b 2048`, `bench/llbench.py` (2048 new tokens, 256 generated) at each depth; MTP = `--spec-type draft-mtp -md mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf --spec-draft-n-max 3` (PP / TG, t/s):
 
 | depth | `-sm layer` + MTP | `-sm tensor` + MTP | `-sm tensor` |
 |---|---|---|---|
-| 0 | 2138 / 107.7 | 2620 / 141.6 | 2671 / 73.2 |
-| 8K | 1987 / 83.1 | 2412 / 106.9 | 2475 / 72.4 |
-| 32K | 1677 / 81.7 | 1971 / 109.1 | 2064 / 69.4 |
-| 64K | 1414 / 67.8 | 1606 / 86.2 | 1720 / 65.9 |
+| 0 | 3192 / 114.2 | 4230 / 151.8 | 4590 / 79.2 |
+| 8K | 2880 / 88.1 | 3841 / 115.1 | 4087 / 78.1 |
+| 32K | 2270 / 86.3 | 2829 / 116.7 | 3047 / 74.7 |
+| 64K | 1806 / 71.2 | 2133 / 91.4 | 2349 / 70.9 |
 
-`-sm layer` without MTP decodes 59-60 t/s at depth 0. With MTP (and MTP + `ngram-mod`) the greedy text equals the text without it in each split mode. `-sm tensor` against `-sm layer`: full-logit KLD 0.0015, same top token 98.2 % (wikitext, 4 x 2048), the size of the release-vs-upstream difference on this model; `-ts 5,6` gives the same. A slot saved under one split mode restores under the other (byte-identical re-save). With `ngram-mod` and no model drafter (rollback window 0) every draft takes the server's checkpoint path, which is not exact for NemoChonk in either split mode.
+`-sm layer` without MTP decodes 64 t/s at depth 0. With MTP (and MTP + `ngram-mod`) the greedy text equals the text without it in each split mode. `-sm tensor` against `-sm layer`: full-logit KLD 0.0015, same top token 98.2 % (wikitext, 4 x 2048), the size of the release-vs-upstream difference on this model; `-ts 5,6` gives the same. A slot saved under one split mode restores under the other (byte-identical re-save). With `ngram-mod` and no model drafter (rollback window 0) every draft takes the server's checkpoint path, which is not exact for NemoChonk in either split mode.
 
-## Validation (r578 + 34, 0034 with MTP, 2026-12-20)
+## Validation (r578 + 35, 2026-12-20)
+
+- 0035 (NemoChonk hyper-connection mixer on a tiny-K F32 kernel, write and read fused) is bit-identical to the
+  release's hipBLASLt path: with `GGML_CUDA_TINY_K_MM=2` the server compared 316,050 (`-sm tensor`) and 158,025
+  (`-sm layer`) matmuls of decode and a 2K prefill against BLAS, 0 differ. NemoChonk greedy text, the 2K-prefill text,
+  tensor + MTP, tensor + MTP + `ngram-mod` and `-ts 5,6` + MTP give the r578 + 34 hashes; KLD against `-sm layer`
+  unchanged (0.0015, the same statistics); `-sm layer` KLD 0.000000 against r578 + 34; 0 faults.
+- Production model: the kernel does not fire (0 launches). Greedy, the 4.4K prompt set, mid prefill, both depth texts
+  and the 256K needle (6,358) give the r578 + 30 hashes; full-logit KLD 0.000000 against r578 + 30; 0 faults.
+  Qwen4-35B-A3B (Q4_K_M): the r578 + 28 hashes.
+- Validation suites (7-model comparison against the stock release, one-GPU production configuration, `-sm layer` and
+  `-sm tensor`, Inkling-2-Mini plain and DSpark): PASS (0 problems, 0 warnings). No stress run.
+- With `ROCBLAS_USE_HIPBLASLT=0` the release's rocBLAS sgemm leaves output columns from 2^22 on unwritten at
+  NemoChonk's 2K-prefill hyper-connection shape (6,279,168 columns), so without 0035 the prefill text is wrong there;
+  0035 handles these shapes itself and gives the hipBLASLt text.
+- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
+  from a fresh clone) is tree `b88b56417171`.
+
+### r578 + 34, 0034 with MTP (2026-12-20)
 
 - 0034 now also covers NemoChonk recurrent rollback and MTP under `-sm tensor` and splits its shared expert (see the
   NemoChonk section): tensor + MTP n2 / n3 / n4 and MTP + `ngram-mod` n-max 7 give the no-draft text; rollback windows
