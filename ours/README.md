@@ -16,7 +16,7 @@ git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout c4b6890f8
 bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r578 release
 git am ../ours-branch/ours/*.patch                               # 34 patches (0001-0034)
-git rev-parse HEAD^{tree}                                        # b1de9253f86d...
+git rev-parse HEAD^{tree}                                        # 81cc0b92fdeb...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
@@ -67,7 +67,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `b1de9253f86d`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `81cc0b92fdeb`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -172,7 +172,7 @@ results for several engines on R9700 cards with its own runner.
 | 0031 | **model: Mistral NemoChonk Nano and Flash (upstream llama.cpp PR #35028, cherry-picked)**<br>Upstream's architecture port as merged (hyper-connection streams, the householder GDN mixer, single-KV-head attention with the lightning indexer, latent MoE + shared expert), unchanged. Dropped when the release carries it. | none for other models |
 | 0032 | **model: NemoChonk built-in MTP (upstream #35052, cherry-picked)**<br>Upstream's MTP head support for NemoChonk, unchanged. | none for other models |
 | 0033 | **models: NemoChonk recurrent rollback (upstream #35206, cherry-picked)**<br>Upstream's commit that lets NemoChonk's GDN state roll back for draft verification (the release's replay engine), unchanged. | none for other models |
-| 0034 | **NemoChonk: `-sm tensor` for the trunk**<br>The GDN layers split by whole heads. Their k, v and beta are laid out [r][h][x] (three householder steps outermost), so every GDN tensor is segmented with the same head boundary in each segment and each device keeps the same layout with its share of heads; the boundary is placed in heads, so `-ts` rounds every segment alike. Meta backend: a concat of two sources split on the concat axis is split on that axis (it used to abort), and `ggml_set_split_hint` gives the split dim of a VIEW / RESHAPE whose head axis sits inside an outer step axis (unset everywhere else). The single-KV-head attention layers keep the release's rules (each layer on one device); experts, dense FFN and the vocab head use the generic rules. Recurrent rollback and the MTP head are refused under tensor split for now. NemoChonk-Nano decode 74.7-75.3 vs 59.1-60.3 t/s (`-sm layer`), 2.1K prefill +22 %. | `-sm layer` and other models: none; NemoChonk `-sm tensor` is new (KLD 0.0015 against `-sm layer`) |
+| 0034 | **NemoChonk: `-sm tensor` (GDN heads split, MTP and recurrent rollback, shared expert split)**<br>The GDN layers split by whole heads. Their k, v and beta are laid out [r][h][x] (three householder steps outermost), so every GDN tensor is segmented with the same head boundary in each segment and each device keeps the same layout with its share of heads; the boundary is placed in heads, so `-ts` rounds every segment alike. Recurrent rollback: the pending k / v / gate-beta caches split like k, and every column of the replay conv row is two segments (k and v heads differ in width), so on a tensor split the rollback window is clamped to 4 drafts and the server caps its drafts at it (`llama_n_rs_seq_lowered`; a longer draft would take the checkpoint path, which is not exact for NemoChonk). The MTP head (separate or embedded) uses the release's rules. Meta backend: a concat of two sources split on the concat axis is split on that axis (it used to abort), and `ggml_set_split_hint` gives the split dim of a VIEW / RESHAPE whose head axis sits inside an outer step axis (set by NemoChonk only). The single-KV-head attention layers keep the release's rules (each layer on one device); experts, dense FFN, the shared expert and the vocab head split. NemoChonk-Nano decode with MTP +27-34 % over `-sm layer` + MTP (141.6 vs 107.7 t/s at depth 0), without MTP 77 vs 60 t/s. | `-sm layer` and other models: none; NemoChonk `-sm tensor` is new (KLD 0.0015 against `-sm layer`); shared expert split: `LLAMA_NC_TP_SHEXP=0` |
 
 ## Settings that matter for this series
 
@@ -236,16 +236,33 @@ the MTP head 166.3 and 158.1.
 
 ## Mistral NemoChonk-Nano
 
-NemoChonk support is upstream llama.cpp's (0031-0033, cherry-picked until the release carries it); 0029, 0030 and 0034 are ours. Unsloth `NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL`, 2x R9700, llama-server `-fa on -c 131072 -ub 2048 -b 2048`, no draft, 256 greedy tokens after a short prompt / 128 after a 2.1K prompt (t/s):
+NemoChonk support is upstream llama.cpp's (0031-0033, cherry-picked until the release carries it); 0029, 0030 and 0034 are ours. Unsloth `NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL`, 2x R9700, llama-server `-fa on -c 81920 -ub 2048 -b 2048`, `bench/llbench.py` (2048 new tokens, 256 generated) at each depth; MTP = `--spec-type draft-mtp -md mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf --spec-draft-n-max 3` (PP / TG, t/s):
 
-| split | decode | prefill, 2.1K prompt |
-|---|---|---|
-| `-sm layer` | 59.1-60.3 | 2036 |
-| `-sm tensor` | 74.7-75.3 | 2489 |
+| depth | `-sm layer` + MTP | `-sm tensor` + MTP | `-sm tensor` |
+|---|---|---|---|
+| 0 | 2138 / 107.7 | 2620 / 141.6 | 2671 / 73.2 |
+| 8K | 1987 / 83.1 | 2412 / 106.9 | 2475 / 72.4 |
+| 32K | 1677 / 81.7 | 1971 / 109.1 | 2064 / 69.4 |
+| 64K | 1414 / 67.8 | 1606 / 86.2 | 1720 / 65.9 |
 
-`-sm tensor` against `-sm layer`: full-logit KLD 0.0015, same top token 98.1 % (wikitext, 4 x 2048), the size of the release-vs-upstream difference on this model; `-ts 5,6` and two sequences per ubatch give the same. With a draft model or MTP (recurrent rollback) NemoChonk still needs `-sm layer`.
+`-sm layer` without MTP decodes 59-60 t/s at depth 0. With MTP (and MTP + `ngram-mod`) the greedy text equals the text without it in each split mode. `-sm tensor` against `-sm layer`: full-logit KLD 0.0015, same top token 98.2 % (wikitext, 4 x 2048), the size of the release-vs-upstream difference on this model; `-ts 5,6` gives the same. A slot saved under one split mode restores under the other (byte-identical re-save). With `ngram-mod` and no model drafter (rollback window 0) every draft takes the server's checkpoint path, which is not exact for NemoChonk in either split mode.
 
-## Validation (r578 + 34, 2026-12-20)
+## Validation (r578 + 34, 0034 with MTP, 2026-12-20)
+
+- 0034 now also covers NemoChonk recurrent rollback and MTP under `-sm tensor` and splits its shared expert (see the
+  NemoChonk section): tensor + MTP n2 / n3 / n4 and MTP + `ngram-mod` n-max 7 give the no-draft text; rollback windows
+  3 / 4 / 8 (8 clamped to 4) give the plain text; `-ts 5,6` + MTP = `-ts 5,6`; slot save / restore byte-identical and
+  portable between split modes; KLD against `-sm layer` 0.0015 (unchanged by the shared expert split); `-sm layer`
+  output unchanged.
+- Production model: greedy, the 4.4K prompt set, mid prefill, both depth texts and the 256K needle (6,358) give the
+  r578 + 30 hashes; full-logit KLD 0.000000 (100 % same top token) against r578 + 30; 0 faults. Qwen4-35B-A3B (Q4_K_M): the r578 + 28 hashes.
+- Validation suites (7-model comparison against the stock release, one-GPU production configuration, `-sm layer` and
+  `-sm tensor`, Inkling-2-Mini plain and DSpark): PASS (0 problems, 0 warnings). Performance section: r578 + 28 (the production model's
+  graphs do not change). No stress run.
+- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
+  from a fresh clone) is tree `81cc0b92fdeb`.
+
+### r578 + 34, first 0034 (2026-12-20)
 
 - r578 + 30 plus 0031-0033 (upstream's NemoChonk commits, cherry-picked) and 0034 (NemoChonk `-sm tensor`):
   NemoChonk-Nano `-sm tensor` decode 74.7-75.3 t/s against 59.1-60.3 with `-sm layer` (same binary; the `-sm layer`
