@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 17 Dec 2026 21:53:33 +0000
-Subject: [PATCH 26/35] common: size the recurrent rollback window for
+Subject: [PATCH 26/36] common: size the recurrent rollback window for
  ngram-mod drafts
 
 With ngram-mod enabled next to a model drafter, ngram-mod drafts reach the
