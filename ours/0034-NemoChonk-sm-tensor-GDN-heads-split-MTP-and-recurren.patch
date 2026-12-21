@@ -1,14 +1,23 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 20 Dec 2026 22:52:12 +0000
-Subject: [PATCH 34/34] NemoChonk: -sm tensor for the trunk (GDN heads split,
- MoE / FFN / output generic)
+Subject: [PATCH 34/34] NemoChonk: -sm tensor (GDN heads split, MTP and
+ recurrent rollback, shared expert split)
 
 The recurrent (GDN) layers split by whole heads.  Their k, v and beta are laid out [r][h][x] (r householder
 steps outermost), so every GDN tensor is segmented ({h*d, r}, {h*d, 1+r} + {h*v, r} for the conv, ...) with
 the same head boundary in every segment; each device then holds the same layout with h_j heads and the graph's
-views rescale proportionally.  The boundary is placed in heads (one unit per segment), so -ts rounds every
-segment alike.  Granule: lcm(blck, 128) / v heads (2 for Q8_0), so v-wide slices stay multiples of 128.
+views rescale proportionally.  The boundary is placed in heads (one unit per segment = segment size / h), so
+-ts rounds every segment alike.  Granule: lcm(blck, 128) / v heads (2 for Q8_0), so v-wide slices stay
+multiples of 128.
+
+Recurrent rollback (rs_replay): the pending k / v / gate-beta caches split like k (spv holds the value padded
+to d); every column of the replay conv row is q | k x r | v x r, i.e. two segments (k and v heads differ in
+width), so the window is clamped to 16/2 - (d_conv - 1) - 1 = 4 on a Meta device (WARN), and
+llama_n_rs_seq_lowered() tells the server to cap its drafts at it: a longer draft would take the checkpoint
+path, which is not exact for NemoChonk (in -sm layer too).  The two replay-row reshapes in the shared
+build_conv_state_replay carry a split hint for NemoChonk only.  The MTP head (attention + MoE layer 40,
+separate or embedded) uses the release rules.
 
 Meta backend:
 - concat of two sources split on the concat axis -> split on that axis (the post-pass asserts the ratios agree);
@@ -18,20 +27,27 @@ Meta backend:
   strides.  Unset everywhere else, so no other graph changes.
 
 The single-KV-head attention layers keep the existing rules (each layer on one device, alternating); MoE
-experts, dense FFN and the vocab head use the generic rules; hc, router, latent and shared expert stay
-mirrored.  Not yet: recurrent rollback (speculative decoding) and the MTP head refuse under tensor split.
+experts, dense FFN and the vocab head use the generic rules; the shared expert splits too (LLAMA_NC_TP_SHEXP=0
+keeps it mirrored); hc, router and latent stay mirrored.
 
-NemoChonk-Nano UD-Q4_K_XL, 2 x R9700: decode 74.7-75.3 vs 59.1-60.3 t/s (-sm layer), 2.1K prefill 2489 vs
-2036 t/s; KLD vs -sm layer 0.0015, same top 98.1 % (-ts 5,6: 0.0016 / 98.5 %); -sm layer output unchanged.
+NemoChonk-Nano UD-Q4_K_XL, 2 x R9700, llbench depth 0 / 8K / 32K / 64K decode t/s: tensor + MTP n3 141.6 /
+106.9 / 109.1 / 86.2 vs layer + MTP 107.7 / 83.1 / 81.7 / 67.8 (prefill +14-23 %); tensor without MTP 73.2 /
+72.4 / 69.4 / 65.9.  Greedy text with MTP (and MTP + ngram-mod) = without; KLD vs -sm layer 0.0015, same top
+98.2 %; slot save / restore byte-identical and portable between -sm tensor and -sm layer; -sm layer output
+unchanged.
 ---
- ggml/include/ggml.h            |   6 ++
- ggml/src/ggml-backend-meta.cpp |  35 +++++++++
- ggml/src/ggml.c                |  16 +++++
- src/llama-arch.cpp             |   1 -
- src/llama-context.cpp          |   9 +++
- src/llama-model.cpp            | 128 +++++++++++++++++++++++++++++++--
- src/models/nemochonk.cpp       |  13 +++-
- 7 files changed, 201 insertions(+), 7 deletions(-)
+ ggml/include/ggml.h             |   6 ++
+ ggml/src/ggml-backend-meta.cpp  |  35 ++++++++
+ ggml/src/ggml.c                 |  16 ++++
+ include/llama.h                 |   4 +
+ src/llama-arch.cpp              |   1 -
+ src/llama-context.cpp           |  20 +++++
+ src/llama-cparams.h             |   1 +
+ src/llama-model.cpp             | 149 ++++++++++++++++++++++++++++++--
+ src/models/delta-net-base.cpp   |   7 ++
+ src/models/nemochonk.cpp        |  10 ++-
+ tools/server/server-context.cpp |   5 ++
+ 11 files changed, 246 insertions(+), 8 deletions(-)
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
 index 54365c17f3..e03f9bd088 100644
@@ -138,6 +154,21 @@ index 2c26dcb4fa..8ea3581899 100644
  struct ggml_tensor * ggml_view_4d(
          struct ggml_context * ctx,
          struct ggml_tensor  * a,
+diff --git a/include/llama.h b/include/llama.h
+index 5891617b84..c03e86e402 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -696,6 +696,10 @@ extern "C" {
+     LLAMA_API uint32_t llama_n_ubatch   (const struct llama_context * ctx);
+     LLAMA_API uint32_t llama_n_seq_max  (const struct llama_context * ctx);
+     LLAMA_API uint32_t llama_n_rs_seq   (const struct llama_context * ctx);
++    // true if the context itself lowered n_rs_seq below the requested window (today only NemoChonk under tensor split):
++    // drafts longer than llama_n_rs_seq() would take the checkpoint path, so a caller should cap its drafts at the
++    // window.  A window lowered before the context was created (common's pre-init cap) does not set it.
++    LLAMA_API bool     llama_n_rs_seq_lowered(const struct llama_context * ctx);
+     // halo-hybrid: number of prefill lanes the context resolved (1, or 2 with --two-lane-prefill / -tlp on an eligible layout)
+     LLAMA_API uint32_t llama_n_prefill_lanes(const struct llama_context * ctx);
+ 
 diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
 index 0c225aebb9..89b268672d 100644
 --- a/src/llama-arch.cpp
@@ -151,30 +182,60 @@ index 0c225aebb9..89b268672d 100644
          case LLM_ARCH_FLINT:  // [TAG_MOE_AMAX_SCALE]
          case LLM_ARCH_LAGUNA: // [TAG_MOE_AMAX_SCALE]
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index b9d13d271e..6f19ddb0c3 100644
+index b9d13d271e..a36dd79a30 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -577,6 +577,15 @@ llama_context::llama_context(
-     t_start_us = model.t_start_us;
-     t_load_us  = model.t_load_us;
- 
-+    // NemoChonk under tensor split: the replay conv row and pending caches have no split state yet.  Refused here,
-+    // before the view-slot acquire below, so the throw holds nothing (same n_rs_seq inputs as the clamp further down)
-+    if (model.arch == LLM_ARCH_NEMOCHONK && llm_split_mode_is_tensor_like(model.split_mode())) {
-+        const char * e = getenv("GGML_FORCE_N_RS_SEQ");
-+        if ((e != nullptr ? atoi(e) : (int) params.n_rs_seq) > 0) {
-+            throw std::runtime_error("NemoChonk: recurrent rollback (speculative decoding) is not supported with tensor split yet, use -sm layer");
+@@ -619,6 +619,22 @@ llama_context::llama_context(
+                         __func__, cparams.n_rs_seq);
+         cparams.n_rs_seq = 0;
+     }
++    // NemoChonk on a Meta (tensor split) device: every column of the replay conv row is two split segments (its k and
++    // v heads differ in width), and a split state holds 16, so the window is at most 16/2 - (d_conv - 1) - 1 drafts.
++    // The server caps its drafts at the lowered window (llama_n_rs_seq_lowered): a longer draft would take the
++    // checkpoint path, which is not exact for NemoChonk.
++    if (cparams.n_rs_seq > 0 && model.arch == LLM_ARCH_NEMOCHONK) {
++        bool meta = false;
++        for (const auto & dev : model.devices) {
++            meta = meta || dev.is_meta;
++        }
++        const uint32_t n_max = 16/2 - (hparams.ssm_d_conv - 1) - 1;
++        if (meta && cparams.n_rs_seq > n_max) {
++            LLAMA_LOG_WARN("%s: NemoChonk under tensor split: recurrent rollback window %u -> %u (the server caps its drafts at it)\n", __func__, cparams.n_rs_seq, n_max);
++            cparams.n_rs_seq = n_max;
++            cparams.n_rs_seq_lowered = true;
 +        }
 +    }
+ 
+     // Delta-net rollback keeps ONE state and the inputs of the last ubatch; the gdn op replays the kept
+     // tokens before the new ones.  That is the delivery's only rollback engine (campaign TODO #401,
+@@ -8575,6 +8591,10 @@ uint32_t llama_n_rs_seq(const llama_context * ctx) {
+     return ctx->get_cparams().n_rs_seq;
+ }
+ 
++bool llama_n_rs_seq_lowered(const llama_context * ctx) {
++    return ctx->get_cparams().n_rs_seq_lowered;
++}
 +
-     // the Meta backend view slot PAIR this context owns (see meta_slot_base): a target plus an in-model MTP
-     // draft is TWO contexts over one model, and a role-derived slot gave them one shared pair, which resolved
-     // the target's graph-local views of a merged-layout GGUF's hc weights through the draft's per-device
+ const llama_model * llama_get_model(const llama_context * ctx) {
+     return &ctx->get_model();
+ }
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index 47a506d8f9..7435529a7c 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -14,6 +14,7 @@ struct llama_cparams {
+     uint32_t n_ubatch;
+     uint32_t n_seq_max;
+     uint32_t n_rs_seq;        // number of recurrent-state snapshots per seq for rollback
++    bool     n_rs_seq_lowered = false; // the context lowered n_rs_seq below the requested window (llama_n_rs_seq_lowered)
+     bool     rs_replay;       // rollback replays the kept pending tokens (one state plane; n_rs_seq + 1 per seq)
+                               // (off by default in this delivery: D102 option 1 keeps the snapshot engine live,
+                               //  the replay engine is reachable through LLAMA_RS_REPLAY=1, TODO #401)
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 9000733796..58a9e6db5c 100644
+index 9000733796..67ff5895fc 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -603,6 +603,38 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -603,6 +603,40 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
      static const std::regex pattern_output_bias  ("output\\.bias");
      static const std::regex pattern_nextn_head   ("blk\\.\\d+\\.nextn\\.shared_head_head\\.weight");
  
@@ -188,7 +249,9 @@ index 9000733796..58a9e6db5c 100644
 +        if (!is_nemochonk) {
 +            return false;
 +        }
-+        if (std::regex_match(tensor_name, pattern_r_cache) || std::regex_match(tensor_name, pattern_s_cache)) {
++        if (std::regex_match(tensor_name, pattern_r_cache) || std::regex_match(tensor_name, pattern_s_cache) ||
++                std::regex_match(tensor_name, pattern_spk_cache) || std::regex_match(tensor_name, pattern_spv_cache) ||
++                std::regex_match(tensor_name, pattern_spgb_cache)) {
 +            return true;
 +        }
 +        if (tensor_name.compare(0, 4, "blk.") != 0) {
@@ -213,7 +276,7 @@ index 9000733796..58a9e6db5c 100644
      struct tensor_config {
          ggml_backend_meta_split_axis axis;
  
-@@ -681,6 +713,22 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -681,6 +715,24 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
              // aliased cache slots cannot satisfy the meta-split invariants, so replicate all tensors
              return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, tensor, 0, 0};
          }
@@ -229,18 +292,32 @@ index 9000733796..58a9e6db5c 100644
 +            }
 +            if (std::regex_match(tensor_name, pattern_nc_ssm_a) || std::regex_match(tensor_name, pattern_ssm_dt) ||
 +                    std::regex_match(tensor_name, pattern_nc_ssm_norm) ||
-+                    std::regex_match(tensor_name, pattern_r_cache) || std::regex_match(tensor_name, pattern_s_cache)) {
++                    std::regex_match(tensor_name, pattern_r_cache) || std::regex_match(tensor_name, pattern_s_cache) ||
++                    std::regex_match(tensor_name, pattern_spk_cache) || std::regex_match(tensor_name, pattern_spv_cache) ||
++                    std::regex_match(tensor_name, pattern_spgb_cache)) {
 +                return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "attn_output.weight");
 +            }
 +        }
          if (is_dsv4) {
              if (std::regex_match(tensor_name, pattern_kv_cache) ||
                      std::regex_match(tensor_name, pattern_dsv4_state)) {
-@@ -856,6 +904,32 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -718,7 +770,10 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+                 return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "attn_output.weight");
+             }
+         }
+-        if (is_dsv4 || is_glm5_next) {
++        // NemoChonk: the shared expert splits too (+2.4 % decode on 2 x R9700, one more reduce per MoE layer);
++        // LLAMA_NC_TP_SHEXP=0 keeps it mirrored
++        static const bool nc_tp_shexp = [] { const char * e = getenv("LLAMA_NC_TP_SHEXP"); return e == nullptr || atoi(e) != 0; }();
++        if (is_dsv4 || is_glm5_next || (is_nemochonk && nc_tp_shexp)) {
+             if (std::regex_match(tensor_name, pattern_ffn_up_shexp_weight) ||
+                     std::regex_match(tensor_name, pattern_ffn_gate_shexp_weight)) {
+                 return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "ffn_down_shexp.weight");
+@@ -855,7 +910,64 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+     };
  
      // if a model has fused tensors they need to be separated into "segments", see the comments on ggml_backend_meta_split_state struct
-     auto get_split_segments = [&](int axis, uint32_t il) -> std::vector<std::pair<int64_t, uint32_t>> {
-+        if (nc_recr) {
++    auto get_split_segments_nc = [&](int axis) -> std::vector<std::pair<int64_t, uint32_t>> {
 +            const int64_t h  = hparams.ssm_n_group;
 +            const int64_t d  = hparams.ssm_d_state;
 +            const int64_t v  = hparams.ssm_d_inner / h;
@@ -260,47 +337,59 @@ index 9000733796..58a9e6db5c 100644
 +                return {{h*d, uint32_t(1 + r)}, {h*v, uint32_t(r)}};
 +            }
 +            if (std::regex_match(tensor_name, pattern_r_cache)) {
-+                // [(k-1) per channel, channels]; the replay layout is refused under tensor split (llama-context)
-+                GGML_ASSERT(tensor->ne[axis] == k1*(h*d*(1 + r) + h*v*r));
-+                return {{k1*h*d, uint32_t(1 + r)}, {k1*h*v, uint32_t(r)}};
++                const int64_t channels = h*d*(1 + r) + h*v*r;
++                if (tensor->ne[axis] == k1*channels) {
++                    // snapshot form: (k-1) values per channel, channel blocks q | k x r | v x r
++                    return {{k1*h*d, uint32_t(1 + r)}, {k1*h*v, uint32_t(r)}};
++                }
++                // replay form (rs_replay): [channels, n_hist] columns, each q | k x r | v x r.  d != v, so every column
++                // is two segments; llama_context clamps n_rs_seq so that 2 * n_hist fits the split state
++                GGML_ASSERT(tensor->ne[axis] % channels == 0);
++                std::vector<std::pair<int64_t, uint32_t>> seg;
++                for (int64_t c = 0; c < tensor->ne[axis] / channels; c++) {
++                    seg.push_back({h*d, uint32_t(1 + r)});
++                    seg.push_back({h*v, uint32_t(r)});
++                }
++                return seg;
++            }
++            // replay pending inputs, per GDN step: k [d, h], v [d, h] (value padded to d), gates then betas [h]
++            if (std::regex_match(tensor_name, pattern_spk_cache) || std::regex_match(tensor_name, pattern_spv_cache)) {
++                GGML_ASSERT(tensor->ne[axis] % (h*d) == 0);
++                return {{h*d, uint32_t(tensor->ne[axis] / (h*d))}};
++            }
++            if (std::regex_match(tensor_name, pattern_spgb_cache)) {
++                GGML_ASSERT(tensor->ne[axis] % h == 0);
++                return {{h, uint32_t(tensor->ne[axis] / h)}};
 +            }
 +            return {{tensor->ne[axis], 1}};
++    };
++
+     auto get_split_segments = [&](int axis, uint32_t il) -> std::vector<std::pair<int64_t, uint32_t>> {
++        if (nc_recr) {
++            const std::vector<std::pair<int64_t, uint32_t>> seg = get_split_segments_nc(axis);
++            int64_t sum = 0;
++            for (const auto & s : seg) {
++                GGML_ASSERT(s.first % hparams.ssm_n_group == 0); // every segment spans all heads
++                sum += s.first * s.second;
++            }
++            GGML_ASSERT(sum == tensor->ne[axis]);
++            return seg;
 +        }
          if (is_inkling2 && std::regex_match(tensor_name, pattern_r_cache)) {
              // holds k and v state
              GGML_ASSERT(tensor->ne[axis] == hparams.n_embd_r());
-@@ -994,7 +1068,49 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -994,7 +1106,29 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
          return {{tensor->ne[axis], 1}};
      };
  
 +    // NemoChonk recurrent layers: per-segment width of one head (granularity = G heads x width), so the split loop can
 +    // place the boundary in heads, identically for every segment (no per-width float rounding under -ts)
 +    auto nc_head_width = [&](const std::vector<std::pair<int64_t, uint32_t>> & segments) -> std::vector<int64_t> {
-+        const int64_t h  = hparams.ssm_n_group;
-+        const int64_t d  = hparams.ssm_d_state;
-+        const int64_t v  = hparams.ssm_d_inner / h;
-+        const int64_t k1 = hparams.ssm_d_conv - 1;
-+        if (std::regex_match(tensor_name, pattern_q_weight)) {
-+            return {d};
++        std::vector<int64_t> w;
++        for (const auto & seg : segments) {
++            w.push_back(seg.first / hparams.ssm_n_group);
 +        }
-+        if (std::regex_match(tensor_name, pattern_kv_weight)) {
-+            return {tensor_name.find("attn_v") != std::string::npos ? v : d};
-+        }
-+        if (std::regex_match(tensor_name, pattern_attn_gate_weight) || std::regex_match(tensor_name, pattern_attn_out_weight) ||
-+                std::regex_match(tensor_name, pattern_nc_ssm_norm)) {
-+            return {v};
-+        }
-+        if (std::regex_match(tensor_name, pattern_ssm_conv1d)) {
-+            return {d, v};
-+        }
-+        if (std::regex_match(tensor_name, pattern_r_cache)) {
-+            return {k1*d, k1*v};
-+        }
-+        if (std::regex_match(tensor_name, pattern_s_cache)) {
-+            return {d*d};
-+        }
-+        GGML_ASSERT(segments.size() == 1);
-+        return {1}; // ssm_alpha, ssm_beta, ssm_a, ssm_dt: one value per head
++        return w;
 +    };
 +
      auto get_split_granularity = [&](int64_t blck_size, uint32_t il, const std::vector<std::pair<int64_t, uint32_t>> & segments) -> std::vector<int64_t> {
@@ -319,9 +408,11 @@ index 9000733796..58a9e6db5c 100644
          // for better performance it may make sense to round up blck_size to a higher power of 2 so that more efficient kernels can be used
          if (is_glm5_next && hparams.is_recr(il)) {
              // KDA, each device holds whole heads
-@@ -1257,10 +1373,14 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -1256,11 +1390,16 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+             }
          }
          const std::vector<std::pair<int64_t, uint32_t>> segments = get_split_segments(split_state.axis, tc.il);
++        GGML_ASSERT(segments.size() <= sizeof(split_state.nr)/sizeof(split_state.nr[0]));
          const std::vector<int64_t> granularity = get_split_granularity(blck_size, tc.il, segments);
 +        // boundaries are placed in units of `unit` elements (1 = elements; a NemoChonk recurrent tensor uses one head)
 +        const std::vector<int64_t> unit = nc_recr ? nc_head_width(segments) : std::vector<int64_t>(segments.size(), 1);
@@ -336,7 +427,7 @@ index 9000733796..58a9e6db5c 100644
              int64_t low = 0;
              size_t j = 0;
              for (; j < ud->n_devices - 1; j++) {
-@@ -1269,10 +1389,10 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -1269,10 +1408,10 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
                  if (high % g_s != 0) {
                      high -= high % g_s;
                  }
@@ -349,21 +440,36 @@ index 9000733796..58a9e6db5c 100644
              split_state.nr[is] = nr_s;
          }
          split_state.n_segments = segments.size();
+diff --git a/src/models/delta-net-base.cpp b/src/models/delta-net-base.cpp
+index 7109424e7f..1f042fec02 100644
+--- a/src/models/delta-net-base.cpp
++++ b/src/models/delta-net-base.cpp
+@@ -180,6 +180,10 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state_replay(
+     ggml_tensor * hist = nullptr;
+     if (n_blk == 1) {
+         hist = ggml_reshape_3d(ctx0, hist_rows, channels, n_hist, n_seqs);
++        if (model.arch == LLM_ARCH_NEMOCHONK) {
++            // the row is 2 * n_hist split segments (k and v heads differ in width): channels are the split dim
++            ggml_set_split_hint(hist, 0);
++        }
+     } else {
+         hist = ggml_reshape_4d(ctx0, hist_rows, channels, n_hist, n_blk, n_seqs);
+         hist = ggml_view_3d(ctx0, hist, channels, n_hist, n_seqs, hist->nb[1], hist->nb[3], blk*hist->nb[2]);
+@@ -226,6 +230,9 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state_replay(
+     }
+     // the rows as [channels, n_blk*n_hist, cells], so that the view of the ubatch cells keeps their strides (-sm tensor)
+     ggml_tensor * hist_all = ggml_reshape_3d(ctx0, conv_states_all, channels, n_blk*n_hist, conv_states_all->ne[1]);
++    if (model.arch == LLM_ARCH_NEMOCHONK) {
++        ggml_set_split_hint(hist_all, 0); // as `hist` above
++    }
+     ggml_tensor * hist_dst = ggml_view_3d(ctx0, hist_all, channels, n_dst, n_seqs, hist_all->nb[1], hist_all->nb[2],
+             kv_head*hist_all->nb[2] + blk*n_hist*hist_all->nb[1]);
+     ggml_build_forward_expand(gf, ggml_cpy(ctx0, tail, hist_dst));
 diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
-index 6778ce9d71..a5040c9574 100644
+index 6778ce9d71..8b31a90c3e 100644
 --- a/src/models/nemochonk.cpp
 +++ b/src/models/nemochonk.cpp
-@@ -92,6 +92,9 @@ void llama_model_nemochonk::load_arch_tensors(llama_model_loader & ml) {
-     if (nf.trunk && !ml.load_mtp) {
-         throw std::runtime_error("load the NemoChonk MTP head as a draft model");
-     }
-+    if (ml.load_mtp && llm_split_mode_is_tensor_like(split_mode())) {
-+        throw std::runtime_error("NemoChonk: the MTP head is not supported with tensor split yet, use -sm layer");
-+    }
-     if (!nf.trunk) {
-         output_norm  = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM,  "weight"), {n_embd}, 0);
-         hc_head_read = create_tensor(tn(LLM_TENSOR_HC_HEAD_READ, "weight"), {n_stream}, 0);
-@@ -368,9 +371,12 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+@@ -368,9 +368,12 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
      auto * conv  = build_conv_state(inp, inp->mctx->get_r_l(il), qkv, hparams.ssm_d_conv, channels, il);
      auto * mixed = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv, l.ssm_conv1d));
  
@@ -377,7 +483,7 @@ index 6778ce9d71..a5040c9574 100644
      };
      auto * q     = build_gdn_l2_norm(ctx0, part(0,   d, 1), 1e-6f);
      auto * k     = build_gdn_l2_norm(ctx0, part(h*d, d, r), 1e-6f);
-@@ -388,6 +394,8 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+@@ -388,6 +391,8 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
  
      // the delta-net kernel expects a square state
      value = ggml_pad(ctx0, value, d - v, 0, 0, 0);
@@ -386,7 +492,7 @@ index 6778ce9d71..a5040c9574 100644
      auto * states = inp->mctx->get_s_l(il);
      auto * state = ggml_reshape_4d(ctx0, build_rs(inp, states, hparams.n_embd_s(), s), d, d, h, s);
      auto * out = build_recurrent_attn(inp, states,
-@@ -395,8 +403,9 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+@@ -395,8 +400,9 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
              ggml_reshape_4d(ctx0, k,     d, h, t*r, s),
              ggml_reshape_4d(ctx0, value, d, h, t*r, s),
              ggml_reshape_4d(ctx0, g,     1, h, t*r, s),
@@ -397,6 +503,22 @@ index 6778ce9d71..a5040c9574 100644
      out = ggml_cont_2d(ctx0, out, v*h, n_tokens);
      out = ggml_mul(ctx0, out, ggml_silu(ctx0, build_lora_mm(l.wg, x)));
      out = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, out, v, h, n_tokens), hparams.f_norm_rms_eps);
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index f17988b4cc..948ad1adc9 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -5040,6 +5040,11 @@ private:
+                 spec_cap = std::max(1, spec_budget / n_gen - 1);
+             }
+         }
++        // the target lowered its rollback window below what the drafts were sized for (NemoChonk under tensor split):
++        // cap the drafts at it, so none takes the checkpoint path
++        if (spec && ctx_tgt != nullptr && llama_n_rs_seq_lowered(ctx_tgt)) {
++            spec_cap = std::min(spec_cap, (int) llama_n_rs_seq(ctx_tgt));
++        }
+ 
+         // determine which slots are generating and drafting
+         iterate(slots, [&](server_slot & slot) {
 -- 
 2.53.0
 
