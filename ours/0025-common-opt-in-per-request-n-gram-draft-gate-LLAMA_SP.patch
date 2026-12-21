@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 17 Dec 2026 16:51:44 +0000
-Subject: [PATCH 25/34] common: opt-in per-request n-gram draft gate
+Subject: [PATCH 25/35] common: opt-in per-request n-gram draft gate
  (LLAMA_SPEC_NGRAM_GATE) and draft step log (LLAMA_SPEC_STEPLOG)
 
 LLAMA_SPEC_NGRAM_GATE=1 verifies an ngram-mod draft only while it has been beating
