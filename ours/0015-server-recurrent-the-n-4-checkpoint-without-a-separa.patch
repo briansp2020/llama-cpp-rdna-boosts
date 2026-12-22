@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 03:54:26 +0000
-Subject: [PATCH 15/36] server, recurrent: the n - 4 checkpoint without a
+Subject: [PATCH 15/41] server, recurrent: the n - 4 checkpoint without a
  separate pass -- short remainders in one pass, keep-tail on a replay memory
 
 * server: no checkpoint tail break when a batch starts with at most LLAMA_CKPT_SHORT_TAIL (64) prompt tokens left
@@ -35,21 +35,21 @@ Qwen4 MTP-3 on 2 x R9700 -sm tensor: prompt time -22 ms per request from 64 word
 ---
  ggml/include/ggml.h                   |   8 +-
  ggml/src/ggml-cpu/ggml-cpu.c          |   3 +-
- ggml/src/ggml-cpu/ops.cpp             |  14 +++-
+ ggml/src/ggml-cpu/ops.cpp             |  14 ++-
  ggml/src/ggml-cuda/gated_delta_net.cu |  43 ++++++++--
  ggml/src/ggml.c                       |   7 ++
  include/llama.h                       |  12 +++
  src/llama-context.cpp                 |  29 +++++++
  src/llama-graph.cpp                   |   7 ++
  src/llama-graph.h                     |   1 +
- src/llama-memory-recurrent.cpp        |  46 +++++++++--
+ src/llama-memory-recurrent.cpp        |  46 ++++++++--
  src/llama-memory-recurrent.h          |   9 +-
- src/models/delta-net-base.cpp         |  27 ++++--
- tools/server/server-context.cpp       | 114 +++++++++++++++++++++++++-
- 13 files changed, 287 insertions(+), 33 deletions(-)
+ src/models/delta-net-base.cpp         |  28 ++++--
+ tools/server/server-context.cpp       | 118 +++++++++++++++++++++++++-
+ 13 files changed, 292 insertions(+), 33 deletions(-)
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index ce6219b6b6..54365c17f3 100644
+index 576a2608a5..f24665fdcd 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
 @@ -2527,7 +2527,8 @@ extern "C" {
@@ -75,10 +75,10 @@ index ce6219b6b6..54365c17f3 100644
      //
      // q:       [n_embd_idx, n_head_idx, n_batch, ne3 ]
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index 7af2f5f1c7..2638d43078 100644
+index 44e37eaf31..254c7ff378 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
-@@ -3301,7 +3301,8 @@ struct ggml_cplan ggml_graph_plan(
+@@ -3306,7 +3306,8 @@ struct ggml_cplan ggml_graph_plan(
                          const int64_t S_v  = node->src[2]->ne[0];
                          const int64_t K    = ggml_get_op_params_i32(node, 0);
                          const bool    keep = node->src[6] && ggml_get_op_params_i32(node, 2) != 0;
@@ -89,7 +89,7 @@ index 7af2f5f1c7..2638d43078 100644
                      } break;
                  case GGML_OP_HC_MIX:
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index c6906abf2d..f519af312a 100644
+index 2a81bb594d..855ec4523e 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -11558,16 +11558,20 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
@@ -288,10 +288,10 @@ index 25576bcc30..2c26dcb4fa 100644
          struct ggml_context * ctx,
          struct ggml_tensor  * q,
 diff --git a/include/llama.h b/include/llama.h
-index 7674e4d5c3..5891617b84 100644
+index 54f9f4a876..7161a51b4f 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -701,6 +701,14 @@ extern "C" {
+@@ -704,6 +704,14 @@ extern "C" {
  
      LLAMA_API const struct llama_model * llama_get_model   (const struct llama_context * ctx);
      LLAMA_API           llama_memory_t   llama_get_memory  (const struct llama_context * ctx);
@@ -306,7 +306,7 @@ index 7674e4d5c3..5891617b84 100644
      LLAMA_API  enum llama_pooling_type   llama_pooling_type(const struct llama_context * ctx); // TODO: rename to llama_get_pooling_type
  
      LLAMA_API const struct llama_vocab * llama_model_get_vocab(const struct llama_model * model);
-@@ -1093,6 +1101,10 @@ extern "C" {
+@@ -1098,6 +1106,10 @@ extern "C" {
  // Getting the state for a seq_id with this flag invalidates all prior states gotten for that seq_id with this flag.
  #define LLAMA_STATE_SEQ_FLAGS_ON_DEVICE 2
  
@@ -318,7 +318,7 @@ index 7674e4d5c3..5891617b84 100644
  
      LLAMA_API size_t llama_state_seq_get_size_ext(
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 45b9698333..940f9fcf38 100644
+index bca501dc7a..62317e84cf 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -14,6 +14,7 @@
@@ -329,7 +329,7 @@ index 45b9698333..940f9fcf38 100644
  #include "llama-kv-cache-iswa.h"
  #include "llama-mmap.h"
  #include "llama-model.h"
-@@ -8744,6 +8745,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
+@@ -8859,6 +8860,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
      return ctx->get_memory();
  }
  
@@ -365,10 +365,10 @@ index 45b9698333..940f9fcf38 100644
      ctx->synchronize();
  
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index e03d5c1ef9..8ca226e429 100644
+index 9943b905cd..d272117c70 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -745,6 +745,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
+@@ -811,6 +811,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
      res &= head == mctx->get_head();
      res &= rs_z == mctx->get_rs_z();
      res &= rs_in_place == mctx->get_rs_in_place();
@@ -377,7 +377,7 @@ index e03d5c1ef9..8ca226e429 100644
  
      return res;
  }
-@@ -1469,6 +1471,7 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
+@@ -1535,6 +1537,7 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -385,7 +385,7 @@ index e03d5c1ef9..8ca226e429 100644
  
      return res;
  }
-@@ -1509,6 +1512,7 @@ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
+@@ -1575,6 +1578,7 @@ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -393,7 +393,7 @@ index e03d5c1ef9..8ca226e429 100644
  
      return res;
  }
-@@ -1575,6 +1579,7 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
+@@ -1641,6 +1645,7 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -401,7 +401,7 @@ index e03d5c1ef9..8ca226e429 100644
  
      return res;
  }
-@@ -1653,6 +1658,7 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
+@@ -1719,6 +1724,7 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -409,16 +409,16 @@ index e03d5c1ef9..8ca226e429 100644
  
      return res;
  }
-@@ -4457,6 +4463,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
+@@ -4587,6 +4593,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
  
          inp->n_conv = std::max(n_conv_r, n_conv_p);
          inp->n_pend = cparams.n_rs_seq + 1;
 +        inp->n_keep = mctx_cur->get_rs_keep(ubatch.n_seq_tokens);
+         inp->n_rep_stride = hparams.ssm_householder_count > 0 ? hparams.ssm_householder_count : 1;
  
          inp->rep_cols = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->n_conv, n_seqs);
-         ggml_set_input(inp->rep_cols);
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index fa654de322..e2d1f8baf2 100644
+index 43a5560bb7..e2ae4f498f 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
 @@ -372,6 +372,7 @@ public:
@@ -426,11 +426,11 @@ index fa654de322..e2d1f8baf2 100644
      int64_t       n_conv   = 0;       // conv window columns, the widest conv of the model
      int64_t       n_pend   = 0;       // pending slots per seq
 +    int64_t       n_keep   = 0;       // tokens this ubatch keeps pending (mctx->get_rs_keep); part of the reuse key
+     int64_t       n_rep_stride = 1;
      ggml_tensor * rep_n    = nullptr; // I32 [n_seqs], kept pending tokens
      ggml_tensor * rep_cols = nullptr; // I32 [n_conv, n_seqs], conv history columns of the window after the kept tokens
- 
 diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
-index a265c6f0aa..076dc3c18f 100644
+index cbbacba028..714df1e3b6 100644
 --- a/src/llama-memory-recurrent.cpp
 +++ b/src/llama-memory-recurrent.cpp
 @@ -38,6 +38,7 @@ llama_memory_recurrent::llama_memory_recurrent(
@@ -441,7 +441,7 @@ index a265c6f0aa..076dc3c18f 100644
      rs_idx.assign(n_seq_max, 0);
  
      cells.clear();
-@@ -799,10 +800,16 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
+@@ -804,10 +805,16 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
          }
          cell.pos = last_pos;
          cell.rs_max = n_seq_tokens <= n_rs_seq + 1 ? n_seq_tokens - 1 : 0;
@@ -459,7 +459,7 @@ index a265c6f0aa..076dc3c18f 100644
          }
          cell.seq_id.clear();
          for (int32_t j = 0; j < ubatch.n_seq_id[i]; ++j) {
-@@ -919,8 +926,20 @@ size_t llama_memory_recurrent::size_p_bytes() const {
+@@ -924,8 +931,20 @@ size_t llama_memory_recurrent::size_p_bytes() const {
      return size_p_bytes;
  }
  
@@ -481,7 +481,7 @@ index a265c6f0aa..076dc3c18f 100644
  
      if (io.layout_only()) {
          io.write(&rs_replay, sizeof(rs_replay));
-@@ -1002,7 +1021,7 @@ void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq
+@@ -1007,7 +1026,7 @@ void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq
  
      io.write(&cell_count, sizeof(cell_count));
  
@@ -490,7 +490,7 @@ index a265c6f0aa..076dc3c18f 100644
      state_write_data(io, cell_ranges_data);
  }
  
-@@ -1037,11 +1056,15 @@ void llama_memory_recurrent::state_read(llama_io_read_i & io, llama_seq_id seq_i
+@@ -1042,11 +1061,15 @@ void llama_memory_recurrent::state_read(llama_io_read_i & io, llama_seq_id seq_i
      }
  }
  
@@ -508,7 +508,7 @@ index a265c6f0aa..076dc3c18f 100644
              const uint32_t  n_seq_id = seq_id == -1 ? cell.seq_id.size() : 0;
  
              io.write(&pos,      sizeof(pos));
-@@ -1054,7 +1077,7 @@ void llama_memory_recurrent::state_write_meta(llama_io_write_i & io, const std::
+@@ -1059,7 +1082,7 @@ void llama_memory_recurrent::state_write_meta(llama_io_write_i & io, const std::
              }
  
              if (rs_replay) {
@@ -517,7 +517,7 @@ index a265c6f0aa..076dc3c18f 100644
              }
          }
      }
-@@ -1608,6 +1631,17 @@ uint32_t llama_memory_recurrent_context::get_rs_rep(int i) const {
+@@ -1613,6 +1636,17 @@ uint32_t llama_memory_recurrent_context::get_rs_rep(int i) const {
      return is_full ? 0 : mem->cells[i + mem->head].rs_rep;
  }
  
@@ -570,7 +570,7 @@ index 6aa71ff8b5..e620cf1618 100644
  private:
      const llama_memory_status status;
 diff --git a/src/models/delta-net-base.cpp b/src/models/delta-net-base.cpp
-index db2f44a65c..e658bafc77 100644
+index b22d53dcb6..7109424e7f 100644
 --- a/src/models/delta-net-base.cpp
 +++ b/src/models/delta-net-base.cpp
 @@ -133,9 +133,9 @@ ggml_tensor * llm_build_delta_net_base::build_kda_conv1d(
@@ -595,7 +595,7 @@ index db2f44a65c..e658bafc77 100644
      const int64_t n_from_x  = std::min<int64_t>(n_seq_tokens, n_dst);
      const int64_t n_from_w  = n_dst - n_from_x;
  
-@@ -279,16 +279,22 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
+@@ -284,16 +284,23 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
      ggml_tensor * pv  = gather(spv,  cv);
      ggml_tensor * pgb = gather(spgb, cgb);
  
@@ -603,17 +603,18 @@ index db2f44a65c..e658bafc77 100644
 +    // the whole ubatch kept (a short ubatch): the op writes the state after the replay; a keep-tail ubatch: the state
 +    // n_keep tokens before its end (op param 3)
 +    const int64_t n_keep = inp->n_keep;
-+    GGML_ASSERT(n_keep >= 0 && n_keep <= n_pend && n_keep <= n_seq_tokens);
++    GGML_ASSERT(n_keep >= 0 && n_keep*n_steps <= n_pend && n_keep <= n_seq_tokens);
 +    const bool keep = n_keep > 0 && n_keep == n_seq_tokens;
++    const int64_t n_keep_s = n_keep*n_steps;   // the kept tail in gdn steps
  
      ggml_tensor * state_dst = ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1], kv_head*row_size);
  
 -    // store the inputs of the new tokens as pending; only used when keep, a longer ubatch stores its first n_pend tokens
 +    // store the inputs of the kept tokens (the last n_keep of the ubatch) as pending
      const auto store_inputs = [&]() {
--        const int64_t n_st = std::min(n_seq_tokens, n_pend);
-+        const int64_t n_st = n_keep;
-+        const int64_t t_st = n_seq_tokens - n_keep;
+-        const int64_t n_st = std::min(n_seq_tokens*n_steps, n_pend);
++        const int64_t n_st = n_keep_s;
++        const int64_t t_st = n_tokens - n_keep_s;
  
          const auto store = [&](ggml_tensor * x, ggml_tensor * c, int64_t t0) {
 -            ggml_tensor * x_st = ggml_view_4d(ctx0, x, x->ne[0], x->ne[1], n_st, n_seqs, x->nb[1], x->nb[2], x->nb[3], 0);
@@ -622,17 +623,17 @@ index db2f44a65c..e658bafc77 100644
              ggml_tensor * dst  = ggml_view_4d(ctx0, c, x->ne[0], x->ne[1], n_st, n_seqs, c->nb[1], c->nb[2], c->nb[3],
                      kv_head*c->nb[3] + t0*c->nb[2]);
              ggml_build_forward_expand(gf, ggml_cpy(ctx0, x_st, dst));
-@@ -302,6 +308,9 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
+@@ -307,6 +314,9 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
  
      // the gdn op replays the kept pending tokens, then runs the new tokens
      ggml_tensor * result = ggml_gated_delta_net_ext(ctx0, q, k, v, g, b, s, pk, pv, pgb, inp->rep_n, keep);
 +    if (n_keep > 0 && !keep) {
-+        ggml_gated_delta_net_set_keep_tail(result, (int32_t) n_keep);
++        ggml_gated_delta_net_set_keep_tail(result, (int32_t) n_keep_s);
 +    }
  
-     ggml_tensor * output = ggml_view_4d(ctx0, result, S_v, H_v, n_seq_tokens, n_seqs,
+     ggml_tensor * output = ggml_view_4d(ctx0, result, S_v, H_v, n_tokens, n_seqs,
              ggml_row_size(result->type, S_v),
-@@ -321,7 +330,7 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
+@@ -326,7 +336,7 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
      // rows per layer that nothing ever replays, and that nothing may replay (a rollback of such a
      // batch restores nothing, the token count is the state).  Measured on gfx1201, 27B qwen35 Q8_0
      // (-sm tensor -ts 2,2,2, draft-mtp): the store is one cpy per tensor per layer per ubatch.
@@ -642,10 +643,10 @@ index db2f44a65c..e658bafc77 100644
      }
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index f10cff0926..f17988b4cc 100644
+index 1cb846b3d5..674adb32c4 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -321,6 +321,11 @@ struct server_slot {
+@@ -330,6 +330,11 @@ struct server_slot {
  
      // n_tokens of the context checkpoint this task restored, while nothing has been decoded since (-1: none)
      int64_t n_tokens_ckpt_restored = -1;
@@ -657,7 +658,7 @@ index f10cff0926..f17988b4cc 100644
      bool spec_is_replay = false;
      std::mt19937 spec_synth_rng;
  
-@@ -459,6 +464,7 @@ struct server_slot {
+@@ -488,6 +493,7 @@ struct server_slot {
          spec_is_replay = false;
  
          n_tokens_ckpt_restored = -1;
@@ -665,7 +666,7 @@ index f10cff0926..f17988b4cc 100644
  
          last_nl_pos    = 0;
          generated      = {};
-@@ -1161,6 +1167,7 @@ private:
+@@ -1218,6 +1224,7 @@ private:
      common_speculative_init_result_ptr spec_init;
  
      common_context_seq_rm_type ctx_tgt_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
@@ -673,7 +674,7 @@ index f10cff0926..f17988b4cc 100644
  
      common_context_seq_rm_type ctx_dft_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
  
-@@ -1473,6 +1480,23 @@ private:
+@@ -1539,6 +1546,23 @@ private:
          return on;
      }
  
@@ -697,7 +698,7 @@ index f10cff0926..f17988b4cc 100644
      // lands a deferred checkpoint copy (llama_state_finish); also at the end of every
      // update_slots(), so no exit path leaves a copy pending into a buffer that a later pass might free
      void ckpt_async_complete() {
-@@ -1911,6 +1935,7 @@ private:
+@@ -1979,6 +2003,7 @@ private:
          slots.clear();
  
          ctx_tgt_seq_rm_type = common_context_can_seq_rm(ctx_tgt);
@@ -705,7 +706,7 @@ index f10cff0926..f17988b4cc 100644
          if (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO) {
              SRV_WRN("%s", "speculative decoding not supported by this context\n");
          }
-@@ -3667,7 +3692,10 @@ private:
+@@ -3895,7 +3920,10 @@ private:
      }
  
      // n_tokens_cur: the number of tokens added to the batch for the current slot
@@ -717,7 +718,7 @@ index f10cff0926..f17988b4cc 100644
          const int id_task = slot.task->id;
  
          // nothing decoded since this task restored the checkpoint at this position: it already holds the current state
-@@ -3757,7 +3785,7 @@ private:
+@@ -3985,7 +4013,7 @@ private:
          cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
  
          if (ckpt_reuse) {
@@ -726,7 +727,7 @@ index f10cff0926..f17988b4cc 100644
              if (ctx_dft) {
                  cur.data_dft = ckpt_take(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
              }
-@@ -3770,10 +3798,31 @@ private:
+@@ -3998,10 +4026,31 @@ private:
          // restore on ctx_tgt.  Nothing reads the checkpoint before that: a restore, a save to file and a recycle all
          // happen in a later pass or after a state op that finishes it.  The copies sit on the streams the next graph
          // runs on, so the graph overwrites the recurrent rows only after they are read.
@@ -741,7 +742,7 @@ index f10cff0926..f17988b4cc 100644
 +        // draft, never a different output)
 +        if (spec_row >= 0 && !cur.data_spec.empty()) {
 +            // the MTP stash row is the draft's output width (common/speculative.cpp: n_embd_out of the draft model)
-+            const size_t row_bytes = ctx_dft ? (size_t) llama_model_n_embd_out(llama_get_model(ctx_dft)) * sizeof(float) : 0;
++            const size_t row_bytes = ctx_dft ? (size_t) llama_model_n_embd_nextn(llama_get_model(ctx_dft)) * sizeof(float) : 0;
 +            std::vector<float> row(row_bytes / sizeof(float));
 +            // the device rows when the draft reads them there, else the host rows of the last decode
 +            const float * h = nullptr;
@@ -759,7 +760,7 @@ index f10cff0926..f17988b4cc 100644
  
          slot.prompt.checkpoints.push_back(std::move(ckpt));
  
-@@ -5673,6 +5722,9 @@ private:
+@@ -5971,6 +6020,9 @@ private:
                              ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                              n_swa > 0);
  
@@ -769,7 +770,7 @@ index f10cff0926..f17988b4cc 100644
                      // TODO: do the same for all models, then remove process_mtmd_chunk()
                      if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
                          if (!add_prompt_mixed(slot)) {
-@@ -5823,11 +5875,25 @@ private:
+@@ -6127,11 +6179,25 @@ private:
                          //  - 4 + n_ubatch
                          //  - 4
                          // ref: https://github.com/ggml-org/llama.cpp/pull/20288
@@ -796,7 +797,7 @@ index f10cff0926..f17988b4cc 100644
                                  const int n_last = std::min(n_batch, offset);
                                  if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
                                      should_break = true;
-@@ -5886,6 +5952,11 @@ private:
+@@ -6190,6 +6256,11 @@ private:
  
                          slot.stats.n_gen = 0;
                          slot.i_batch     = batch.size() - 1;
@@ -808,7 +809,23 @@ index f10cff0926..f17988b4cc 100644
  
                          slot.init_sampler();
                      } else {
-@@ -6031,6 +6102,21 @@ private:
+@@ -6445,11 +6516,15 @@ private:
+ 
+         // fix the batch index of the other slots, then drop the entries of the victim
+         victim->i_batch = -1;
++        victim->kt_idx  = -1;
+ 
+         for (auto & slot : slots) {
+             if (slot.i_batch >= 0) {
+                 slot.i_batch -= n_removed_before(slot.i_batch);
+             }
++            if (slot.kt_idx >= 0) {
++                slot.kt_idx -= n_removed_before(slot.kt_idx);
++            }
+             for (auto & i : slot.spec_i_batch) {
+                 i -= n_removed_before(i);
+             }
+@@ -6522,6 +6597,21 @@ private:
  
          // yield to the queue, so we can still handle metrics tasks while decoding
          // note: the sync is done here too, so that the wait is also covered by the yield
@@ -830,16 +847,16 @@ index f10cff0926..f17988b4cc 100644
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {
              {
-@@ -6044,6 +6130,8 @@ private:
+@@ -6535,6 +6625,8 @@ private:
              }
          });
  
 +        kt_disarm.done();
 +
          if (ret != 0) {
-             {
-                 std::string err;
-@@ -6114,6 +6202,24 @@ private:
+             // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
+             // get a cell and no smaller batch can fit: make room by pausing a request.
+@@ -6618,6 +6710,24 @@ private:
              }
          }
  

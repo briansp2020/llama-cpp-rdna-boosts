@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 17 Dec 2026 16:51:44 +0000
-Subject: [PATCH 25/36] common: opt-in per-request n-gram draft gate
+Subject: [PATCH 25/41] common: opt-in per-request n-gram draft gate
  (LLAMA_SPEC_NGRAM_GATE) and draft step log (LLAMA_SPEC_STEPLOG)
 
 LLAMA_SPEC_NGRAM_GATE=1 verifies an ngram-mod draft only while it has been beating
@@ -19,7 +19,7 @@ Both are off by default.
  1 file changed, 232 insertions(+)
 
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index bd914993ce..68dde4e331 100644
+index 3d598a32dd..0c9ad739bd 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
 @@ -243,6 +243,16 @@ using common_speculative_draft_params_vec = std::vector<common_speculative_draft
@@ -39,7 +39,7 @@ index bd914993ce..68dde4e331 100644
  static bool spec_align_enabled() {
      static const bool enabled = []() {
          const char * env = getenv("LLAMA_SPEC_ALIGN");
-@@ -3325,6 +3335,9 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
+@@ -3330,6 +3340,9 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
  
          sinfo.i_last = 0;
          sinfo.n_draft_last = 0;
@@ -49,7 +49,7 @@ index bd914993ce..68dde4e331 100644
  
          const size_t n = mod.get_n();
          if (prompt.size() < n) {
-@@ -3608,8 +3621,130 @@ struct common_speculative {
+@@ -3613,8 +3626,130 @@ struct common_speculative {
      std::vector<common_speculative_impl *> impl_last;
  
      std::vector<double> synth_probs;
@@ -180,7 +180,7 @@ index bd914993ce..68dde4e331 100644
  static common_ngram_map get_common_ngram_map(
          common_speculative_type type,
          const common_params_speculative_ngram_map & config) {
-@@ -4371,6 +4506,10 @@ common_speculative_draft_params & common_speculative_get_draft_params(
+@@ -4377,6 +4512,10 @@ common_speculative_draft_params & common_speculative_get_draft_params(
  }
  
  void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & prompt) {
@@ -191,7 +191,7 @@ index bd914993ce..68dde4e331 100644
      if (spec == nullptr) {
          return;
      }
-@@ -4428,6 +4567,31 @@ void common_speculative_draft(common_speculative * spec) {
+@@ -4434,6 +4573,31 @@ void common_speculative_draft(common_speculative * spec) {
          }
      }
  
@@ -223,7 +223,7 @@ index bd914993ce..68dde4e331 100644
      for (auto & impl : spec->impls) {
          {
              common_time_meas tm(impl->t_draft_us, !impl->gen_perf);
-@@ -4462,6 +4626,26 @@ void common_speculative_draft(common_speculative * spec) {
+@@ -4468,6 +4632,26 @@ void common_speculative_draft(common_speculative * spec) {
                      }
                  }
  
@@ -250,7 +250,7 @@ index bd914993ce..68dde4e331 100644
                  if (!result.empty()) {
                      SPC_DBG("called impl %s, hist size = %zu, call_count = %zu, gen = %zu\n",
                              common_speculative_type_to_str(impl.get()->type).c_str(), dp.prompt->size(),
-@@ -4469,6 +4653,12 @@ void common_speculative_draft(common_speculative * spec) {
+@@ -4475,6 +4659,12 @@ void common_speculative_draft(common_speculative * spec) {
  
                      // remember which implementation was used
                      spec->impl_last[seq_id] = impl.get();
@@ -263,7 +263,7 @@ index bd914993ce..68dde4e331 100644
  
                      impl->n_gen_drafts++;
                      impl->n_gen_tokens += result.size();
-@@ -4498,6 +4688,48 @@ void common_speculative_draft(common_speculative * spec) {
+@@ -4504,6 +4694,48 @@ void common_speculative_draft(common_speculative * spec) {
  void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, uint16_t n_accepted) {
      common_speculative_impl * impl = spec->impl_last[seq_id];
  

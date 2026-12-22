@@ -77,7 +77,7 @@ different live set.  Value-gated, read once per process, RDNA/ROCm only.  `0` re
 | `MOE_EXPERT_CACHE_PREFILL_SEED_N` | `0` | tuning | How many prefill seeds (`0` = default). |
 | `MOE_EXPERT_SEED` | **`eager`** | **opt-in (measured arm)** | How much of the sizing fill (arena seed and host-pool prewarm) happens up front.  `eager` = the pre-r270 behaviour; `auto`/`lazy` move the same bytes into the request and cost the device remap on a covering pool.  Neither is a default (`benchmarks/2026-11-12-expert-seed-policy.md`). |
 | `MOE_EXPERT_CACHE_STEADY_MIN_GAIN_PP` | `1.0` | tuning | The marginal decode-band prior mass (percentage points) that makes taking the prefill band worth its whole-table re-seed.  Decided once, at the first prefill → decode drop.  `0` takes every growth. |
-| `MOE_EXPERT_HEATMAP_DIR` | unset | tuning | Sidecar directory when the model directory is not writable.  Fallback: `$XDG_CACHE_HOME/llama-moe-heatmap`, `$HOME/.cache/llama-moe-heatmap`, `/tmp`. |
+| `MOE_EXPERT_HEATMAP_DIR` | unset | tuning | Sidecar directory when the model directory is not writable.  On Windows (with `MOE_EXPERT_HEATMAP_WIN32`, `DIAGNOSTIC.md` section 1.2) it is the only alternative to the model directory; the cache-directory fallback below is POSIX-only.  Fallback: `$XDG_CACHE_HOME/llama-moe-heatmap`, `$HOME/.cache/llama-moe-heatmap`, `/tmp`. |
 | `MOE_EXPERT_HEATMAP_DEBOUNCE_S` | `60` | tuning | Minimum seconds between heat-map writes (the server flushes at turn end; exit always flushes). |
 | `MOE_EXPERT_HEATMAP_MAX_FAILS` | `3` | tuning | Consecutive write failures before persistence is disabled for the session (non-fatal throughout). |
 | `MOE_EXPERT_HEATMAP_DECODE_SAMPLE` | `64` | tuning | Sampled decode-band heat tally for a fully-resident table, whose routing the identity path never reads back (one op in `N`, weighted by `N`).  `0` disables.  Measurement-side only. |
@@ -233,8 +233,9 @@ device path that ships by default, and its only switch is the kill-switch `LLAMA
 | `LLAMA_DEVICE_INPUT` | off | **opt-in** | Device-side input handling. |
 | `LLAMA_DROP_COMPUTE_BUFFERS` | **on** (every tool) | tuning / kill-switch | Drop the wide-prefill compute layout at the prefill→decode transition so a wide `-ub` and a large arena coexist.  Follows `common_params::drop_compute_buffers`; the env sets `0`/`1` explicitly.  A server drops too (the slab reclaims a later wide layout with a boundary move).  `0` is only needed where the compute layout cannot be reclaimed, i.e. with `GGML_CUDA_SLAB=0`. |
 | `LLAMA_DROP_EXTRA_RESERVE_MIB` | `0` | tuning | When the drop fires, VRAM held out of the arena per device for a later compute growth.  A reserve only costs arena; the margin covers the small post-drop growth. |
-| `LLAMA_LAZY_BUF_MB` / `LLAMA_LAZY_IO_THREADS` / `LLAMA_LAZY_READER_STATS` | unset | tuning / diagnostic | Lazy-mode buffer size, reader thread count, reader statistics.  (`--lazy-mode` itself is a CLI option: `off` keeps the lazy tables resident even under `--load-mode mmap`; `mlock` is the copy-free equivalent — the `on` data path plus one populate + `mlock` of every marked table at load, which needs `RLIMIT_MEMLOCK` ≥ the table size.)  A table the mode really reads on demand is NOT charged against the GTT store's memory ceiling: the fit arithmetic counts what the load makes RESIDENT, so `on`/`auto` charge the rows' reclaimable page cache as nothing (the managed reader charges `LLAMA_LAZY_BUF_MB`) while `off`/`mlock`/`mlockr` charge the whole table, because they make it resident (r434, issue #435). |
-| `LLAMA_LAZY_MLOCK_RESERVE_MIB` | **`1024`** | tuning / safety | The `MemAvailable` floor `--lazy-mode mlock`/`mlockr` must leave behind.  Those modes populate the WHOLE marked table at the very end of the load, when the mapping, the pool and the arena reserve are already committed; a table larger than what is left is **DECLINED with one WARN** and the tables keep the on-demand path (which is the `auto` behaviour).  `0` disables the check. |
+| `LLAMA_LAZY_SIZE_MIB` (`--lazy-size N`) | `0` = unbounded | tuning / option | Bounded row-pool budget of the unified PLE manager, in MiB (page-rounded; slots + row index + worker scratch, accepted once per model by the fit arithmetic).  The cap limits only the managed host row pool — it does **not** bound the OS page cache; `--load-mode` is the single transport authority (`dio` = unbuffered, every other mode = buffered page-cache reads, unbounded mapped = the model mapping).  `0` or unset is unbounded; a negative value is refused.  `--lazy-mode off` bypasses the manager and loads the marked table as an ordinary tensor under `--load-mode`; `auto` uses the manager only for marked tables larger than `--lazy-threshold`; `on` uses it at every size.  Fit arithmetic charges the accepted bounded pool once per model and nothing for unbounded rows; `off` charges the whole table as resident (r434, amended r581). |
+| `LLAMA_LAZY_THRESHOLD_MIB` (`--lazy-threshold N`) | `4096` | tuning / option | The `--lazy-mode auto` size cutoff in MiB: a `TENSOR_READ_LAZY` table at or below it bypasses the unified PLE manager and is handled as an ordinary tensor under `--load-mode`; larger tables are owned by the manager.  `on` ignores the cutoff and `off` bypasses the manager at every size.  Negative values are refused. |
+| `LLAMA_LAZY_IO_THREADS` | derived (`4..16` from hardware) | tuning | Persistent I/O worker count of the unified PLE manager (clamped `1..64`); the dequant/gather fan-out also obeys `LLAMA_PLE_THREADS` / `--threads` (see `DIAGNOSTIC.md` §4). |
 | `LLAMA_TP_FFN_EVEN` | **off** | **opt-in** (`=1`) | The even FFN / shared-expert `-sm tensor` split: with no `-ts` and a split-axis size divisible by the device count, the FFN granularity drops from `lcm(blck_size,128)` toward `lcm(blck_size,64)`, so an evenly-divisible FFN really splits evenly.  64 is MMB's floor.  **It is the reduction's grouping, so enabling it moves the text of every shape it reaches** — the measured point is below that point's own ubatch-reordering control but 2.8× the prefill-logit limit, hence opt-in.  Inert below 2 devices, with an uneven `-ts`, and where no even split at 64 exists.  Discoverable spelling: `-of tp-ffn-even` (§4.1).  Gate `scripts/gate-ffn-even-split.sh`. |
 | `LLAMA_LOAD_STAGE_MB` | `4` | tuning | Size in MiB of each of the 4 pinned staging slots the non-mmap (`--load-mode none`) loader streams a tensor through.  Larger slots scale better on faster disks but cost 4× the pinned footprint; DIO reads keep their own buffer. |
 | `LLAMA_KV_N_PAD_MIN` | `256` | tuning (**opt-in**) | Raises the n_kv padding floor, so a larger value keeps the per-device tensor-split graphs constant for longer. |
@@ -390,6 +391,7 @@ and Q8_0.  It cannot become default-on while width 1 keeps the K-split kernel: t
 |---|---|---|---|
 | `GGML_HIP_FA_BAND_WMMA`, `GGML_HIP_FA_BAND_WMMA_SPLIT`, `GGML_HIP_FA_BAND_WMMA_GQA_MAX` | unset | tuning | Band kernel selection.  `GGML_HIP_FA_BAND_WMMA=0` disables the band; `2`/`4` force `ncols1` (any other non-zero value means 4; the default is **4 for every K/V type**).  `..._SPLIT` = blocks per output tile: derived so the launch keeps ~16 warps in flight per SM (`P = max(nsm/2, ceil(nsm * blocks_per_sm / tiles))`, `tiles` counting **this device's slice** of a split, `blocks_per_sm = max(1, 16/nwarps)`), so a tensor split that cuts the K/V head count raises it.  It is numeric order — a change moves the text of every banded model — and it must not depend on `n_q` or the KV length, or decode and verify would split differently (`GREEDY-PURITY.md` §98).  `..._GQA_MAX` (default `12`) is the largest GQA ratio the band folds into its `ncols2 = 8` groups; `<= 8` keeps the old whole-group fold. |
 | `GGML_CUDA_FA_WMMA_256` / `GGML_CUDA_FA_WMMA_MAX_HEAD` | unset | tuning | WMMA tile / head caps.  The RDNA4 cap is 576, which covers the head-512 Gemma 4 global layers; `GGML_CUDA_FA_WMMA_MAX_HEAD=256` is the A/B arm that shows the tile kernel is slower there. |
+| `GGML_HIP_FA_GQA16_WMMA` | unset = `auto` | tuning / kill-switch | RDNA4 head-128 GQA-16 prefill WMMA (`ncols2 = 16`, `Q > 8`): `auto` takes the measured `q8_0-q8_0` prefill row, `1` forces `f16-f16`/`q4_0-q4_0`/`q8_0-q4_0` too, and `0` turns it off (switch documented in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §8).  Decode/verify is untouched. |
 | `GGML_CUDA_PP_ATTN_MIN_Q` | `32` | tuning | Lowest query-token count at which the RDNA4 GQA-6 prefill attention kernel (block `0004`; default on, kill switch `GGML_CUDA_PP_ATTN=0` in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §8) takes a head-256 / 6-query-heads-per-KV-head q8_0 K/V `FLASH_ATTN_EXT`; clamped to at least 1. |
 | `GGML_CUDA_PREFILL_CHUNK` | `6144` | tuning | Key-part size of that kernel: keys run in parts of this many tokens, one launch per part, each merging its normalized output into the destination by the per-row log-sum-exp; rounded down to a multiple of the kernel's 32-key tile (minimum 32). |
 | `GGML_HIP_FA_BAND_H128_MIN_WORK` | `20000` | tuning | The constant of that work gate: cells × passes the band must save before its per-launch cost is paid back.  `0` withholds the gate. |
@@ -837,7 +839,10 @@ A 1-device `-sm tensor` is not a row split (no all-reduce) and keeps the stage.
 **A windowed run also implies `LLAMA_LOAD_ANON_MLOCK=1`** (the loader's own anon `mmap`+THP+`mlock` staging path):
 without it a non-mapped `--load-mode` (`dio`/`mlock`/`none`) destroys the stage's win — 9.4 t/s against 14.3 on
 the 3-device x8 box, the same 0.66 ratio the x16 box reads — because the loss was the loader's host staging, not
-the ring.  It is scoped to a windowed run and an explicit value always wins; see `DIAGNOSTIC.md` §17.0.
+the ring.  It is scoped to a windowed run and an explicit value always wins.  **The arm is Linux-only**: off Linux
+the implication is not set and a windowed run keeps the normal staging path; an explicit `LLAMA_LOAD_ANON_MLOCK=1`
+there, or an allocation failure on Linux, warns once and falls back to the normal staging buffer instead of
+aborting the load; see `DIAGNOSTIC.md` §17.0.
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -916,6 +921,8 @@ adaptive one, and `none`/`mlock`/`mmap+mlock` keep their meaning.  `auto` starts
 **mapping** and falls `map -> file -> dio`, never back (a reverse switch would rebuild the page cache that
 caused the shortfall).  Every transition is logged with its evidence and the exit census reports the arm and
 the switch count, so **pin the transport when measuring**.
+
+**The unified PLE manager (block `0012`, r581) is narrower than the host-pool ladder below:** `--load-mode dio` selects unbuffered reads, every other mode (`mmap`/`buffered`/`none`/`auto`/`mlock`/`mmap+mlock`) uses buffered page-cache reads for bounded misses, and an unbounded mapped run is served from the model mapping.  The manager's `auto` therefore means buffered page-cache reads / mapped unbounded — there is no `map -> file -> dio` adaptive ladder inside the manager; the ladder described here is the host-expert pool's.
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -1338,13 +1345,13 @@ on a single device; gfx1100 head-256 prefill (the RDNA3_0 row) **+6.3 % at 32768
 
 ---
 
-## 34. Upstream's RDNA few-row MMQ WMMA — REMOVED in r531 (was off inside the decode/verify band, block 07, r383)
+## 34. Upstream's RDNA few-row MMQ WMMA — RESTORED for the 9..16-column class in r584 (block 0007)
 
-Nothing to opt in to or tune: the arm was a **width-dependent kernel family**, which a decode/verify band may
-not contain (`GREEDY-PURITY.md` invariant 1), so it was off by default and **removed outright in r531** — the RDNA
-WMMA code and its diagnostic variable `GGML_CUDA_MMQ_FEW_WMMA` are deleted (no tombstone; a leftover export is
-ignored).  The removal numbers on all three arches are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §34.2; the delivery's own
-band — MMVQ/MMQ, plus the opt-in `--wmma-verify` family (`ENVIRONMENT.md` §17) — is unchanged.
+Nothing to opt in to or tune: since r584 the RDNA WMMA few-row kernel serves the **9..16-column class** on
+RDNA3/RDNA4 (default on; W=1..8 stays on the single MMVQ arm), and the retired diagnostic
+`GGML_CUDA_MMQ_FEW_WMMA` remains **not read**.  The change, measurements, gate note and the r531 removal history
+are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §34 (`§34.3` current state).  The delivery's own W=1..8 band — MMVQ/MMQ,
+plus the opt-in `--wmma-verify` family (`ENVIRONMENT.md` §17) — is unchanged.
 
 ---
 
@@ -1388,8 +1395,9 @@ the two catalogues share section numbers; it carries no end-user variable.
 ## 37. (pointer) `GGML_CUDA_MMQ_FEW_WMMA` — RETIRED diagnostic, not an end-user variable
 
 `GGML_CUDA_MMQ_FEW_WMMA` is **not read** since r531: the RDNA few-row MMQ WMMA arm it selected was deleted with the
-variable (`DIAGNOSTIC.md` §34.2, `INVARIANTS.md` r531), so a leftover export is ignored.  This section exists only
-because the two catalogues share section numbers; it carries no end-user variable.
+variable (`DIAGNOSTIC.md` §34.2, `INVARIANTS.md` r531), and the r584 restoration of the 9..16-column class is
+default-on without recreating it (`§34.3`), so a leftover export is ignored.  This section exists only because the
+two catalogues share section numbers; it carries no end-user variable.
 
 ## 38. (pointer) `MOE_GATHER_MASK_FINE` — a diagnostic arm, not an end-user variable
 

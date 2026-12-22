@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 18 Dec 2026 10:34:39 +0000
-Subject: [PATCH 27/36] kv park: check for an already compact sequence with one
+Subject: [PATCH 27/41] kv park: check for an already compact sequence with one
  pass over the cell arrays
 
 r540 compacts the solo slot on every request launch (compact_solo_slot, unified KV).  In the common case the
@@ -48,7 +48,7 @@ index 81c801ab4d..4aa3f13d88 100644
      bool can_park() const;
      void seq_add (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1, llama_pos shift) override;
 diff --git a/src/llama-kv-cells.h b/src/llama-kv-cells.h
-index 79f57448c3..17999db4c6 100644
+index 2ed4901c27..776b94d384 100644
 --- a/src/llama-kv-cells.h
 +++ b/src/llama-kv-cells.h
 @@ -460,6 +460,23 @@ public:
@@ -115,10 +115,10 @@ index ba6ef527ee..f57d41bce3 100644
  
      std::vector<uint32_t> src;
 diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
-index 9a487aeb73..6d55c83cd7 100644
+index 8ab591e98b..87f25f8d73 100644
 --- a/src/llama-memory-hybrid-idx.cpp
 +++ b/src/llama-memory-hybrid-idx.cpp
-@@ -529,6 +529,8 @@ void llama_memory_hybrid_idx::state_read(llama_io_read_i & io, llama_seq_id seq_
+@@ -534,6 +534,8 @@ void llama_memory_hybrid_idx::state_read(llama_io_read_i & io, llama_seq_id seq_
              // a restore that rewrites cells does it behind the pool layout's back
              if (!sinfos_attn.empty()) {
                  mem_idx_stale_set(seq_id, 0);
@@ -127,7 +127,7 @@ index 9a487aeb73..6d55c83cd7 100644
              }
          }
  
-@@ -587,7 +589,22 @@ bool llama_memory_hybrid_idx::attn_idx_in_step(llama_seq_id seq_id) const {
+@@ -592,7 +594,22 @@ bool llama_memory_hybrid_idx::attn_idx_in_step(llama_seq_id seq_id) const {
      }
  
      for (llama_seq_id s = 0; s < LLAMA_MAX_SEQ; ++s) {
@@ -151,7 +151,7 @@ index 9a487aeb73..6d55c83cd7 100644
              return false;
          }
      }
-@@ -661,6 +678,12 @@ bool llama_memory_hybrid_idx::seq_compact(llama_seq_id seq_id) {
+@@ -666,6 +683,12 @@ bool llama_memory_hybrid_idx::seq_compact(llama_seq_id seq_id) {
      if (!attn_idx_in_step(seq_id) || !mem_idx->can_compact(seq_id)) {
          return false;
      }

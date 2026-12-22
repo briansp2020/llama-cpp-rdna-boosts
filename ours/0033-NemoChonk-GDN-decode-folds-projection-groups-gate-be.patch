@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 21 Dec 2026 08:02:26 +0000
-Subject: [PATCH 36/36] NemoChonk: GDN decode folds -- projection groups, gate
+Subject: [PATCH 33/41] NemoChonk: GDN decode folds -- projection groups, gate
  / beta epilogue, q|k|v into the concat, tail and front kernels
 
 At one token a NemoChonk GDN layer ran ~30 launches, about half of them 1-2 us helpers (concats, l2 norms, pads, the
@@ -39,7 +39,7 @@ paths.
  6 files changed, 464 insertions(+), 15 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 03f56347ed..7ff0adb3b4 100644
+index 1269c0ed41..2a7bab65ac 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -2213,6 +2213,185 @@ static void ggml_cuda_count_uses3(const ggml_cgraph * cgraph, const ggml_tensor
@@ -242,11 +242,11 @@ index 03f56347ed..7ff0adb3b4 100644
          return n_cont_gate;
      }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 3ab9c053e0..aa8d9925bb 100644
+index f077ff9fea..9d44cda39a 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1571,7 +1571,8 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
-                             fusion.conv_input != nullptr;
+@@ -1589,7 +1589,8 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+     const bool has_fusion = mmvq_has_fusion(fusion);
      if (fusion.gdn_gate_seg >= 0) {
          // row concat with the GDN gate / beta epilogue: decode (alpha, beta and z) and the verify band (alpha and beta)
 -        if constexpr (mmvq_gdn_epi_type(type) && !small_k && !halve_iters && c_ncols_dst <= MMVQ_MAX_BATCH_SIZE) {
@@ -255,7 +255,7 @@ index 3ab9c053e0..aa8d9925bb 100644
              GGML_ASSERT(!has_fusion && fusion.cat2_k < 0 && fusion.cat_dst[0] != nullptr);
              const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
              ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit<type, c_ncols_dst, false, false, false, rows_per_block, long_k, small_m, true, true>, launch_params,
-@@ -3553,6 +3554,10 @@ int ggml_cuda_mul_mat_dual_output_try_fuse(ggml_backend_cuda_context & ctx, cons
+@@ -3594,6 +3595,10 @@ int ggml_cuda_mul_mat_dual_output_try_fuse(ggml_backend_cuda_context & ctx, cons
  // as the nodes directly after node `last` (any interleaving, nothing else in between) run as the epilogue of their
  // launch, which writes the MUL and SIGMOID outputs.  Returns the index of the last chain node, 0 when there is no match.
  // The ADD / MUL operand order does not matter (one IEEE add / multiply).  GGML_CUDA_FUSE_GDN_EPI=0: off.
@@ -266,7 +266,7 @@ index 3ab9c053e0..aa8d9925bb 100644
  
  
  int mmvq_gdn_epi_find(const ggml_cgraph * cgraph, const int first, const int last, ggml_tensor * const * mm,
-@@ -3565,11 +3570,15 @@ int mmvq_gdn_epi_find(const ggml_cgraph * cgraph, const int first, const int las
+@@ -3606,11 +3611,15 @@ int mmvq_gdn_epi_find(const ggml_cgraph * cgraph, const int first, const int las
      const ggml_tensor * add = nullptr;
      const ggml_tensor * sp  = nullptr;
      int add_idx = -1, sp_idx = -1, gate_idx = -1, beta_idx = -1;
@@ -282,7 +282,7 @@ index 3ab9c053e0..aa8d9925bb 100644
          }
          return -1;
      };
-@@ -3621,19 +3630,27 @@ int mmvq_gdn_epi_find(const ggml_cgraph * cgraph, const int first, const int las
+@@ -3662,19 +3671,27 @@ int mmvq_gdn_epi_find(const ggml_cgraph * cgraph, const int first, const int las
      const ggml_tensor * x_b = mm[m.ib];
      const int64_t nvh = x_a->ne[0];
      const auto f32c = [](const ggml_tensor * t) { return t->type == GGML_TYPE_F32 && ggml_is_contiguous(t); };
@@ -314,7 +314,7 @@ index 3ab9c053e0..aa8d9925bb 100644
          return 0;
      }
      // Memory: the launch reads only the weights, the activation's Q8_1 copy (quantized by an earlier launch), dt and ssm_a,
-@@ -3917,8 +3934,80 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3958,8 +3975,80 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
      if (gdn_end > 0) {
          mmvq_gdn_epi_log("decode", mm[gm.ia], 1);
      }
@@ -412,7 +412,7 @@ index 7ab669edd3..64f1b2e9ec 100644
  struct mmvq_gdn_epi_m {
      int ia = -1;                    // alpha / beta: indices into mm
 diff --git a/ggml/src/ggml-cuda/unary.cu b/ggml/src/ggml-cuda/unary.cu
-index 501e0b7854..28ffe61b4e 100644
+index ecbfe12e2c..23f370cf42 100644
 --- a/ggml/src/ggml-cuda/unary.cu
 +++ b/ggml/src/ggml-cuda/unary.cu
 @@ -1,5 +1,6 @@
@@ -422,7 +422,7 @@ index 501e0b7854..28ffe61b4e 100644
  #include "common-context.cuh"
  #include "common-launch.cuh"
  #include "unary.cuh"
-@@ -1356,3 +1357,139 @@ int ggml_cuda_scale_unary_try_fuse(ggml_backend_cuda_context & ctx, const ggml_c
+@@ -1359,3 +1360,139 @@ int ggml_cuda_scale_unary_try_fuse(ggml_backend_cuda_context & ctx, const ggml_c
      }
      return 0;
  }
@@ -585,10 +585,10 @@ index e3a8d589f9..9686104910 100644
                                   ggml_tensor * unary_node, ggml_tensor * mul_node,
                                   const ggml_tensor * mm, const ggml_tensor * unary_view = nullptr,
 diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
-index c7f6ffe799..744aa5121a 100644
+index f6555557d5..c5228a6793 100644
 --- a/src/models/nemochonk.cpp
 +++ b/src/models/nemochonk.cpp
-@@ -365,8 +365,37 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+@@ -388,8 +388,37 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
      const int64_t channels = h*(d + r*(d + v));
      GGML_ASSERT(ubatch.equal_seqs() && t*s == n_tokens);
  
@@ -628,7 +628,7 @@ index c7f6ffe799..744aa5121a 100644
      qkv = ggml_reshape_3d(ctx0, qkv, channels, t, s);
      auto * conv  = build_conv_state(inp, inp->mctx->get_r_l(il), qkv, hparams.ssm_d_conv, channels, il);
      auto * mixed = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv, l.ssm_conv1d));
-@@ -381,12 +410,6 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+@@ -404,12 +433,6 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
      auto * q     = build_gdn_l2_norm(ctx0, part(0,   d, 1), 1e-6f);
      auto * k     = build_gdn_l2_norm(ctx0, part(h*d, d, r), 1e-6f);
      auto * value = part(h*d*(1 + r), v, r);
@@ -641,7 +641,7 @@ index c7f6ffe799..744aa5121a 100644
  
      // decay on the first update, read on the last one
      q = ggml_pad_ext(ctx0, q, 0, 0, 0, 0, r - 1, 0, 0, 0);
-@@ -407,7 +430,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+@@ -430,7 +453,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
      out = ggml_view_3d(ctx0, out, v, h, n_tokens, out->nb[1], r*out->nb[2], (r - 1)*out->nb[2]);
      ggml_set_split_hint(out, 1);
      out = ggml_cont_2d(ctx0, out, v*h, n_tokens);

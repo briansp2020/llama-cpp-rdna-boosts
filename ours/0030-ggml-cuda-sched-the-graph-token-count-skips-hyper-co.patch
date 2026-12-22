@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 20 Dec 2026 15:45:01 +0000
-Subject: [PATCH 30/36] ggml-cuda / sched: the graph token count skips
+Subject: [PATCH 30/41] ggml-cuda / sched: the graph token count skips
  hyper-connection stream mixes
 
 ggml_cuda_graph_n_tokens read the token count from the first matmul with
@@ -175,7 +175,7 @@ index 1555508516..58a45a23f4 100644
      if (node->op == GGML_OP_MUL_MAT_ID && node->src[2] != NULL) {
          // MUL_MAT_ID: src[2] is the router's expert ids, ne[1] is the token count
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 2ef3e07782..075ff88728 100644
+index aa9e59b242..0c82dcdb49 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -12154,18 +12154,48 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: David Friehs <david@friehs.info>
 Date: Thu, 3 Dec 2026 17:57:44 +0000
-Subject: [PATCH 13/36] model: enable inkling2 tensor split
+Subject: [PATCH 13/41] model: enable inkling2 tensor split
  (ggml-org/llama.cpp#32751)
 
 Upstream PR ggml-org/llama.cpp#32751 (open; its 10 commits as of 2026-11-28), squashed:
@@ -32,8 +32,8 @@ Conflicts with this series: the test arch list; supports_op drops the flash-atte
  src/llama-model.h              |  2 ++
  src/models/inkling2.cpp        | 42 ++++++++++++++++------------------
  src/models/models.h            |  4 +---
- tests/test-llama-archs.cpp     |  4 ++--
- 8 files changed, 82 insertions(+), 40 deletions(-)
+ tests/test-llama-archs.cpp     |  5 ++--
+ 8 files changed, 83 insertions(+), 40 deletions(-)
 
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
 index a43762ac75..18bc4b63cd 100644
@@ -101,10 +101,10 @@ index a43762ac75..18bc4b63cd 100644
                      const size_t dim_size = tensor->ne[i] * tensor->nb[i];
                      if (tensor->view_offs <= dim_size && dim_size < tensor->nb[split_dim]) {
 diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
-index 227b49e342..51d1d2ad91 100644
+index 9ef466efd6..114e9fcb9b 100644
 --- a/src/llama-arch.cpp
 +++ b/src/llama-arch.cpp
-@@ -1620,8 +1620,6 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
+@@ -1639,8 +1639,6 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
          case LLM_ARCH_MAMBA2:
          case LLM_ARCH_JAMBA:
          case LLM_ARCH_FALCON_H1:
@@ -114,10 +114,10 @@ index 227b49e342..51d1d2ad91 100644
          case LLM_ARCH_OLMOE:
          case LLM_ARCH_DEEPSEEK2:
 diff --git a/src/llama-hparams.cpp b/src/llama-hparams.cpp
-index 807f7987f2..8fd36da158 100644
+index e4337486fb..99025fb549 100644
 --- a/src/llama-hparams.cpp
 +++ b/src/llama-hparams.cpp
-@@ -244,6 +244,11 @@ uint32_t llama_hparams::n_embd_r() const {
+@@ -253,6 +253,11 @@ uint32_t llama_hparams::n_embd_r() const {
  }
  
  uint32_t llama_hparams::n_embd_s() const {
@@ -130,10 +130,10 @@ index 807f7987f2..8fd36da158 100644
          // corresponds to RWKV's wkv_states size
          return n_embd * wkv_head_size;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 2598208a2f..c6309e8037 100644
+index 30d29ab51a..ebf31e9dda 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -527,6 +527,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -529,6 +529,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
      const bool is_dsv4 = ud->model->arch == LLM_ARCH_DEEPSEEK4 || ud->model->arch == LLM_ARCH_DEEPSEEK41 ||
          (ud->model->arch == LLM_ARCH_DFLASH && hparams.dsv4_hc_mult > 0);
      const bool is_glm5_next = ud->model->arch == LLM_ARCH_GLM5_NEXT;
@@ -141,7 +141,7 @@ index 2598208a2f..c6309e8037 100644
  
      // a per-output-channel scale indexes the weight's ne[1], so it splits on ne[0] to match
      if (tensor_name.size() >= 6 && tensor_name.compare(tensor_name.size() - 6, 6, ".scale") == 0) {
-@@ -543,7 +544,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -545,7 +546,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
      }
  
      static const std::regex pattern_q_weight        ("blk\\.\\d*\\.attn_q.weight");
@@ -150,7 +150,7 @@ index 2598208a2f..c6309e8037 100644
      static const std::regex pattern_v_exps_weight   ("blk\\.\\d*\\.attn_v_exps.weight"); // K2 Horizon MoVA
      static const std::regex pattern_qkv_weight      ("blk\\.\\d*\\.attn_qkv.weight");
      static const std::regex pattern_qkv_gate_weight ("blk\\.\\d*\\.attn_qkv_gate.weight");
-@@ -563,6 +564,9 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -565,6 +566,9 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
      static const std::regex pattern_attn_q_b_weight ("blk\\.\\d*\\.attn_q_b\\.weight");
      static const std::regex pattern_attn_kv_b_weight("blk\\.\\d*\\.attn_(k|v)_b\\.weight");
      static const std::regex pattern_attn_gate_weight("blk\\.\\d*\\.attn_gate.weight");
@@ -160,7 +160,7 @@ index 2598208a2f..c6309e8037 100644
  
      static const std::regex pattern_ssm_dt          ("blk\\.\\d*\\.ssm_dt.bias");
      static const std::regex pattern_ssm_a           ("blk\\.\\d*\\.ssm_a");
-@@ -654,7 +658,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -656,7 +660,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
          } else if (tensor_name.substr(0, 6) == "cache_") {
              const size_t layer_index_start = tensor_name.find("_l", 6);
              GGML_ASSERT(layer_index_start != std::string::npos);
@@ -169,7 +169,7 @@ index 2598208a2f..c6309e8037 100644
              prefix = "blk." + std::to_string(il) + ".";
              rotation = get_il_eff_kv(il) % ud->n_devices;
          } else {
-@@ -732,6 +736,11 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -734,6 +738,11 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
              return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
          }
  
@@ -181,7 +181,7 @@ index 2598208a2f..c6309e8037 100644
          // standard attention
          if (std::regex_match(tensor_name, pattern_q_weight) || std::regex_match(tensor_name, pattern_kv_weight)) {
              return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "attn_output.weight", "ssm_out.weight");
-@@ -776,6 +785,13 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -778,6 +787,13 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
          if (std::regex_match(tensor_name, pattern_r_cache) || std::regex_match(tensor_name, pattern_s_cache) ||
                  std::regex_match(tensor_name, pattern_spk_cache) || std::regex_match(tensor_name, pattern_spv_cache) ||
                  std::regex_match(tensor_name, pattern_spgb_cache)) {
@@ -195,7 +195,7 @@ index 2598208a2f..c6309e8037 100644
              if (ud->model->arch == LLM_ARCH_LFM2 || ud->model->arch == LLM_ARCH_LFM2MOE || ud->model->arch == LLM_ARCH_LFM3) {
                  // the LFM2 shortconv block runs fully mirrored, so its conv state must be mirrored too
                  return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED, "");
-@@ -811,7 +827,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -813,7 +829,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
  
          // output
          if (std::regex_match(tensor_name, pattern_output_weight)) {
@@ -204,7 +204,7 @@ index 2598208a2f..c6309e8037 100644
                  return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
              }
              // the clef decision models have no LM head: output.weight is the head's lexical embedding
-@@ -838,6 +854,11 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -840,6 +856,11 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
  
      // if a model has fused tensors they need to be separated into "segments", see the comments on ggml_backend_meta_split_state struct
      auto get_split_segments = [&](int axis, uint32_t il) -> std::vector<std::pair<int64_t, uint32_t>> {
@@ -216,7 +216,7 @@ index 2598208a2f..c6309e8037 100644
          if (is_glm5_next && std::regex_match(tensor_name, pattern_r_cache)) {
              // the conv state holds the q, k and v windows one after the other
              const int64_t d_inner         = hparams.n_head(il) * hparams.n_embd_head_kda;
-@@ -1058,7 +1079,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -1060,7 +1081,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
  
              const int64_t granularity_q    = std::lcm(n_embd_q, blck_size_perf);
              const int64_t granularity_head = granularity_q / hparams.n_embd_head_k(il); // for tensors with one value per head
@@ -225,7 +225,7 @@ index 2598208a2f..c6309e8037 100644
                  GGML_ASSERT(segments.size() == 1);
                  return {granularity_head};
              }
-@@ -1115,6 +1136,18 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -1117,6 +1138,18 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
              // align V tensors to whole V heads at the same head-index scale as Q and K so all
              // three stay in lockstep per device
              const int64_t granularity_v  = (granularity_kv / hparams.n_embd_head_k(il)) * hparams.n_embd_head_v(il);
@@ -245,10 +245,10 @@ index 2598208a2f..c6309e8037 100644
                  std::regex_match(tensor_name, pattern_v_exps_weight) ||
                  std::regex_match(tensor_name, pattern_kv_bias) ||
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 9a5abf1d4c..7cc6e0815b 100644
+index 2db309f968..c6313095e2 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
-@@ -1137,6 +1137,8 @@ struct llama_model {
+@@ -1148,6 +1148,8 @@ struct llama_model {
      ggml_backend_dev_t dev_layer(int il) const;
      ggml_backend_dev_t dev_output() const;
  
@@ -258,7 +258,7 @@ index 9a5abf1d4c..7cc6e0815b 100644
  
      bool has_tensor_overrides() const;
 diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index 2f83a45c10..3c7d9991e0 100644
+index a4b2412514..bf1b980556 100644
 --- a/src/models/inkling2.cpp
 +++ b/src/models/inkling2.cpp
 @@ -59,7 +59,7 @@ void llama_model_inkling2::load_arch_hparams(llama_model_loader & ml) {
@@ -284,7 +284,7 @@ index 2f83a45c10..3c7d9991e0 100644
          throw std::runtime_error("inkling2: convolution state is too large");
      }
  
-@@ -225,7 +226,8 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
+@@ -234,7 +235,8 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
          ggml_build_forward_expand(gf, dynamic);
      }
  
@@ -294,7 +294,7 @@ index 2f83a45c10..3c7d9991e0 100644
  
      ggml_tensor * x = ggml_transpose(ctx0, ggml_reshape_3d(ctx0, cur, n_channels, n_seq_tokens, n_seqs));
      x = ggml_concat(ctx0, past, x, 0);
-@@ -312,9 +314,11 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+@@ -321,9 +323,11 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
          return ggml_reshape_2d(ctx0, ggml_cont(ctx0, ggml_view_3d(ctx0, messages, 1, n_embd, n_tokens, messages->nb[1], messages->nb[2], ctrl*messages->nb[0])), n_embd, n_tokens);
      };
  
@@ -309,7 +309,7 @@ index 2f83a45c10..3c7d9991e0 100644
  
      ggml_tensor * inpSA = cur;
  
-@@ -372,9 +376,9 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+@@ -383,9 +387,9 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
      {
          ggml_tensor * Qcur = build_lora_mm(layer.wq, inputs[0]);
          ggml_tensor * Kcur = convolve(build_lora_mm(layer.wk, inputs[1]), layer.attn_k_conv,
@@ -321,7 +321,7 @@ index 2f83a45c10..3c7d9991e0 100644
          ggml_tensor * Rcur = build_lora_mm(layer.attn_rel, inputs[0]);
  
          Qcur = clip(ggml_reshape_3d(ctx0, Qcur, n_embd_head, n_head,    n_tokens), layer.attn_q_clip, hparams.f_qk_clip);
-@@ -392,21 +396,13 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+@@ -403,21 +407,13 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
          cb(Vcur, "Vcur", il);
          cb(Rcur, "Rcur", il);
  
@@ -345,7 +345,7 @@ index 2f83a45c10..3c7d9991e0 100644
          ggml_tensor * bias = ggml_mul_mat(ctx0, ggml_pad(ctx0, layer.attn_rel_bias, 0, 1, 0, 0), Rcur);
  
          // the sink logit t is per query: exp(s - t)/(1 + sum(exp(s - t))) = exp(s)/(exp(t) + sum(exp(s))), with a zero sink
-@@ -415,14 +411,16 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+@@ -426,14 +422,16 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
          // before the KV stores, so the attention stays with its KV cache under partial offload
          ggml_build_forward_expand(gf, bias);
  
@@ -364,7 +364,7 @@ index 2f83a45c10..3c7d9991e0 100644
          cb(cur, "attn_out", il);
      }
  
-@@ -459,7 +457,7 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+@@ -470,7 +468,7 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
              nullptr,
              layer.ffn_gate_up_exps);
  
@@ -374,10 +374,10 @@ index 2f83a45c10..3c7d9991e0 100644
  
      cur = ggml_add(ctx0, ffn_inp, cur);
 diff --git a/src/models/models.h b/src/models/models.h
-index 91569c82d5..b791a8a334 100644
+index d114f007a5..9524293d01 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
-@@ -2743,8 +2743,6 @@ struct llama_model_inkling2 : public llama_model_base {
+@@ -2802,8 +2802,6 @@ struct llama_model_inkling2 : public llama_model_base {
          // the normalized state stacks of mix(), keyed by their tensors
          ggml_tensor * mix_stack(const std::vector<ggml_tensor *> & list);
          std::map<std::vector<ggml_tensor *>, ggml_tensor *> mix_stacks;
@@ -386,7 +386,7 @@ index 91569c82d5..b791a8a334 100644
      };
  
      std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
-@@ -2758,7 +2756,7 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
+@@ -2817,7 +2815,7 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
      void post_arch_tensors(llama_model_loader & ml) override;
  
      int n_layer_phys() const override { return n_phys; }
@@ -396,10 +396,10 @@ index 91569c82d5..b791a8a334 100644
      int layer_weights(int il) const override { return layer_phys(il); }
  
 diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
-index 52e8fcbfcd..621aa583ed 100644
+index 7fa7e07b4d..5bfb0df4b6 100644
 --- a/tests/test-llama-archs.cpp
 +++ b/tests/test-llama-archs.cpp
-@@ -435,7 +435,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+@@ -438,7 +438,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
      } else if (arch == LLM_ARCH_HRM_TEXT) {
          n_layer = 6; // 1 layer per stack x 2 h-cycles x (2 l-cycles + 1) cache slots
      } else if (arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) {
@@ -408,12 +408,13 @@ index 52e8fcbfcd..621aa583ed 100644
          n_head  = 4;
          n_ff    = 24;
          n_layer = 3;
-@@ -446,7 +446,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
+@@ -449,7 +449,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const
          n_head_kv = 1; // MQA coverage
      } else if (arch == LLM_ARCH_MUSE_GLIMMER || arch == LLM_ARCH_MUSE_SPARK || arch == LLM_ARCH_AFMOE || arch == LLM_ARCH_MAION_CODER ||
              arch == LLM_ARCH_BIENENELFE1 || arch == LLM_ARCH_LIMITE || arch == LLM_ARCH_GEMMA4 || arch == LLM_ARCH_RICURSIVE ||
--            arch == LLM_ARCH_ZAYA1 || arch == LLM_ARCH_MINICPM5_MOE) {
-+            arch == LLM_ARCH_ZAYA1 || arch == LLM_ARCH_MINICPM5_MOE || arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) {
+-            arch == LLM_ARCH_ZAYA1 || arch == LLM_ARCH_MINICPM5_MOE || arch == LLM_ARCH_AION) {
++            arch == LLM_ARCH_ZAYA1 || arch == LLM_ARCH_MINICPM5_MOE || arch == LLM_ARCH_AION || arch == LLM_ARCH_INKLING2 ||
++            arch == LLM_ARCH_INKLING2_LOOP) {
          n_head_kv = 2; // GQA coverage
      }
      if (arch == LLM_ARCH_BEAM) {

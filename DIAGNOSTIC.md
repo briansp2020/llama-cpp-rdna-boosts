@@ -53,6 +53,7 @@ the gate on a fused chain).  Value-gated; `0` restores the pre-r323 allocator.  
 | `MOE_EXPERT_CACHE_SIZE_AT_PRIME` | `1` | kill-switch | Size the arena at the warmup, not the first real decode, and stop the seed at the prefill-reclaim boundary (the coldest, heat-ordered-last tables stay unseeded and fill lazily).  `0` restores the deferred sizing.  **The two arms differ in ARENA SIZE, not only in when the cost lands**: the priming sizing must not run `slab_extend` (the extension maps the reserve before the first wide prefill's graph exists, which is r74's `hipGraphInstantiate` abort), so the part of the reserve the model did not need stays unmapped for the whole run.  Measured (r440, one RX 7900 XTX gfx1100 / 24 GiB, Qwen4-35B-A3B UD-Q4_K_M, MTP n2, `-ncmoe 14 -c 32768`): `1` = arena 5545.3 MiB / 76.2 % residency / 112.5 t/s decode, `0` = 6483.8 MiB / 89.1 % / 117.4 t/s.  The priming sizing now logs the withheld size (`... NOT handed to the arena at the priming sizing ...`) so the trade is visible without an A/B. |
 | `MOE_EXPERT_CACHE_STEADY_REARM` | `1` | kill-switch | Settle the arena's slot count against the VRAM a prefill → decode drop returns, instead of the count latched at sizing (growth only, capped at the expert count, sticky per layer with the capacity it was achieved at).  `0` reproduces the pre-change behaviour bit for bit (the A/B arm).  Measure residually at **≥ 1000 generated tokens**: at 128 tokens the same change reads +1.8 %.  Record `archive/work/arena-steady-sizing/`. |
 | `MOE_EXPERT_HEATMAP` | `1` | kill-switch | Persistent cross-run expert heat map: a long-horizon per-expert use count in a sidecar next to the model (`<base>.moe-heatmap`, one unified index per model — every shard shares it — geometry-keyed, atomic `tmp`+`rename`, debounced, non-fatal on failure); the next run seeds the arena with the hottest experts and allocates the hottest **layers** first.  Two counters per expert (combined and decode-only): the arena ranks by the decode one, the host pool's bulk layout by the combined one, and an older single-counter file still loads.  A placement prior only, so the output is bit-identical.  `0` restores the pre-change behaviour; `load` (aliases `ro`, `read-only`) loads and seeds but never writes; a **read-only sidecar** is loaded and frozen too.  **The map is an INPUT to greedy text** on a config where residency selects the MoE path, so a cross-process text comparison pins it (`MOE_EXPERT_HEATMAP=load`) — `GREEDY-PURITY.md` §89. |
+| `MOE_EXPERT_HEATMAP_WIN32` | `1` | kill-switch | Windows only (block `0012`): enable load/save of the `MOE_EXPERT_HEATMAP` sidecar on Windows via Win32 helpers (staged `<path>.tmp.<pid>` -> `CreateFileA`/`WriteFile` -> `FlushFileBuffers` -> `MoveFileExA(MOVEFILE_REPLACE_EXISTING + MOVEFILE_WRITE_THROUGH)`; `GetFileAttributesA` for the read-only freeze). A read-only file or `MOE_EXPERT_HEATMAP=load` freezes it; `MOE_EXPERT_HEATMAP_DIR` selects an explicit sidecar directory. Unlike POSIX there is no cache-directory fallback when the model directory is unwritable. `0` restores the previous Windows behaviour: no prior is ever loaded or written. It does not change `MOE_EXPERT_SEED` (Windows default stays `eager`). A placement prior only, so the output is bit-identical; it is still an input to greedy text on a residency-selected path, so a cross-process text comparison pins it (`MOE_EXPERT_HEATMAP=load`) — `GREEDY-PURITY.md` §89. |
 | `MOE_EXPERT_TRACE` | unset = off | **diagnostic** | Offline routing trace for `scripts/moe-trace-replay.py`, in a text format the replayer scores cache policies against.  Decode records come from the scheduler hook; prefill records cost one readback per prefill op.  The replayer's absolute hit rate is a model of the cache, not the cache — judge policies by their delta. |
 | `GGML_MOE_CACHE_MAX_TOK` | device MMVQ band (16 on RDNA4; 8 on RDNA3 and NVIDIA) | kill-switch | Caps the **decode/verify band** (routed `MUL_MAT_ID` tokens the cache serves from the arena).  Defaults to the routed-expert MMVQ kernel's own band; `8` restores the pre-r31 band.  A non-numeric value silently yields 1.  Bounds every speculator's draft width (§3). |
 | `MOE_EXPERT_CACHE_DECAY_PER_CALL` | `1` | kill-switch | The LFRU decay clock advances by `n_used` (one token's routed ids) once per decode policy call, before its accesses, in both the eager batch hook and the device-remap loop (one call late), so `MOE_EXPERT_CACHE_PERIOD` counts decode calls of one token's ids: the same schedule at T = 1, a call-width-times longer window in tokens at an MTP verify or an `n_parallel` batched decode call.  `0` restores the per-id clock (every routed id ticks it and the access decays).  Residency only — no arithmetic, no kernel: the text was identical in every measured arm (r471: two model classes, T = 1 and MTP-3, the auto and a 12 GiB arena) — but residency is still an **input to greedy text** on a partial arena (`GREEDY-PURITY.md` §89), so a text arm keeps pinning `MOE_EXPERT_HEATMAP=load`. |
@@ -237,8 +238,10 @@ text — the target verifies either way — so a text hash cannot tell them apar
 | `LLAMA_MMAP_HOST_EXPERTS` | — | **removed** | The legacy alias for `--host-experts`.  The pageable `mmap` mode was dropped: a no-XNACK GPU cannot read a pageable host master in a kernel, so host experts are always pinned.  Ignored. |
 | `LLAMA_LOAD_RELEASE_MMAP` | **on** | kill-switch | Unmaps each model-mapping range right after the tensor is copied to its device buffer (and `posix_fadvise(DONTNEED)`es it), and skips the up-front whole-file prefetch, so a `-ncmoe` load does not hold the full file mapping, the pinned master and the page cache at once.  Ranges a host-pointer tensor points into are preserved.  On **Windows** the range is dropped from the working set (`VirtualUnlock`) instead of unmapped.  `0` restores the prefetch-then-unmap-at-end behaviour. |
 | `LLAMA_OUTPUT_PINNED` | **on** | kill-switch | When the output device is a meta (tensor-split) device with no host buffer type of its own, the output buffer (logits/embeddings/MTP hidden state) uses the first simple device's pinned host type.  Without it those per-step D2H reads land in pageable memory and each blocks the host.  `0` restores the CPU-buffer fallback. |
-| `LLAMA_PLE_DIRECT` / `LLAMA_PLE_THREADS` / `LLAMA_PLE_DEBUG` | **on** / `8` (capped by `--threads`) / unset | kill-switch / tuning / diagnostic | The qwen4exp **host PLE gather**.  `DIRECT=0` routes the rows through the scratch vector + `ggml_backend_tensor_set` instead of dequantizing them straight into a graph input that lives in a host buffer (the same bytes either way).  `THREADS` is the fan-out **ceiling** — the width is the smallest of it, `hardware_concurrency()` and `cparams.n_threads_batch`, so `--threads` decides unless this is lower; `1` is the single-thread A/B.  `DEBUG=1` prints one INFO line per `set_input` (`-lv 4`), so an arm can be proved non-vacuous. |
+| `LLAMA_PLE_DIRECT` / `LLAMA_PLE_THREADS` / `LLAMA_PLE_DEBUG` | **on** / `8` (capped by `--threads`) / unset | kill-switch / tuning / diagnostic | The qwen4exp **host PLE gather**.  `DIRECT=0` routes the rows through the scratch vector + `ggml_backend_tensor_set` instead of dequantizing them straight into a graph input that lives in a host buffer (the same bytes either way).  `THREADS` is the fan-out **ceiling** — the width is the smallest of it, `hardware_concurrency()` and `cparams.n_threads_batch`, so `--threads` decides unless this is lower; `1` is the single-thread A/B.  `DEBUG=1` prints one INFO line per `set_input` (`-lv 4`), so an arm can be proved non-vacuous.  The unified manager's `gather()` applies the same `LLAMA_PLE_THREADS` / hardware / `--threads` ceiling (and scales the fan-out down at fewer than 4096 rows). |
 | `LLAMA_PLE_ADVISE_ONCE` | **on** | kill-switch | The same gather's `madvise(MADV_WILLNEED)` marks (r423, block 12; **Linux only**).  A prompt-sized batch (>= 4096 gathered rows) gives each page of the table to `MADV_WILLNEED` once instead of once per row, and forgets the marks whenever `/proc/vmstat` reports file-page reclaim (`pgsteal_file`, or the `pgsteal_*` sum, plus `page_cache_drop`) since the previous batch, or cannot be read — so under memory pressure the gather takes the per-row path again.  Decode steps keep the per-row call, and macOS/Windows never take the marked path at all.  `0` restores the per-row call everywhere: the A/B arm, and the gate's control (`scripts/gate-ple-advise-once.sh`).  The gathered bytes are the same either way, so a text difference is a bug. |
+| `LLAMA_PLE_NOPREFETCH` | unset | **diagnostic** | Disables the unified PLE manager's background prefetch (`llama_lazy_reader::prefetch()` returns immediately): the bounded row pool fills only on an actual gather, so the prefetch/drop/eviction census drops to 0 and the current-batch/lookahead read-ahead is off.  The bytes served are the same (text unchanged); the census proves the arm ran.  Inert on the unbounded mapped path (no arena to prefetch into). |
+| `LLAMA_LAZY_READER_STATS` | unset | **diagnostic** | Prints the unified PLE manager's teardown census raw to stderr (hits, misses, bytes read, prefetched, prefetch dropped, evictions, fallbacks, errors, budget).  `-lv 4` logs the same census as INFO; this switch is for text arms that must stay free of `-lv 4`.  **Not a text arm**: take the raw stderr line from its own run. |
 | `LLAMA_PLE_CENSUS` | unset | diagnostic | The host PLE gather's teardown census: `madvise calls made`, `calls skipped (page given already)` and `resets after reclaim` (r423).  A call covers one page-aligned row group, so "skipped" counts groups, not rows.  **Not a text arm**: the line is a teardown `fprintf`, which `extract-generated.py` does not drop (it filters `<time> <LEVEL> <tag>` lines only), so a `llama-cli --single-turn` run whose output is hashed must not also set this — take the census from its own run.
 | `LLAMA_LAYER_INP_EARLY` | **on** | kill-switch | Moves an extracted DFlash/DSpark layer input's copy nodes (VIEW, RESHAPE, SET_ROWS and the index use) to just after the next layer's input node instead of appending them after the whole graph.  Only node **order** moves, so the allocator frees each extracted input after its last reader instead of holding them all to the end.  Skipped when the next layer's input is not a node of its own or its source is recorded later.  `0` restores upstream's order. |
 | `GGML_READBACK_SYNC` | **on** | kill-switch | Completes the per-ubatch device→host logits/embd readbacks before the next ubatch's graph reuses the same output tensor — ROCm's pinned async D2H copy is not ordered against the following compute, which otherwise lets an earlier ubatch's host rows receive a later ubatch's data (perplexity/KLD).  `0` restores the unordered readback.  A single-ubatch decode is unaffected. |
@@ -487,6 +490,7 @@ both weight classes) and `LLAMA_HC_MIX_PLANAR` (the planar output, both ops).  G
 |---|---|---|---|
 | `GGML_HIP_FA_BAND_WIDE` | on | kill-switch | `0` disables the wide band: query widths 5..8 (head 256, `K->ne[1] >= 4096`) then take the same 32-column block twice instead of one 64-column block.  The single pass and its own 16-warp geometry measured at parity end to end and keeps its per-column KV split identical to the 32-column block's, so `0` is a bisect/diagnostic switch, not a faster arm. |
 | `GGML_CUDA_FA_RDNA3_WMMA_512` | **on** | kill-switch | RDNA3_0 (gfx1100-1103) head-512 takes WMMA prefill on top of the 256 head cap, on its own rows (Q in shared memory, 128 threads, 64-wide K/V/combine batches — the gfx1201-tuned rows spill on gfx1100).  `=0` sends head 512 back to the tile kernel.  It is a tile→WMMA **family switch**, so it moves the prefill logits against the tile kernel: judge it with the gate's `--family-switch` mode (`GREEDY-PURITY.md` §46). |
+| `GGML_HIP_FA_GQA16_WMMA` | **auto** (q8_0-q8_0) | **kill-switch / tuning** | The RDNA4 head-128 GQA-16 prefill WMMA path (`ncols2 = 16`, `Q > 8`): folds all 16 query heads per KV head into one KV pass.  Unset = `auto`, selected only for the `q8_0-q8_0` pair where the gfx1201 prefill A/B measured a small win; `1` forces it for `f16-f16`, `q4_0-q4_0` and `q8_0-q4_0` too (those rows measured ~0.5-1 % slower at pp512/pp2048 on Muse Glimmer, so they are not the default); `0` disables the arm entirely.  Decode/verify (`Q <= 8`) deliberately stays on the existing width-pure tile/band path: the submitted decode/verify arm was slower here and its per-width `ncols1` / stream-k split would break `GREEDY-PURITY.md` §36.  Template instances exist for the four pairs in blocks `0004`/`0014`, dispatch in block `0016`. |
 | `GGML_CUDA_PP_ATTN` | **on** (RDNA4) | **kill-switch** | The RDNA4 GQA-6 prefill attention kernel (`fattn-prefill-rdna4.cu`, block `0004`): head 256, 6 query heads per KV head, q8_0 K with q8_0 or q4_0 V, contiguous K/V, `n_q >= 32`, no sinks/kv rows/bias/softcap/ALiBi, one stream.  `=0` restores the previous tile/MMA dispatch.  It is a different kernel family (f16 output accumulation and a different reduction order), so it is prefill-logit gated: `gate-prefill-logits.sh --family-switch --ab "GGML_CUDA_PP_ATTN=0"` at ctx 2048 / chunks 10 / q8_0 KV reads mean KLD 0.002208 / same-top-p 98.798 % against its own `=0` arm (same-kernel ubatch control 0.002313 / 98.729 %); `gate-spec-purity.sh` PASS; `test-backend-ops -o FLASH_ATTN_EXT` 7843/7843.  Tuning: `GGML_CUDA_PP_ATTN_MIN_Q` and `GGML_CUDA_PREFILL_CHUNK` in [`ENVIRONMENT.md`](ENVIRONMENT.md) §8. |
 | `LLAMA_TEST_SEED` / `LLAMA_TEST_OP_NMSE` | unset | diagnostic (test harness only) | `LLAMA_TEST_SEED=<n>` makes `test-backend-ops` data deterministic so the same op on two builds can be compared element by element (unseeded, an NMSE moves by up to 13× between runs).  `LLAMA_TEST_OP_NMSE=1` prints the error magnitude every case already computes against the CPU reference, so a kernel-family switch is judged by *how far* each arm is from the truth.  Neither affects a model run. |
 | `GGML_HIP_FA_BAND_FETCH_AHEAD` | **on** | kill-switch | With `q8_0` K and V read in place (decode/verify, `n_q <= 8`, head 256) the RDNA4 band runs a variant that fetches the next K/V batches into registers ahead of use and orders only shared memory at its barriers.  `=0` runs the same kernel without the fetch-ahead.  Bit-identical. |
@@ -1019,7 +1023,7 @@ text against a build of the release that had it, plus `test-backend-ops` at the 
 | `LLAMA_KV_STAGE_POISON` | unset = off | **test hook** | Overwrites each slot after its fill.  If the text does not change, the kernel is reading the region and the stage is decorative — the only honest way to prove the stage is consumed (a byte copy makes a wrong address correct-looking). |
 | `LLAMA_KV_STAGE_NO_SERVE` | unset = off | **test hook** | Keeps the fills running but never serves a slot.  Separates "the fills happened" from "the kernel read the staged rows": with `_POISON` it is how the stage's consumption was established. |
 | `GGML_CUDA_FA_STAGE_PROBE` | unset = off | **diagnostic** | The launcher's engagement probe: one line per distinct `(n_q, n_kv, sparse, native, need_f16, stage_ok)` shape, and the declare/`begin` refusal reason (`ggml_cuda_kv_stage_why`).  Use it to explain a launch that does not engage; it changes no decision. |
-| `LLAMA_LOAD_ANON_MLOCK` | **`1` when a window is requested**, unset otherwise | kill-switch | The loader's host staging path: read the GGUF into buffers **we** own (anon `mmap` + `MADV_HUGEPAGE` + `mlock`, page-aligned) instead of the per-tensor `malloc` staging block / driver upload ring.  **Implied by a windowed run** — `common_init_from_params()` sets it for `--kv-window != 0` (or the `LLAMA_KV_RESIDENT_CELLS` alias) unless you set it yourself — because a non-mapped `--load-mode` loses the stage's whole win without it (`ENVIRONMENT.md` §17.0).  `0` restores the shipped loader exactly; `1` on a non-windowed run opts in.  The wider host-allocation policy is `wip/host-memory-unification/` and nothing here activates it (synchronous upload, ring dropped). |
+| `LLAMA_LOAD_ANON_MLOCK` | **`1` when a window is requested on Linux**, unset otherwise | kill-switch | The loader's host staging path: read the GGUF into buffers **we** own (anon `mmap` + `MADV_HUGEPAGE` + `mlock`, page-aligned) instead of the per-tensor `malloc` staging block / driver upload ring.  **Implied by a windowed run on Linux** — `common_init_from_params()` sets it for `--kv-window != 0` (or the `LLAMA_KV_RESIDENT_CELLS` alias) unless you set it yourself — because a non-mapped `--load-mode` loses the stage's whole win without it (`ENVIRONMENT.md` §17.0).  **Linux-only**: off Linux the implication is not set and the arm is unavailable; an explicit `1` there warns once and falls back to the normal staging path, and an anonymous allocation failure on Linux warns once and takes the same fallback instead of aborting the load (GitHub issue #591).  `0` restores the shipped loader exactly; `1` on a non-windowed run opts in.  The wider host-allocation policy is `wip/host-memory-unification/` and nothing here activates it (synchronous upload, ring dropped). |
 
 *The opt-in and tuning rows for this section are in [`ENVIRONMENT.md`](ENVIRONMENT.md) §17.0.*
 
@@ -1050,6 +1054,8 @@ text against a build of the release that had it, plus `test-backend-ops` at the 
 ---
 
 ## 19. Host-read transport (block 12) — which transport serves a per-expert host read
+
+**Unified PLE manager (block `0012`, r581):** `--load-mode` is the sole transport authority — `dio` = unbuffered, every other mode = buffered page-cache reads, unbounded mapped = the model mapping.  There is no adaptive `map -> file -> dio` ladder in the manager; the ladder and its rows below are the host-expert pool's.
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -1333,17 +1339,23 @@ switch either (it is a config-table row, like the Strix Halo and head-512 rows).
 
 ---
 
-## 34. Upstream's RDNA few-row MMQ WMMA arm — REMOVED in r531 (was off inside the decode/verify band, block 07, r383)
+## 34. Upstream's RDNA few-row MMQ WMMA arm — RESTORED for the 9..16-column class in r584 (W=1..8 stays MMVQ; block 0007)
+
+**Current state (r584, GitHub issue #592).**  The RDNA3/RDNA4 few-row WMMA kernel is **restored for the
+9..16-column class only** (`min_ncols = max(9, mmq_few_wmma_ncols_range.x)`), so W=1..8 keeps the delivery's single
+MMVQ family (`GREEDY-PURITY.md` invariant 1 intact) and a W=16 draft/verify batch (`--spec-draft-n-max 15`) takes
+`mul_mat_q_few_wmma`.  It is default-on with no environment variable (the retired `GGML_CUDA_MMQ_FEW_WMMA` stays
+unread).  The dense pair-fusion matcher also stands down when either node is few-row-claimed (`mmq.cu`, block 0003),
+and the derived-kq-mask reuse resolves iSWA/hybrid wrappers (`llama-graph.cpp/.h`, block 0012), so Glimmer's
+verify/draft graphs reuse instead of rebuilding (`graphs reused = 1` -> ~150).  Measurements, the op oracle and the
+width-purity proof are in §34.3.  The history below (§34.1/§34.2) records the r531 removal that this supersedes.
 
 Upstream `8d19519d4` (`#32224`) ported the few-row MMQ kernel to RDNA3/RDNA4 with 16x16x16 int8 WMMA and made
 it **default-on** for a dense `MUL_MAT` from a per-type column window (`mmq_few_wmma_ncols_range`: Q4_K/Q5_K
-from 3 columns, Q6_K from 5, IQ4_NL from 6; up to 16).  Those widths are the delivery's **decode/verify
-band**, so upstream's arm is a *width-dependent kernel family inside the band*: a W=1 or W=2 decode keeps
-MMVQ and a W>=3 verify takes `mmq_few_wmma`.  `GREEDY-PURITY.md` invariant 1 forbids exactly that, and purity
-outranks throughput (invariant 5), so the arm was **off by default** in this delivery from r383 and **removed
-outright at r531** — the RDNA WMMA device code, its kernel/launchers, its column window and its diagnostic variable
-are deleted, with no tombstone (`§34.2`).  NVIDIA's own few-row MMQ path is untouched (`ampere_mma_available`, out
-of scope per `AGENTS.md` *Scope policy*).
+from 3 columns, Q6_K from 5, IQ4_NL from 6; up to 16).  Those widths included the delivery's **decode/verify
+band** (1..8 columns), so upstream's arm was a *width-dependent kernel family inside the band*: it was off by
+default from r383 and removed outright at r531, then restored in r584 for 9..16 only.  NVIDIA's own few-row MMQ
+path is untouched (`ampere_mma_available`, out of scope per `AGENTS.md` *Scope policy*).
 
 What it measured (gfx1201, `test-logits-width-probe`, 27B UD-Q4_K_M, `P=4096`, `ubatch=512`,
 `GGML_CUDA_MMB=0` so only the `MUL_MAT` band is under test — row 0 of a W-token batch must hash the same for
@@ -1384,7 +1396,7 @@ a purity violation.
 
 | variable | default | class | what it does |
 |---|---|---|---|
-| `GGML_CUDA_MMQ_FEW_WMMA` | **not read** | **retired (r531)** | No longer read: r531 deleted the RDNA WMMA arm and this override with it, so a leftover export is ignored.  The variable previously selected upstream's width-dependent few-row window on RDNA3/RDNA4 (a purity violation, §34.1); the arm is gone rather than left behind a default-off switch (§34.2). |
+| `GGML_CUDA_MMQ_FEW_WMMA` | **not read** | **retired (r531; not restored)** | A leftover export is ignored.  r531 deleted the variable with the width-dependent RDNA arm; r584 restores the device code for the 9..16-column class only, default-on, without recreating the override (§34.3). |
 
 **What an arm has to read.**  `KV`-independent and text-blind: the divergence is a width-dependent reduction
 order, so same-seed greedy text can agree on both arms while the logits move.  The instrument is
@@ -1394,10 +1406,10 @@ order, so same-seed greedy text can agree on both arms while the logits move.  T
 **not** the right instrument here (the gate's ubatch never selects the arm, so it would read 0.000000 on both
 arms, i.e. vacuously).
 
-*The arm is deleted as of r531: the uniform choice the old open question (`TODO` #398) asked about — selecting it
-from W=1 — was measured, makes the logits width-pure, and costs ~2x per dense decode matmul, so it does not repay
-the band's n=8 win (invariant 5).  The removal measurements on all three arches are in §34.2;
-`ENVIRONMENT.md` §34 is the pointer.*
+*The arm was deleted at r531 and restored at r584 for W=9..16 only (§34.3): the uniform W=1 choice the old
+open question (`TODO` #398) asked about was measured, makes the logits width-pure, and costs ~2x per dense decode
+matmul, so it does not repay the band's n=8 win (invariant 5).  The removal measurements on all three arches are
+in §34.2; `ENVIRONMENT.md` §34 is the pointer.*
 
 ## Maintaining this file
 
@@ -1491,6 +1503,29 @@ path was already off before r531, so their default behaviour did not change.  Fa
 r531, `WORKLOG.md` 261215.007, `benchmarks/2026-12-15-few-row-wmma-removed.md`.
 
 
+### 34.3 r584 (issue #592, @ozrix84): the 9..16-column class restored; pair fusion and iSWA mask reuse fixed
+
+**What changed.**  `mmq-few.cu` + `quantize.cu`/`quantize.cuh` (block 0007) restore the upstream RDNA WMMA device
+code, launchers and quantizer layout, with the selector window clamped to **9..16 columns** (`min_ncols =
+max(9, range.x)`) so W=1..8 remains one MMVQ arm.  `mmq.cu` (block 0003) makes `ggml_cuda_mul_mat_q_pair_try_fuse()`
+decline when either dense node is claimed by `ggml_cuda_should_use_mmq_few()` — before that, Q/K/V and ffn gate/up
+pairs bypassed the few-row arm at W=16 and ran plain MMQ.  `llama-graph.{cpp,h}` (block 0012) make
+`llm_graph_input_kq_derived::can_reuse()` resolve iSWA, hybrid-iSWA and DSA-iSWA wrappers through the recorded
+subcache (MAIN/BASE/SWA), so the reporter's graph reuse is restored.
+
+**Glimmer 1.5 30B + DFlash2 (gfx1201/ROCm 10.2, 1 GPU, q8_0 KV).**  `test-logits-width-probe` PASS worst maxdiff 0
+on `Qwen3.8-27B-UD-Q4_K_M` P=512 flat+boundary and on Glimmer Q4_K_XL P=256 flat+boundary (W=1..8); `MUL_MAT`
+Q4_K/Q5_K/Q6_K/IQ4_NL **484/484**; same-seed greedy text identical to base on Glimmer Q4_K_XL plain and with
+`draft-dflash2 n_max 15` (`sha256 14b7cfe8...`, 235 chars) and on Qwen3.8-27B Q4_K_M (`sha256 59ae16a5...`);
+canonical `gate-prefill-logits` **0.000000 / 100.000 %**.  Target `llama-bench -p 16`: base 368.3 t/s -> r583
+342.8 -> r584 362.1 t/s (`-p 16 -d 4096`: 344 vs 335); reporter decode arm 68.1-68.2 vs base 68.7 t/s (from 41-52
+before the fixes).  `fork-refresh --build --gates` build, coherence and shlib symbol check; gfx1100/gfx1151 remote
+builds and width-probe/coherence arms recorded in `WORKLOG.md` 261221.015/.016.
+
+**Gate note.**  A `MUL_MAT` family at W=9..16 is outside the canonical prefill-logit point's ubatch (512), so that
+gate reads 0.000000 by construction; the arm's oracles are the width probe for W=1..8, `test-backend-ops MUL_MAT`
+for correctness, and same-seed greedy text + acceptance for the W=16 verify arm (per the old §34 note).
+
 ## 35. The GDN rollback engine: upstream's **replay** only (r417, `TODO` #401), and the SSM form's moved-cell bound (`LLAMA_RS_MOVED_OUT_ROLLBACK`), blocks 0012/0016
 
 **What it is.**  A delta-net/KDA model that rolls back (any speculative decode: `--spec-type draft-mtp`,
@@ -1572,9 +1607,10 @@ validates none of those on this box — the arm is recorded here so a future mea
 
 ## 37. (pointer) `GGML_CUDA_MMQ_FEW_WMMA`
 
-`GGML_CUDA_MMQ_FEW_WMMA` was a diagnostic arm, retired in r531 with the RDNA WMMA arm deletion (`§34.2`); **§34**
-carries its history and `§34.1` where the re-base landed it.  This section exists only because the two catalogues
-share section numbers and the delivery numbers its sections densely; it carries no variable of its own.
+`GGML_CUDA_MMQ_FEW_WMMA` was a diagnostic arm, retired in r531 with the RDNA WMMA arm deletion (`§34.2`) and not
+recreated when r584 restored the 9..16-column class (`§34.3`); **§34** carries its history and `§34.1` where the
+re-base landed it.  This section exists only because the catalogues share section numbers and the delivery numbers
+its sections densely; it carries no variable of its own.
 
 ## 38. The used-expert bitmap's memory type (`MOE_GATHER_MASK_FINE`, issue #398, r407)
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 18 Dec 2026 22:43:05 -0800
-Subject: [PATCH 28/36] ggml-cuda: Muse Glimmer sandwich norms, post norm +
+Subject: [PATCH 28/41] ggml-cuda: Muse Glimmer sandwich norms, post norm +
  residual + next input norm in one launch
 
 Muse Glimmer's post-attention and post-FFN norms (RMS_NORM MUL ADD) are each followed by the next
@@ -35,10 +35,10 @@ and Qwen3.8-Flash-Next (-sm tensor, MTP) never match (hashes unchanged).  Decode
  3 files changed, 206 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index c428752e5b..5fa6b28725 100644
+index 8f4bd80750..8ff419f048 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -6680,6 +6680,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -6688,6 +6688,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      }
  
      if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD }, {})) {
@@ -50,7 +50,7 @@ index c428752e5b..5fa6b28725 100644
          return 2;
      }
 diff --git a/ggml/src/ggml-cuda/norm.cu b/ggml/src/ggml-cuda/norm.cu
-index 21a9c3f724..7d0b8138e1 100644
+index 03c11f8d6b..b6578f50a7 100644
 --- a/ggml/src/ggml-cuda/norm.cu
 +++ b/ggml/src/ggml-cuda/norm.cu
 @@ -2211,6 +2211,207 @@ static __global__ void rms_norm3_f32(const float * a, const float * b, const flo

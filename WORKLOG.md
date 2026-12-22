@@ -16,1076 +16,428 @@ index below.  That is the whole roll-over: one move, one row.
 A reference written `WORKLOG.md` 261124.012 means entry `261124.012` — it is in this file if it is today's,
 otherwise look its day up in the index.
 
-## 261219.028 (r578) -- contributor PR #574 folded: ggml-alloc shared-pool child re-reserve when another user shrinks the buffers (block `0000`) + regression test; release v20-c4b6890f8-r578
+## 261221.019 (r586 prep) -- PR #573 patch 0002 only: Windows MoE heat-map persistence folded into block 0012 (no Windows seed-default change)
 
-**What changed (no block added or renumbered; release `v20-c4b6890f8-r578`, base `c4b6890f8`, derived tip
-`fe15904dd`, applied tree `a3a3593e124da0a268aa9204b3b6b0159d003837`, 20 official + 1 temporary = 21 default,
-0 optional).**  Contributor PR #574 (`@katalystnord`, David, `register` in `CONTRIBUTORS.md`) reported that a
-DFlash draft context's scheduler (`ggml_gallocr_new_child` of the target's shared compute pool) kept
-`layout_valid` over non-NULL buffers that the target's post-prefill `ggml_gallocr_drop_buffers()` plus narrower
-re-reserve had shrunk under it; the reused offsets tripped `ggml_backend_tensor_alloc()`'s bounds assert when a
-draft came out shorter than `--spec-draft-n-max`.  The fix makes `ggml_gallocr_needs_realloc()` verify every
-buffer chunk still holds the allocator's `ggml_dyn_tallocr_max_size()` layout and re-reserve when it no longer
-does (block `0000`, `ggml/src/ggml-alloc.c` +15).  The fold adds the regression test
-`tests/test-alloc.cpp::test_sched_share_buffers_parent_shrink` (36 lines): a parent drop and smaller re-reserve,
-then the child rebuilding its unchanged 64 B graph.  On the pre-fix r577 tree it aborts at the same
-`ggml_backend_tensor_alloc()` bounds assert; with the guard it re-reserves and passes.  No kernel, dispatch,
-option, environment variable or arithmetic changed.
+**What changed.** PR #573 bundled two independent patches.  Only patch 0002's heat-map persistence was promoted; patch 0001 (L1 marginal-mass layer sizing and decode/MTP routing dedup) remains unmerged for separate resubmission because it changes the default Linux path and its review found unincluded planner tests, a re-arm shadow-state shortfall issue and overbroad optimality/contract claims.  In block `0012` (`ggml/src/ggml-cuda/moe-expert-cache.cu`), the `mht1` records, `heat_map_save_locked`, `heat_map_load_locked` and `heat_map_open_locked` are no longer fenced out on `_WIN32`.  New `heat_file_readonly` / `heat_file_write_atomic` helpers keep the POSIX staged `tmp` + `fsync` + `rename` behaviour and add the Win32 contract (`GetFileAttributesA` read-only freeze; `CreateFileA` -> `WriteFile` -> `FlushFileBuffers` -> `MoveFileExA(MOVEFILE_REPLACE_EXISTING + MOVEFILE_WRITE_THROUGH)`).  `heat_map_open_locked` handles Windows path separators and adds `MOE_EXPERT_HEATMAP_WIN32` (default `1`) plus the explicit `MOE_EXPERT_HEATMAP_DIR` path; Windows has no cache-directory fallback when the model directory is unwritable, and the docs now say so.
 
-**Accuracy note.**  The PR's root cause and fix are accurate.  Its verification table's parenthetical that
-`--spec-draft-n-max 7` makes "the drop never fires" is imprecise: the drop fires at that width too (our r577
-Qwen3.6-35B-A3B UD-Q4_K_M + DFlash2 Q8_0 arm logged four drop/re-arm attempts at `n_max` clamped to 7), but the
-target's post-drop reservation still holds the child's layout there; the crash needs the re-reserved pool to be
-smaller than the child's layout, which the unit test pins.  The contributor's exact server model (z-lab DFlash
-Q4_K_M) is not local; the generic mechanism is directly reproduced in `test-alloc`.
+**Not taken (maintainer decision).**  The PR's `parse_env` hunk flipping the Windows default of `MOE_EXPERT_SEED` from `eager` to `lazy` was omitted.  `MOE_EXPERT_SEED` remains `eager` by default on every platform; opting into the heat map includes its eager startup seeding, and a user who does not want that can disable the heat map or set `MOE_EXPERT_SEED=lazy`/`auto` explicitly.  The helper comment also no longer claims full POSIX contract parity for the missing Windows cache-directory fallback.
 
-**Block placement.**  The submission named block `0000`; the change lands there (block `0000` owns
-`ggml_gallocr_needs_realloc` and `tests/test-alloc.cpp`).  Closure 0; block syntax 66 == ratchet; rung
-reconciliation 0 unexplained / 0 new.
+**Block placement.**  Folded into block `0012`, the last toucher of the heat-map save/load/open line contexts (the patch applies cleanly there and not at block `0008`'s rung); no block added or renumbered.  `validate-set.sh` PASS (strict 21/21, tree `31de09c32e4d041e8395a8c5c64d2e4c9a50531d`, rung 0 unexplained/new, closure 3 within ratchet 32, block syntax 63, hub churn 0, credit OK).
 
-**Verification (gfx1201, ROCm 10.2).**  Whole-set `all` build rc 0; `validate-set.sh` PASS (strict 21/21, tree
-`a3a3593e124da0a268aa9204b3b6b0159d003837`, closure 0, syntax 66, rung 0 unexplained/new, credit OK, hub-header
-churn 0, Windows lints OK); `check-gen-docs.sh` OK; `check-shlib-symbols.sh` 16/16; `check-offline-tests.sh`
-PASS (4 environment-exempt; `test-alloc` 40/40 including the new case); `gate-glu-inplace.sh` PASS (test-alloc
-40/40, non-vacuity fails with `GGML_GLU_INPLACE=0`, saving 149.60 MiB, dense/moe text identical, GPU journal
-clean); coherence Qwen3.5-4B Q8_0 seed 42 n24 `111 chars sha=7e6229b260f6`; canonical `gate-prefill-logits.sh`
-PASS `0.000017 / 99.922 %` (GPU journal clean).  Remote builds: gfx1100 (`fingon`) and gfx1151 (`halo`) applied
-the same tree `a3a3593e124d` strictly 21/21, built `all` rc 0, ran `test-alloc` rc 0, and read coherent greedy
-text.
+**Verification (Linux gfx1201/ROCm 10.2, tree `31de09c32e4d...`).**  Whole-set `all` build rc 0; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `gate-optional-build.sh` SKIP (0 optional); `build-containers.sh --check-module --force` covers all 11 image arches; coherence Qwen3.5-4B Q8_0 1 GPU `111 chars sha=7e6229b260f6`; canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; `gate-host-pool.sh` **61/61** (incl. the KLD `pinlate` arm); `gate-moe-residency-repro.sh` PASS (8/8 `86b796d314e3`, controls agree); Linux POSIX heat-map roundtrip on a temp symlinked Qwen3.6-35B-A3B Q4_K_M `-ncmoe 24`: write saved 72 entries, read-only `load` loaded 72 entries, both text `47 chars sha=49bf8044ec4b`; `check-windows-portability.sh` and `check-windows-paths.sh` clean; GPU journal clean.  The `_WIN32`-only runtime/build arms remain the contributor's (Windows 11 + R9700); there is no Windows runner here.
 
-**Records:** `patches/README.md` 261219.028; `INVARIANTS.md` r578; `CONTRIBUTORS.md` (@katalystnord, PR #574);
-`archive/work/shared-pool-realloc-r573/`; `release.json`; `gate-evidence.sh` rows for tree `a3a3593e124d`.
+**Records:** `WORKLOG.md` 261221.019/.020; blocks `0012`; `release.json` v20-6a72ead81-r586 (tip `1a7ef939d`, tree `31de09c32e4d041e8395a8c5c64d2e4c9a50531d`); `patches/README.md` 261221.019; `INVARIANTS.md` r586; `CONTRIBUTORS.md` PR #573 row; `DIAGNOSTIC.md` §1.2; `ENVIRONMENT.md` §1.2; `archive/work/win32-moe-heatmap-persistence-r586/`.
 
-## 261219.027 (r577) -- release actions: tag v20-c4b6890f8-r577, delivery push, fork refresh (tip d1720c109, tree 0306142766247d8fd00cc628ed2bd334640f31f3), issue #578 replied to and closed, containers pending
+## 261221.017 (r585 prep) -- PR #572 Windows validation follow-ups: Win32 reader fixes and a warning-free patch series
 
-**What was published.**  The r577 commit `bdcde9b999c282c03e4f0b45046746a06f69b5b9` on delivery `main`
-(applied tree `0306142766247d8fd00cc628ed2bd334640f31f3`, derived tip `d1720c109`, `validate-set.sh` PASS,
-20 official + 1 temporary = 21 default, 0 optional) carries the issue #578 decision, the retired-type
-fallback warning fixes (blocks `0004`, `0010`, `0012`), the docs corrections and `release.json`
-`release=v20-c4b6890f8-r577`.  Annotated tag **`v20-c4b6890f8-r577`** (tag object
-`0d4a707a434f0ada64dfd3eb8afd7066c6db4b16`) was placed on `bdcde9b9` and pushed with `main` to `origin`
-(`github.com:stew675/llama-cpp-rdna-boosts`).  Both **Validate delivery set** runs (50553223530, 50553223835)
-and **Release patch set** (50553223856) completed **success** on `bdcde9b9`.
+**What prompted it.** PR #572 was already integrated in r581, and the contributor's r583 Windows 11 + 1x/2x R9700 validation passed every functional arm (0 fallbacks/0 errors, bit-exact 128-token greedy output `SHA-256 6374904e7d90`, KLD 0.000000 / same-top-p 100.000 %). Their report also listed five defects in the shipped unified `llama_lazy_reader` (`src/llama-lazy-reader.cpp`, blocks `0000`/`0012`) and asked for the follow-up fixes.
 
-**Fork refresh.**  `scripts/fork-refresh.sh --build --gates` at `.base` (`c4b6890f8`): strict 21/21 apply
-produced tree `0306142766247d8fd00cc628ed2bd334640f31f3` == `release.json`, deterministic tip `d1720c109` ==
-`.tip`; whole-set `all` build rc 0; gates green (shlib 16/16, coherence, canonical prefill-logit
-**0.000017 / 99.922 %**, GPU journal clean in the prefill-logit window, `test-backend-ops -o FLASH_ATTN_EXT`
-**7835/7835**, `check-gen-docs.sh` OK, `check-gpu-faults.sh --since "2026-12-19 16:20:00"` clean).  Then
-`scripts/fork-refresh.sh --push --yes` force-with-lease replaced `177dfa61b` on the personal fork
-(`rdna-boosts` only); `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
-`d1720c109151d3154bd49f28d9af81c0963e3eaa`.
+**The five fixes (block `0012`, plus the CMake guard line in `0000`).**
+- `tests/CMakeLists.txt` (`0000`): move `llama_build_and_test(test-lazy-reader.cpp)` under the existing `if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)` guard, matching the other internal-symbol unit tests (`llama_lazy_reader` is not `LLAMA_API`, so the Windows shared build failed to link).
+- `VirtualLock` arena pin: raise the process working-set minimum via `GetProcessWorkingSetSize`/`SetProcessWorkingSetSize` (the `src/llama-mmap.cpp` retry pattern) before `VirtualLock`; without it every bounded Windows run logged `could not pin ... continuing pageable`, even for 0.17 MiB arenas.
+- Overlapped I/O race: `win_read_at()` now creates a dedicated manual-reset event per call and assigns it to `OVERLAPPED::hEvent` (closed before return). Shared `FILE_FLAG_OVERLAPPED` handles with `hEvent == NULL` let concurrent `ReadFile`/`GetOverlappedResult` calls wake on another gather thread's completion when the gather fan-out exceeds `win_handles.size()` (`LLAMA_LAZY_IO_THREADS` below the PLE thread ceiling or `LLAMA_PLE_THREADS > 16`).
+- Near-EOF short read: break the direct read loop on a short read (`got < chunk` on Win32) and on a short read once `need` bytes are available on POSIX (`get >= need || r < req`). Win32 had only stopped on `got == 0` and the POSIX path on `r == 0`, so a sector-rounded read crossing EOF issued a follow-up read at an unaligned offset: `ERROR_INVALID_PARAMETER`/`EINVAL` and a silent permanent buffered fallback. The POSIX half was confirmed on this box: the pre-fix `test-lazy-reader` logged `pread failed at offset 1699830` and fell back at row 9999; the test now asserts `fallbacks() == 0` and `unbuffered()` after the near-EOF row.
+- Minor Win32 parity: `win_open()` sets `FILE_FLAG_RANDOM_ACCESS` on both direct and buffered handles, and an owned `cfg.fd` is recorded in `fd_buf` and closed by `close_fds()` with `_close()` on Windows (`win_owns_handles` stays false for the borrowed `_get_osfhandle` handle).
 
-**Issue #578.**  Reproduced the retired-type fallback on Muse Glimmer 30B Q8_0: `-ctk/-ctv q4_1` stages through
-F16 with the old warning suggesting an impossible `GGML_CUDA_FA_QUANTS` pair, while `iq4_nl` is native and in the
-default seven-pair set.  Reply posted at
-[`#issuecomment-7876591099`](https://github.com/stew675/llama-cpp-rdna-boosts/issues/578#issuecomment-7876591099)
-(no emdashes) with the size/KLD/decode evidence and the `iq4_nl` / `q5_1` recommendation; issue **closed**
-(`NOT_PLANNED`), no restoration of `q4_1`/`q5_0`.
+**Patch-series hygiene (`git am` warning-free).** Seven `new blank line at EOF` warnings came from trailing blank lines in intermediate rung stubs/files that later blocks rewrite away (`common-rdna-dev.cuh`, `fattn-rdna.cuh`, `gated_delta_net_chunked_bf16.cu`, `ggml-cuda-instrument.cuh`, `fattn-tile-gqa6-fold.cuh`, `src/llama-kv-region.cpp`). The intermediate rung trees now omit those trailing blanks (`blocks 0000`, `0001`, `0003`, `0012` ranges) while the tip tree stays byte-identical `dcb0a85849f99618bbb7260b30459cad55c05a2f`; a fresh `git am` of all 21 patches reads 0 warnings. No block added or renumbered; `check-rung-file-sets` is 0 unexplained / 0 new.
 
-**Container images.**  `scripts/build-containers.sh --verify-only` right after the tag read **3/6 present**
-(moving tags at `sha256:85b4ec9f4dfa`, versioned r577 tags and module coverage missing).  The off-host
-`radiance` watcher polls for the new tag and builds the ROCm 10.2 `full` image; re-run
-`scripts/build-containers.sh --verify-only` after it finishes to confirm 6/6.
+**Verification (Linux gfx1201/ROCm 10.2, tree `dcb0a85849f9`).** `validate-set.sh` PASS (strict 21/21, tree match, rung 0 unexplained/new, closure 3 within ratchet 32, block syntax 63, credit 62 handles/181 rows/0 debt, hub churn 0, portability/macro/header/hygiene OK); whole-set `all` build rc 0; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `gate-optional-build.sh` SKIP (0 optional); `build-containers.sh --check-module --force` covers all 11 image arches; coherence Qwen3.5-4B Q8_0 1 GPU `111 chars sha=7e6229b260f6`; canonical `gate-prefill-logits.sh` 0.000000 / 100.000 % (base gfx1201 ROCm 10.2); `test-lazy-reader` PASS with the new no-fallback assertion; GPU fault journal clean. Remote carrier trees (same 3-file delta on r584 tree `c66b4121`) built `all` rc 0 and passed `test-lazy-reader` on gfx1100 (`fingon`) and gfx1151 (`halo`). The `_WIN32` branch of `src/llama-lazy-reader.cpp` parses under the Windows-target syntax check (`-D_WIN32 -U__linux__ -fms-extensions -fdeclspec -fsyntax-only`, rc 0, 0 diagnostics); the contributor's Windows 11 + R9700 re-test remains theirs.
 
-**Records:** `WORKLOG.md` 261219.026/.027; `patches/README.md` 261219.026; `INVARIANTS.md` r577;
-`benchmarks/2026-12-19-issue-578-retired-kv-types.md`; `release.json`;
-`/tmp/fork-refresh-r577-pregate.log` (local run log).
+**Records:** `WORKLOG.md` 261221.017/.018; `release.json` v20-6a72ead81-r585 (tip `287fb4495`, tree `dcb0a85849f99618bbb7260b30459cad55c05a2f`); blocks `0000` + `0012`; `patches/README.md` 261221.017; `INVARIANTS.md` r585; `CONTRIBUTORS.md` PR #572 follow-up row.
 
-## 261219.026 (r577) -- issue #578: retired `q4_1`/`q5_0` K/V types stay retired, and their fallback warnings name `iq4_nl`/`q5_1` (`0004` + `0010` + `0012`; docs); release v20-c4b6890f8-r577
+## 261221.016 (r584) -- release actions: tag/push, fork refresh, container publish verified, issue #592 answered and closed
 
-**What changed (no block added or renumbered; release `v20-c4b6890f8-r577`, base `c4b6890f8`, derived tip
-`d1720c109`, applied tree `0306142766247d8fd00cc628ed2bd334640f31f3`, 20 official + 0300 temporary = 21 default,
-0 optional).**  Issue #578 asked to restore the native `q4_1-q4_1` FA vec instance and add it to the default
-`GGML_CUDA_FA_QUANTS`, for a Muse Glimmer 1.5 recipe suggestion tied to still-open upstream PR #35154
-(`--cache-type-k-swa` / `--cache-type-v-swa`).  The decision is **not to restore `q4_1` or `q5_0`**: nothing
-forces either type, `iq4_nl` is already native and in the seven-pair default (18/32 bytes = 4.5 bpw against
-`q4_1`'s 20/32 = 5.0 bpw, with 34 % lower mean KLD at 16k depth: 0.007427 against 0.009983), and `q5_1` beats
-`q5_0` on size, quality and decode.  On Muse Glimmer 30B Q8_0 (3 x R9700, gfx1201, `-sm tensor`, `llama-bench
--n 32 -d 0,32768,65536 -r 2`, default seven-pair build), native `iq4_nl` reads 38.42/36.38/35.59 t/s against
-staged `q4_1` 38.39/35.80/34.64, with native `q5_1` 39.01/36.62/36.00 and `q8_0` 39.69/37.43/36.71
-(`benchmarks/2026-12-19-issue-578-retired-kv-types.md`).  r433's retirement stands and r443 deleted the retired
-instance TUs.
+**What was published.**  Delivery `main` release commit `bfb80ba5` with annotated tag `v20-6a72ead81-r584` (tag object `2e8ee33d81d8f78a7170f5a1419ea659ff38d938`); `main` and the tag pushed to `origin` (`github.com:stew675/llama-cpp-rdna-boosts`).  `release.json` records release `v20-6a72ead81-r584`, base `6a72ead81`, derived tip `e02fdd77c`, tree `c66b4121efffc0724ba2bbae68e40d321e570e42`, 20 official + 1 temporary = 21 default, 0 optional.
 
-**What landed.**  The three FA fallback warnings now detect the retired types and name their replacements instead
-of telling users to add them to `GGML_CUDA_FA_QUANTS` (which has been a configure error since r443): the tile
-warning in `fattn-tile.cu` (block `0004`), the MMA warning in `fattn.cu` (block `0010`), and the vec warning in
-`fattn.cu` (block `0012`).  Missing-pair warnings for the compiled types keep the `GGML_CUDA_FA_QUANTS` message.
-No kernel, dispatch, default pair, option or env variable changed.  Current-state docs were corrected:
-`README.md` and `CONTAINERS.md` now point `q4_1`/`q5_0` users at `iq4_nl`/`q5_1` and state the r443 retirement;
-`patches/README.md` drops the stale claim that the retired pairs can be restored with `-DGGML_CUDA_FA_QUANTS=...`
-and carries the 261219.026 amendment; `INVARIANTS.md` r577 and the benchmark record above carry the decision and
-measurements.
+**Verification on the shipped tree.**  `fork-refresh.sh --build --gates --yes`: strict 21/21 apply at base `6a72ead81`, tree match, applied tip `e02fdd77c` == `release.json.tip`, whole-set `all` build rc 0, `check-shlib-symbols.sh` 16/16, coherence gate ran, canonical prefill-logit gate PASS `0.000000 / 100.000 %` (build `e02fdd77c`), GPU journal clean.  `validate-set.sh` PASS (strict 21/21, tree match, 0 optional, rung 0 unexplained after the two ownership rows, closure within ratchet, syntax 63, hub churn 0, credit OK, portability/macro/header/hygiene OK).  Remote cross-arch carrier trees `c66b4121` built `all` rc 0 on gfx1100 (`fingon`) and gfx1151 (`halo`), with width probe PASS (fingon Qwen3.8-27B Q4_K_M P=256, halo Qwen3.5-9B Q6_K P=256, flat+boundary), `MUL_MAT` 484/484 on both, and greedy text `96 chars sha=6541eadb9041` on Qwen3.5-4B-Q8_0 on both.
 
-**Operational finding fixed.**  The local `~/bin/build-llama-rocm` had its active default left at the four-pair
-arm (`q8_0-q5_1;q8_0-q8_0;bf16-bf16;f16-f16`), so `~/llama.cpp/build-rocm` staged `iq4_nl` too.  Restored the
-active default to the documented seven pairs before the measurements and release gates; the existing cache was
-reconfigured and rebuilt cleanly.
+**Personal fork refreshed.**  `fork-refresh.sh --push --yes`: applied tip `e02fdd77c8f4b5a36d8b80546510b22eb8213936`, force-with-lease pushed to `git@github.com:stew675/llama.cpp.git`, `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads `e02fdd77c8f4b5a36d8b80546510b22eb8213936`.  The working fork branch `fix-592` remains at `b6f74208e` (tree `c66b4121...`).
 
-**Verification (gfx1201, ROCm 10.2).**  `validate-set.sh` PASS (strict 21/21, tree `0306142766247d8fd00cc628ed2bd334640f31f3`,
-closure 0, syntax 66 == ratchet, rung 0 unexplained/new, hub-header churn 0, Windows lints OK); whole-set `all`
-build rc 0 (via `scripts/fork-refresh.sh --build --gates`); `test-backend-ops -o FLASH_ATTN_EXT` **7835/7835**;
-`check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; canonical `gate-prefill-logits.sh` PASS **0.000017 /
-99.922 %**; coherence gate clean; new warning verified on Muse Glimmer with `-ctk/-ctv q4_1` and `q5_0` (names
-`iq4_nl`/`q5_1`) and absent for `iq4_nl`; `check-gpu-faults.sh --since "2026-12-19 16:20:00"` clean (the journal
-holds an older 05:07 fault from before this session).
+**Containers.**  `radiance` worker watcher triggered for `v20-6a72ead81-r584`; build log `~/.cache/rdna-containers/build-v20-6a72ead81-r584.log`, `last-built` updated to `v20-6a72ead81-r584`.  Local `scripts/build-containers.sh --verify-only` exited 0: all 6 tags resolve at `sha256:3cec77206263` (`full-rocm-10.2`, `full-rocm-10.2-6a72ead81`, `full-rocm-10.2-v20-6a72ead81-r584`, `rocm-10.2`, `rocm-10.2-v20-6a72ead81-r584`, `latest`) and the module covers `gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1200;gfx1201`.
 
-**Records:** `patches/README.md` 261219.026; `INVARIANTS.md` r577; `benchmarks/2026-12-19-issue-578-retired-kv-types.md`;
-`release.json`.
+**Reporter reply and closure.**  Replied to issue #592 (`https://github.com/stew675/llama-cpp-rdna-boosts/issues/592#issuecomment-7924590579`) without em dashes, naming the three fixes, measurements, and the refreshed fork and container images; closed issue #592.  Campaign record moved from `wip/issue-592/` to `archive/work/issue-592/`.
 
-## 261219.025 (wip) -- PR #572 review opens `wip/load-lazy-mode-unification/`: retire the managed PLE reader; make `--load-mode` the transport authority and `--lazy-mode` the policy axis
+**Records:** `WORKLOG.md` 261221.015/.016; `release.json` v20-6a72ead81-r584; `patches/` blocks `0003`/`0007`/`0012`; `INVARIANTS.md` r584; `patches/README.md` 261221.015; `CONTRIBUTORS.md`; `benchmarks/2026-12-21-issue-592-glimmer-dflash2.md`; `archive/work/issue-592/`.
 
-**What happened.**  Reviewing contributor PR #572 (`wip: Win32 DirectIO backend for llama_lazy_reader PLE table
-(default-on, r571)`, `@zhq445078388`, OPEN) showed it extends a mechanism the delivery already keeps dormant:
-`llama_lazy_reader` is POSIX-only (`LLAMA_LAZY_READER_POSIX == 0` on Windows; the ctor aborts and qwen4exp's
-managed branch is compiled out), opt-in via `LLAMA_LAZY_BUF_MB` and only under `LAZY_MODE_AUTO`, hard-coded
-`pread`, and wired only to qwen4exp while `deepseek41`/`gemma4`/`hy-v4-flash` also mark `TENSOR_READ_LAZY`.
-At the same time `--lazy-mode` is mapping-only and ignores `--load-mode` (the `TENSOR_READ_LAZY` comment still
-says mmap required; `AUTO` is forced `OFF` when `!use_mmap`), the delivery's `mlock`/`mlockr` lazy modes are
-supplanted by the faster eager `off`, and `--load-mode` mixes transport (`mmap`/`buffered`/`dio`/`none`/`auto`)
-with residency (`mlock`/`mmap+mlock`, documented as residency not transport).  PR #572 brought this tech-debt
-knot to attention; the decision is to unify it rather than bolt a Windows special case onto the reader being
-retired.
+## 261221.015 (r584 prep) -- issue #592: Glimmer 1.5 30B + DFlash2 residual W=16 gap attributed and fixed (pair fusion bypassed the restored few-row arm)
 
-**Design recorded.**  New campaign `wip/load-lazy-mode-unification/README.md` (scoping note, nothing in
-`patches/`, no block proposed, no `TODO` handle): `--load-mode` is the single transport authority on Linux and
-Windows (Win32 DirectIO and the unused-mapping NTFS fix salvaged from PR #572 as the `dio` backend / general
-Windows fix, with `@zhq445078388` credited if used); `--lazy-mode` is the single policy for `TENSOR_READ_LAZY`
-tables (`off` eager-resident not pinned, `on` on-demand over every transport, `auto`, and `<MiB>` bounded cache
-whose cap must be real via DIO/`DONTNEED`); one shared fit predicate (`whole_gate`/`resident_bytes`); generic
-gather contract for all lazy arches; `--lazy-mode mlock`/`mlockr` and the managed reader retired with warning;
-API keeps `llama_lazy_mode` enum plus a cap field; default stays `auto` for >RAM safety; initial-load carve-out
-and exact CLI spelling listed as open feedback points (§5).  The write-up carries the `--load-mode` ×
-`--lazy-mode` relationship matrix (§2.1.1) and the legacy → unified mapping table (§2.1.2) as the working
-representation.
+**Third cause found.**  The two handover fixes (`9926eae4f` iSWA derived-mask reuse, `853dcf006` restored RDNA few-row WMMA for W=9..16) left a residual pp16 gap (342 vs base 368 t/s).  Profiling `llama-bench -p 16 -r 2` with rocprof showed the 19968-row and 256/1024-row Q4_K matmuls (ffn gate/up and K/V) still on `mul_mat_q`; `ggml_cuda_mul_mat_q_pair_try_fuse()` merged consecutive dense `MUL_MAT`s sharing src1 and called `ggml_cuda_mul_mat_q` twice, bypassing `ggml_cuda_should_use_mmq_few()`.  A fix commit (`b6f74208e`) makes the dense pair matcher decline when either node is few-row-claimed; paired with the handover fixes, target pp16 recovered to 360.7-363.2 t/s (base 368.0-368.4, r583 342.8-343.1), pp16@d4096 334.2-337.8 (base 342.8-346.6), and reporter quick decode 67.8-68.2 t/s vs base 68.7 (from 41-52 t/s).  `GGML_CUDA_FA_KV_NATIVE=0` moved the draft timer but total eval stayed within noise (1831 vs 1839 ms), so the native q8_0 default was kept.
 
-**PR response.**  Posted a reply on PR #572
-([`#issuecomment-7876093121`](https://github.com/stew675/llama-cpp-rdna-boosts/pull/572#issuecomment-7876093121))
-pointing at the campaign, explaining the mess and the proposed
-two-axis direction, inviting feedback on the design, and asking that the next PR be changes adapted to this
-design as it fits Windows operations; either the submitter or the maintainer can take the implementation PR once
-the design is solid.  A follow-up comment
-([`#issuecomment-7876112367`](https://github.com/stew675/llama-cpp-rdna-boosts/pull/572#issuecomment-7876112367))
-cross-posted the `--load-mode` × `--lazy-mode` relationship matrix and legacy mapping.  PR stays open pending
-that.
+**Verification (gfx1201/ROCm 10.2).**  Width purity W=1..8 PASS worst maxdiff 0 on Glimmer Q4_K_XL P=256 and Qwen3.8-27B Q4_K_M P=512 (flat+boundary); `test-backend-ops test -o MUL_MAT -p 'type_a=(q4_K|q5_K|q6_K|iq4_nl)'` 484/484; same-seed greedy text identical to base on Glimmer target plain and `draft-dflash2 n_max 15` (235 chars sha256 `14b7cfe8060b...`) and Qwen3.8-27B Q4_K_M (`59ae16a5382d...`); canonical `gate-prefill-logits.sh` 0.000000 / 100.000 %; `gate-spec-purity.sh --no-probe --no-four-axis` PASS (q8_0/bf16 3-device tensor); canonical `validate-set.sh` PASS on the re-cut tree (`c66b4121efffc0724ba2bbae68e40d321e570e42`, strict 21/21, closure within ratchet, syntax 63, hub churn 0, credit OK).  Remote cross-arch: gfx1100 (`fingon`) and gfx1151 (`halo`) carrier trees set to `c66b4121...`, both built `all` rc 0; `test-logits-width-probe` PASS worst maxdiff 0 (fingon Qwen3.8-27B Q4_K_M P=256, halo Qwen3.5-9B Q6_K P=256, flat+boundary); `MUL_MAT` q4_K/q5_K/q6_K/iq4_nl 484/484 on both; greedy text `96 chars sha=6541eadb9041` on Qwen3.5-4B-Q8_0 both boxes.
 
-**Records:** `wip/load-lazy-mode-unification/README.md`; `wip/CAMPAIGNS.md`; PR #572 replies
-`#issuecomment-7876093121` and `#issuecomment-7876112367`.
+**Re-cut and records.**  Re-derived line ownership with `scripts/recut-chain.py` (`src/llama-graph.{cpp,h}` -> `0012`, `mmq-few.cu`/`quantize.{cu,cuh}` -> `0007`, `mmq.cu` -> `0003`); two r583->r584 ownership decision rows added to `FILE-SET-RETIREMENTS.tsv`; `patches/` + `rdna-boosts-all.patch` regenerated; `release.json` records `v20-6a72ead81-r584` tip `e02fdd77c` tree `c66b4121...`.  Docs updated: `DIAGNOSTIC.md` §34/§37, `ENVIRONMENT.md` §34/§37, `patches/README.md` 261221.015, `INVARIANTS.md` r584, `CONTRIBUTORS.md` @ozrix84 report row, `benchmarks/2026-12-21-issue-592-glimmer-dflash2.md`.
 
-## 261219.024 (r576) -- release actions: tag v20-c4b6890f8-r576, delivery push, fork refresh (tip 177dfa61b, tree 3e5e9be40a16), PR #577 answered and closed, containers pending
+**Records:** `WORKLOG.md` 261221.015; `patches/` blocks `0003`/`0007`/`0012`; `release.json` v20-6a72ead81-r584; `patches/FILE-SET-RETIREMENTS.tsv`; `benchmarks/2026-12-21-issue-592-glimmer-dflash2.md`.
 
-**What was published.**  The r576 fold commit `6f66e4462a16dbab615f33fd72db9be2545ec90c` on delivery `main`
-(applied tree `3e5e9be40a16d7e1eaa2019fef8dab029c89885a`, derived tip `177dfa61b`, `validate-set.sh` PASS, 20
-official + 1 temporary = 21 default, 0 optional) carries `release.json` `release=v20-c4b6890f8-r576` (contributor
-PR #577 folded: host-pool slot `slot_state`/per-device `slot_ev` drain before saturated reclaim and rerank
-overwrite, blocks `0008` + `0012`, plus the trailing-blank-line-at-EOF patch cleanup).  Annotated tag
-**`v20-c4b6890f8-r576`** (tag object `015c09dae19d5090701fe9de514c409917a51bad`) was placed on `6f66e446` and
-pushed with `main` to `origin` (`github.com:stew675/llama-cpp-rdna-boosts`).  `gh run list` showed **Release patch
-set** `success` on the tag and both **Validate delivery set** runs in progress at the time of recording.
+## 261221.014 (wip) -- opened `archive/work/issue-592/`: Glimmer 1.5 30B + DFlash2 verify/draft slowdown (issue #592)
 
-**Fork refresh.**  `scripts/fork-refresh.sh --push --yes --gates --build` at `.base` (`c4b6890f8`): strict 21/21
-apply, applied tree `3e5e9be40a16d7e1eaa2019fef8dab029c89885a` == `release.json`, deterministic tip `177dfa61b` ==
-`.tip`; whole-set build rc 0; gates green (shlib 16/16, coherence, canonical prefill-logit 0.000017 / 99.922 %,
-GPU journal clean); force-with-lease replaced `16654a0fc` on the personal fork (`rdna-boosts` only) and
+**What was found.** On gfx1201/ROCm 10.2 with the reporter's exact files (`Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` + `dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf`), r583 reproduced the slowdown against upstream `6a72ead81` (and `~/lemonade/llama-cli`).  Two delivery causes were isolated: (1) `llm_graph_input_kq_derived::can_reuse()` rejected iSWA wrappers (`llama_kv_cache_iswa_context` / hybrid-iSWA / DSA-iSWA), so every verify/draft step rebuilt the graph (`graphs reused = 1` vs ~150); (2) r531 deleted upstream's RDNA few-row WMMA path, and at W=n_max+1=16 the Q4_K dense matmuls (including the 202048-row shared output) read 145.3 us/run against base's 97.8 us (1.49x slower) at `m=4096,k=14336`.  Both are fixed in the working fork branch `~/llama.cpp` `fix-592` (`9926eae4f`, `853dcf006`): iSWA subcache resolution for derived-mask reuse, and upstream few-row WMMA restored **only for the 9..16-column class** (W=1..8 stays on MMVQ to preserve the purity band).  Op-level Q4_K n=16 now reads 83.95 us; decode went from ~41-52 t/s to ~62.3 t/s against base's ~68.5 t/s, leaving a residual ~9% decode / ~17% verify gap not yet attributed (target-only pp16 342 vs 368 t/s; tested toggles did not recover it).  Nothing added to `patches/` yet; handover state, diff patch, logs and scripts are in `archive/work/issue-592/`.  Docs §34 (`DIAGNOSTIC.md`/`ENVIRONMENT.md`) still describe the r531 removal and must be updated when promoted; recut owners are block `0012` (`src/llama-graph.{cpp,h}`) and block `0007` (`mmq-few.cu`, `quantize.{cu,cuh}`).
+
+**Records:** `archive/work/issue-592/README.md` (+ `fix-592-worktree-2commits.patch`, `logs/`, `scripts/`); `wip/CAMPAIGNS.md`; `~/llama.cpp` branch `fix-592` @ `853dcf006`.
+
+## 261221.013 (r583) -- release actions: tag/push, fork refresh, prefill-logit A/B, container publish
+
+**What was published.**  Delivery `main` release commit `3a1ada760adf3eedb0ca585ff5ac13973065844f` with annotated tag `v20-6a72ead81-r583` (tag object `1742c44ad5f60310a06181181951cefbc9ac5f67`); `main` and the tag pushed to `origin` (`github.com:stew675/llama-cpp-rdna-boosts`).  `release.json` records release `v20-6a72ead81-r583`, base `6a72ead81`, derived tip `a6cfdf590`, tree `e8b1862381ebce8365e5ed7c783f55545df4c259`, 20 official + 1 temporary = 21 default, 0 optional.
+
+**Verification on the shipped tree.**  `fork-refresh.sh --build --gates --yes`: strict 21/21 apply at base `6a72ead81`, tree match, applied tip `a6cfdf590` == `release.json.tip`, whole-set build rc 0, `check-shlib-symbols.sh` 16/16, coherence gate ran, canonical prefill-logit gate PASS `0.000000 / 100.000 %`.  Targeted family-switch prefill-logit gate on the changed GQA-16 prefill path (`gate-prefill-logits.sh --record --ab "GGML_HIP_FA_GQA16_WMMA=0" --family-switch --model Muse-Glimmer-1.5-30B-Q8_0 --kv q8_0 --ctx 512 --chunks 4 --pin ROCBLAS_USE_HIPBLASLT=0`): mean KLD **0.000719 / same-top-p 99.118 %** against its `=0` arm (same-kernel `-ub 256` control 0.000752 / 98.627 %), base PPL 5.9488, GPU journal clean.  `validate-set.sh` PASS (strict 21/21, tree match, 0 optional, rung 0 unexplained, closure 2/32, block syntax 74, hub churn 0, credit OK, portability/macro/header/hygiene OK).  Prefill-logit base files recorded under `~/.cache/rdna-boosts/gates/`.
+
+**Personal fork refreshed.**  `fork-refresh.sh --push --yes`: applied tip `a6cfdf590d75da022e3bc5ab964acfad15093f67`, force-with-lease pushed to `git@github.com:stew675/llama.cpp.git`, `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads `a6cfdf590d75da022e3bc5ab964acfad15093f67`.
+
+**Containers.**  `radiance` worker watcher triggered for `v20-6a72ead81-r583` (`FORCE_TAG=v20-6a72ead81-r583 ~/bin/rdna-container-watch.sh`, log `~/.cache/rdna-containers/build-v20-6a72ead81-r583.log`); verification follows in the release reply record if the worker had not finished when this entry was written.
+
+**Reporter reply and issue closure.**  Replied to issue #595 and issue #596 without em dashes, explaining the fixes and shipping status, and closed both.
+
+**Records:** `WORKLOG.md` 261221.012/.013; `release.json` v20-6a72ead81-r583; `patches/` blocks `0004`/`0007`/`0012`/`0014`/`0016`; `INVARIANTS.md` r583; `CONTRIBUTORS.md`; `benchmarks/2026-12-21-issues-595-596-gqa16-iq3s.md`.
+
+## 261221.012 (r583) -- issues #595 + #596: RDNA4 head-128 GQA-16 prefill WMMA (fixed from submitted decode/verify dispatch) and RDNA4 IQ3_S MMVQ LDS grid + dequantize-once
+
+**What changed.**  Issue #595 (contributor @PavelStoyan0v, standalone patch `4d5eee027`): head-128 GQA-16 RDNA4 WMMA with `ncols2 = 16` for `f16-f16`, `q8_0-q8_0`, `q4_0-q4_0`, `q8_0-q4_0`.  **Fixed from the submission:** the submitted `ggml_cuda_get_best_fattn_kernel` branch selected it for decode/verify when `K->ne[1] >= 2048 || Q->ne[1] > 8`; on gfx1201 that arm measured slower than the existing tile/band path (`test-backend-ops perf` q8_0 kv=2048/8192/32768 nb=1: 33.0/71.4/100.2 us against 11.3/26.3/80.6 us) and its width-dependent `ncols1` (1/2/4) + query-width-dependent stream-k tile count broke `GREEDY-PURITY.md` §36 width purity.  The shipped path is **prefill-only (`Q > 8`)**; decode/verify is untouched.  `GGML_HIP_FA_GQA16_WMMA` is `auto` (default = the measured `q8_0-q8_0` prefill row, Muse Glimmer pp512/pp2048 ~+0.3-0.4 %, kernel +0.3-0.9 %; f16/q4_0 prefill measured ~0.5-1 % slower and are not default), `1` forces f16/q4_0/mixed, `0` disables.  `generate_cu_files.py` now emits 128/128 `ncols2=16` for the four dispatch pairs (all three `ncols1`), the 12 instance files carry the cases, and `fattn.cu` carries the policy helpers, `ncols2_max` arm, `case 16:` and prefill gate.  Issue #596 (contributor @PavelStoyan0v, standalone patch `279dbfe48`): RDNA4 `mmvq-ksplit-body.inc` stages `iq3s_grid[512]` into 2 KiB LDS once per workgroup and hoists `block_iq3_s` decode (`qs`, `qh`, `signs`, `scales`, `d`, grid lookups) out of the `ncols_dst` loop for primary and fused gate matrices.  Arithmetic is unchanged.
+
+**Block placement (no new/renumbered block).**  Manual replay of the existing block chain, preserving all other block trees: `0004` = `tests/test-backend-ops/attention.cpp` + the 12 template instance cases; `0007` = `tests/test-backend-ops/fusion.cpp` new IQ3_S decode/verify/fused-gate cases; `0012` = `mmvq-ksplit-body.inc` IQ3_S fast path (current last-toucher; file created by `0007`); `0014` = `generate_cu_files.py` generator update (last-toucher); `0016` = `fattn.cu` dispatch/helpers (last-toucher of every hunk context).  `release.json` records `v20-6a72ead81-r583`, derived tip `a6cfdf590`, tree `e8b1862381ebce8365e5ed7c783f55545df4c259`; `patches/` regenerated (21 default, 0 optional).
+
+**Verification (gfx1201/ROCm 10.2, 3x R9700).**  `test-backend-ops -o FLASH_ATTN_EXT -p 'hsk=128,hsv=128,nh=2,nr23=[16,1]'` 24/24 default and 24/24 with `GGML_HIP_FA_GQA16_WMMA=1` (f16/q8_0/q4_0, nb 1/3/8/32, kv 512/2048); `MUL_MAT` IQ3_S 61/61, `MUL_MAT_ID` IQ3_S 27/27, `MUL_MAT_FUSION` IQ3_S 13/13; IQ3_S greedy text identical base vs patched (`163 chars sha=e3cacbbc5036` on Qwen3.8-27B UD-IQ3_S); llama-bench Qwen3.8-27B UD-IQ3_S pp1 31.00 -> 34.69 t/s (+12 %), pp8 155.07 -> 223.43 (+44 %), pp2048 flat, tg128 38.20 -> 38.47 (+0.7 %).  `validate-set.sh` PASS (strict 21/21, tree match, 0 optional, rung 0 unexplained, closure within ratchet, hub churn 0, credit OK, portability/macro/header/hygiene OK).  Canonical prefill-logit gate remains on the unchanged default path; the GQA-16 prefill path is a family switch and was measured separately on Muse Glimmer q8_0/f16/q4_0 (record `benchmarks/2026-12-21-issues-595-596-gqa16-iq3s.md`).
+
+**Docs/credit.**  `DIAGNOSTIC.md` §8 and `ENVIRONMENT.md` §8 rows for `GGML_HIP_FA_GQA16_WMMA`; `patches/README.md` 261221.012 amendment; `INVARIANTS.md` r583; `CONTRIBUTORS.md` register rows for @PavelStoyan0v on issues #595 and #596; `benchmarks/2026-12-21-issues-595-596-gqa16-iq3s.md`.
+
+**Records:** `WORKLOG.md` 261221.012; `patches/` (blocks `0004`/`0007`/`0012`/`0014`/`0016` and regenerated set); `release.json` v20-6a72ead81-r583; `INVARIANTS.md` r583; `patches/README.md` 261221.012; `DIAGNOSTIC.md` §8; `ENVIRONMENT.md` §8; `CONTRIBUTORS.md`; `benchmarks/2026-12-21-issues-595-596-gqa16-iq3s.md`.
+
+## 261221.011 (r582) -- issue #591: Windows windowed load falls back instead of aborting on the Linux-only `LLAMA_LOAD_ANON_MLOCK` arm
+
+**What changed.**  Block `0000` (`src/llama-model-loader.cpp`): `llama_load_anon_supported()` (`__linux__`) is decided once at the top of `load_all_data()`, before the async upload ring is declined; a requested/explicit arm off Linux logs one WARN and leaves the ring available, and a `llama_load_anon_alloc()` `nullptr` in the staged branch logs one WARN and falls through to the normal `read_buf` staging buffer instead of throwing `failed to allocate a N-byte anon staging buffer`.  Block `0014` (`common/common.cpp`): the windowed-run implication of `LLAMA_LOAD_ANON_MLOCK=1` is guarded by `#if defined(__linux__)`, so Windows/macOS keep the normal staging path; explicit `0`/`1` still wins, and explicit `1` off Linux reaches the loader fallback.  No block added or renumbered (maintainer policy: amend existing layers); the fix was folded into blocks `0000` and `0014` by replaying the existing block chain and applying the two file diffs at their owning rungs, preserving all other block trees.  Tip tree `9a48ab081d3190fce5a9f6051a01c158b4b87565` equals the working fix tree; `release.json` now records `v20-6a72ead81-r582`, derived tip `17080802e`.
+
+**Docs/record corrections.**  `ENVIRONMENT.md` §17.0 and `DIAGNOSTIC.md` §17.0 now state the Linux-only scope and the fallback.  `patches/README.md` gained the 261221.011 amendment and corrected the r421 attribution drift (loader arm is block `0000`, windowed implication is block `0014`, not block `0012`).  `CONTRIBUTORS.md` registers @noctrex (issue #591: failure chain, diagnosis and fallback suggestion).
+
+**Reproduction/verification (Linux gfx1201/ROCm 10.2).**  Two temporary failure builds on the shipped tree reproduced both new branches on Qwen3.5-4B Q8_0 `--load-mode none --kv-window 128` with `LLAMA_LOAD_ANON_MLOCK=1` (forced-unsupported: WARN `LLAMA_LOAD_ANON_MLOCK is Linux-only; using the normal staging path`, rc 0; forced-null allocator: WARN `failed to allocate a 675430400-byte anon staging buffer; using the normal staging path`, rc 0); the source was restored and the canonical tree rebuilt, and `llama-cli --version` reports build `17080802e`.  Default mapped, windowed non-mapped, and `LLAMA_LOAD_ANON_MLOCK=0` windowed arms all read `100 chars sha=1c5d32ac537d`.  `scripts/validate-set.sh` PASS (strict 21/21, tree match, 0 optional, rung 0 unexplained, closure 2/32, block syntax 74, hub churn 0, credit OK, portability/macro/header/hygiene OK); `check-windows-portability.sh --self-test` PASS; `llama-model-loader.cpp` parses under the Windows target flags (`-D_WIN32 -U__linux__ -fms-extensions -fdeclspec -fsyntax-only`, rc 0).  `fork-refresh.sh --build --gates --yes` built canonical tip `17080802e`, `check-shlib-symbols.sh` 16/16, coherence gate ran, canonical prefill-logit PASS `0.000000 / 100.000 %`.  `gate-kv-residency.sh --window-only` window arms all PASS (wref/wres/wspill all `be904e86f248`); its provider selftest0 quota hazard arm is a pre-existing FAIL on this gfx1201 driver (unrelated to the loader change).  No Windows runner here: the reporter's Windows 11 + gfx1100 arm remains theirs.
+
+**Records:** `WORKLOG.md` 261221.011; `patches/` (blocks `0000` + `0014` and the regenerated set); `release.json` v20-6a72ead81-r582; `INVARIANTS.md` r582; `patches/README.md` 261221.011; `ENVIRONMENT.md` §17.0; `DIAGNOSTIC.md` §17.0; `CONTRIBUTORS.md`.
+
+## 261221.010 (PR #572 reply) -- r581 unified load/lazy manager reported to the contributor; Windows validation handed back for their PR follow-up
+
+Replied to PR #572 (`https://github.com/stew675/llama-cpp-rdna-boosts/pull/572#issuecomment-7919772503`) recording that the unified redesign shipped in `v20-6a72ead81-r581` with the PR's Win32 DirectIO engine and unused-mapping release kept and credited (`@zhq445078388` / `yikuaier <445078388@qq.com>`), the old private reader / `LLAMA_LAZY_DIRECT_IO` / `LLAMA_LAZY_BUF_MB` / `mlock`/`mlockr` retired, and the two narrowed decisions (single marked-table guard; `auto` narrowed to buffered/mapping with explicit `dio` unbuffered).  Windows DirectIO compile/run and Windows 11 + R9700 hardware validation remain with the contributor on that PR; the PR is kept open for those results.  No code or patch change.
+
+**Records:** `WORKLOG.md` 261221.010; PR #572 comment `https://github.com/stew675/llama-cpp-rdna-boosts/pull/572#issuecomment-7919772503`.
+
+## 261221.009 (r581) -- release actions: tag/push, fork refresh, container publish verified
+
+**What was published.**  Delivery `main` release commit **`6454297d7e03283b10cfcabc4d867d07e61afaaf`** with annotated tag
+**`v20-6a72ead81-r581`** (tag object `1982149e497b5c8d28cc397c33b238308e0b4faa`; tag message `rdna-boosts v20-6a72ead81-r581`); `main` and the tag
+pushed to `origin` (`github.com:stew675/llama-cpp-rdna-boosts`).  `release.json` records
+`release=v20-6a72ead81-r581`, base `6a72ead81`, base_tree `ad1374cb99ebff22069537737abc469c39f47fc1`, derived tip
+`8fbfd9baa`, tree `5ffb48c06defe9c53c1036c64e7fbb460ef2f992`, 20 official + 1 temporary = 21 default, 0 optional;
+`validate-set.sh` PASS on that tree.
+
+**Personal fork `rdna-boosts` refreshed and pushed.**  `scripts/fork-refresh.sh --build --gates --push --yes`:
+strict 21/21 apply at base `6a72ead81`, tree match `5ffb48c`, applied tip `8fbfd9baa` == `release.json.tip`,
+whole-set build rc 0, `check-shlib-symbols.sh` 16/16, coherence gate ran, canonical prefill-logit gate PASS
+`0.000000 / 100.000 %` (build `8fbfd9baa`), force-with-lease push to `git@github.com:stew675/llama.cpp.git`;
 `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
-`177dfa61ba18dedf58ff59fab38770e964a981b8`.  Remote builds on gfx1100 (`fingon`) and gfx1151 (`halo`) built the
-same tree `3e5e9be40a16` rc 0.
+`8fbfd9baaaae2461f36f7cfd7f5c9d454c668f5c` (the full `.tip` commit).  `~/llama.cpp` is left at base detached with the
+`rdna-boosts` branch at the fork tip; the working branch `load-lazy-mode-unification` remains at `164f0e86a`.
 
-**Pull request.**  PR #577 commented with the accepted fold, the `0008` + `0012` block-placement correction, the
-Linux non-vacuity/accuracy notes, the trailing-newline cleanup and the gate results
-(`#issuecomment-7875989290`), then **closed** as integrated.  Submission archived under
-`archive/work/fix-moe-sink-reclaim-slot-ev-drain-r574/`.
+**Containers.**  The `radiance` worker watcher was triggered for `v20-6a72ead81-r581` at 09:51:56 and finished at
+09:57:15 (`build-v20-6a72ead81-r581.log`, `last-built=v20-6a72ead81-r581`).  Local
+`scripts/build-containers.sh --verify-only` exited 0: all 6 tags resolve at `sha256:df02da51a919`
+(`full-rocm-10.2`, `full-rocm-10.2-6a72ead81`, `full-rocm-10.2-v20-6a72ead81-r581`, `rocm-10.2`,
+`rocm-10.2-v20-6a72ead81-r581`, `latest`) and the shipped collective module
+`f0c9ab4d9ed9d919bf8e0912d34f050d45c73ab79973f0cd1c6f7872b1a13791` covers every image architecture
+(`gfx1030 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 gfx1200 gfx1201`).  Record:
+`~/.cache/rdna-boosts/evidence-logs/build-containers-verify-r581.log`; gate-evidence row `build-containers-verify`
+on tree `5ffb48c06defe9c53c1036c64e7fbb460ef2f992`.
 
-**Container images.**  `scripts/build-containers.sh --verify-only` immediately after the tag read **3/6 present**
-(moving tags at `sha256:c9500a39a3d4`; the versioned r576 tags and module coverage missing).  The off-host
-`radiance` watcher poll builds the release images off the tag; **re-run `scripts/build-containers.sh --verify-only`
-after the watcher finishes and confirm 6/6 r576 tags plus module coverage** (pending follow-up, same state as
-r569-r575).
+**Contributor/hardware obligations left open (not claimed as run).**  Real Windows DirectIO compile/run and the
+contributor's Windows 11 + R9700 arms (PR #572, `@zhq445078388` / `yikuaier <445078388@qq.com>`) remain theirs; the
+unported-arch gate arm in `scripts/gate-lazy-mode.sh` awaits a local gemma4/deepseek41/hy_v4_flash GGUF.
 
-**Records:** `patches/README.md` 261219.023; `INVARIANTS.md` r576; `CONTRIBUTORS.md` (@zhq445078388, PR #577);
-`archive/work/fix-moe-sink-reclaim-slot-ev-drain-r574/`; `WORKLOG.md` 261219.023.
+**Records:** `WORKLOG.md` 261221.008/.009; `release.json` v20-6a72ead81-r581; `patches/`; `scripts/gate-lazy-mode.sh`;
+`archive/work/load-lazy-mode-unification/`; `CONTRIBUTORS.md`.
 
-## 261219.023 (r576) -- contributor PR #577 folded: host-pool slot drain before saturated reclaim / rerank overwrite (blocks 0008 + 0012); trailing-blank-line warning cleanup; release v20-c4b6890f8-r576
+## 261221.008 (r581) -- unified load/lazy mode manager folded into the existing layer blocks (Option A), docs/credit, lazy-mode gate and release prep
 
-**What changed (no block added or renumbered; release `v20-c4b6890f8-r576`, base `c4b6890f8`, derived tip
-`177dfa61b`, applied tree `3e5e9be40a16d7e1eaa2019fef8dab029c89885a`, 20 official + 0300 temporary = 21 default, 0
-optional).**  PR #577 (`wip/fix-moe-sink-reclaim-slot-ev-drain-r574/`, @zhq445078388, patch SHA-256
-`0c1ddbe2b9ba47cb9cef530cda100876a953dfc19c1088b98bae920e51324598`, 1 file +35/-19) was assessed as accurate on
-both hazards and folded.  In `ggml/src/ggml-cuda/moe-expert-cache.cu`, `expert_src_done()` records one
-`slot_ev` per `(slot, device)` and `pool_slot_event()` reuses that event; the saturated-pool duplicate-reclaim in
-`access_locked()` checked neither `slot_state[s2]` nor any device's `slot_ev` before the async D2H overwrite of
-`pool->base + s2 * host_bytes` and `cudaEventRecord()`, racing in-flight H2D reads on another stream/device, and
-`pool_rerank_from_heat_locked()`'s live-slot free loop freed state-1 slots without checking their events.  The fold
-factors `pool_slot_drained_locked()` out of `pool_reap_locked()`, guards the saturated scan with
-`slot_state == 1` + drain (declining through `g_sink_decl_noslot++`), and guards the rerank free loop.  No new env
-variables or knobs.
+**Block shape and cut (maintainer-approved Option A: amend existing blocks, no new/renumbered block).**  The
+working-chain review fixes were committed on `load-lazy-mode-unification` (`164f0e86a`), the full
+`6a72ead81..164f0e86a` change was folded into the existing layer blocks by `scripts/recut-chain.py` (line
+ownership only; re-cut tip tree equals input tree `5ffb48c06defe9c53c1036c64e7fbb460ef2f992`), and `patches/` was
+regenerated with `scripts/make-patches.sh` (20 official `0000`-`0019` + temporary `0300` = 21 default; no optional).
+`release.json` now records `release=v20-6a72ead81-r581`, base `6a72ead81`, derived tip `8fbfd9baa`, tree
+`5ffb48c06defe9c53c1036c64e7fbb460ef2f992`.  The single-table guard and the narrowed `--load-mode auto`
+(buffered page-cache reads / mapped unbounded; explicit `dio` unbuffered) are the shipped decisions; no `TODO` item
+was opened or closed.  `patches/FILE-SET-RETIREMENTS.tsv` carries the decision rows for the retired
+`src/llama-loader-mlock.cpp`, `LLAMA_LAZY_MLOCK_RESERVE_MIB`, `LLAMA_LAZY_BUF_MB` and `LLAMA_LAZY_READER_POSIX`
+plus the re-cut ownership rows.
 
-**Block placement.**  The submission named `0008`; by current line ownership the helper (hunk 1) lands in block
-`0008`, while hunks 2-4 (`pool_reap_locked` loop rewrite + `pool_rerank_from_heat_locked` / `access_locked`
-conditions, whose context is block-`0012`-owned) apply only at block `0012`.  Closure stays 0; block syntax stays
-66 == ratchet; rung reconciliation 0 unexplained / 0 new.
+**Docs, records, credit, stale comments.**  `ENVIRONMENT.md` §4/§19 (new `LLAMA_LAZY_SIZE_MIB` /
+`LLAMA_LAZY_THRESHOLD_MIB` / `LLAMA_LAZY_IO_THREADS`, removed the old buffer/reserve rows, manager transport
+narrowing); `DIAGNOSTIC.md` §4/§19 (`LLAMA_PLE_NOPREFETCH`, `LLAMA_LAZY_READER_STATS`, manager transport note);
+`INVARIANTS.md` r434 updated and new r581 appended; `MANIFESTS.md` old `mlock`/`mlockr` and `LLAMA_LAZY_BUF_MB`
+references updated/marked historical; `COMMUNITY-CONFIG.md`; `patches/README.md` new 261221.008 amendment and stale
+wording; `CONTRIBUTORS.md` PR #572 register row for `@zhq445078388` (`yikuaier <445078388@qq.com>`, Win32 DirectIO
+engine + mapping release); `scripts/check-windows-portability.sh` stale `LLAMA_LAZY_READER_POSIX` comments removed;
+the campaign moved to `archive/work/load-lazy-mode-unification/` (no `wip/` stub) with `wip/CAMPAIGNS.md` updated.
 
-**Trailing-newline cleanup (requested in this session).**  The re-cut removes the trailing blank line at EOF that
-`git apply --whitespace=error` flagged in blocks `0000`/`0001`/`0003`/`0007`/`0012`/`0016`; all 21 regenerated
-patches and `rdna-boosts-all.patch` now apply with `--whitespace=error` clean.  Beyond the PR, the r575 -> r576
-tree diff is the PR (+35/-19) plus one blank line removed at EOF from `ggml-cuda-instrument.cuh` and `rope.cuh`.
+**Gates and evidence (tree `5ffb48c06defe9c53c1036c64e7fbb460ef2f992`, gfx1201/ROCm 10.2, 3x R9700).**
+`scripts/validate-set.sh` PASS (strict 21/21 apply/tree, 0 optional, rung 0 unexplained after rows, closure 2/32,
+block syntax 74/76, hub churn OK, portability/macro/header/hygiene/credit OK).  `test-lazy-reader` all passed,
+`test-arg-parser` all OK, `test-llama-archs -a qwen4exp` 6/6.  `check-gen-docs.sh` OK; `check-windows-paths.sh`
+safe (6664 paths); `check-macro-brace-init.py` clean (23 added); `check-credit.sh` OK; `check-offline-tests.sh` PASS
+(4 environment-exempt) recorded on this tree in the campaign README; `gate-ple-advise-once.sh` 13/13 recorded on
+this tree.  `check-shlib-symbols.sh` PASS on the default build (16/16), `GGML_HIP_NO_VMM=ON` (10/10) and
+`GGML_HIP_RCCL=OFF` (10/10).  New `scripts/gate-lazy-mode.sh` PASS 55/55 on Qwen4-35B-A3B Q8_0 and Qwen3.8
+Flash-Next IQ3_XXS: all mode/transport/cap/decline/precedence/pageable arms text-identical (`6eb2f35ba14d` /
+`7a8734a9f1a6`), long eviction arms (`e64371bf5323` / `e54b0fc74df2`) with evictions/drops > 0 and 0
+fallbacks/errors, long budget 4194304 B, bounded budget 67108864 B; the unported-arch arm SKIPPED (no local
+gemma4/deepseek41/hy_v4_flash GGUF) and is not claimed.  `gate-prefill-logits.sh` on Qwen4 3-device layer, bounded
+manager vs `--lazy-mode off`: mean KLD `-0.000000` / same-top-p `100.000 %` PASS (base PPL 7.9928, base recorded
+from the off arm, pins `MOE_EXPERT_HEATMAP=load` + `ROCBLAS_USE_HIPBLASLT=0`).  Idle-box lookahead seam timing
+(Qwen4 35B-A3B Q8_0, `--lazy-mode on --lazy-size 64`, prompt 5246 tokens, 2 interleaved pairs): default
+4175.3 / 4179.1 t/s vs `LLAMA_PLE_NOPREFETCH=1` 3722.6 / 3710.5 t/s (lookahead active and faster).
 
-**Verification on the r576 tree (gfx1201, ROCm 10.2).**  Whole-set `all` build rc 0; `validate-set.sh` PASS (strict
-21/21, tree `3e5e9be40a16`, closure 0, syntax 66, rung 0 unexplained/new, hub-header churn 0, Windows lints OK);
-`check-gen-docs.sh` OK; `check-shlib-symbols.sh` 16/16; `test-backend-ops -o MUL_MAT_ID` 1617/1617 (ROCm0);
-`gate-prefill-logits.sh` PASS 0.000017 / 99.922 %; `gate-host-expert-text.sh --quick` PASS 2/2 `337 chars
-sha=bed4f0c88454`; `gate-host-pool.sh` 61/61 (ref `83d058e8af9c`, tsplit `e8e834bc572a`, KLD 0.000000 / 100.000 %;
-sink arm `9591 demoted`, `reclaimed 0`); `gate-stage-keepup.sh` PASS A-G (text `bfe4242c6a53`, layer `4c86f56df048`,
-in-place `e2dde701fc04`); GPU journal clean over the gate windows.  Non-vacuity on Qwen4-35B-A3B UD-Q4_K_M 1 GPU
-(`--cpu-moe -lme 8 --moe-cache-mib 4096 --load-mode mmap --lazy-mode on -c 8192`, `prompts/kld-corpus-35b-in-domain.txt`,
-greedy `-n 128`, `MOE_EXPERT_HEATMAP=load,ROCBLAS_USE_HIPBLASLT=0`): r575 base `sink reclaimed 822 saturated slots`
-(`declined 155 no-free-slot`, `1579 demoted`) vs folded tree `0` (`632` declined, `1102` demoted), same greedy text
-`595 chars sha=8c1775c5843b`.  Remote builds: gfx1100 (`fingon`) and gfx1151 (`halo`) built the same tree
-`3e5e9be40a16` rc 0.  The contributor's Windows 11 / 2x R9700 arms remain theirs, including their honest note that
-the `R1_en` bimodality is a separate residency-trajectory effect.
+**Remaining, contributor/hardware-owned (not claimed here).**  Real Windows DirectIO compile/run and the
+contributor's Windows 11 + R9700 arms (PR #572) remain theirs; the unported-arch gate arm awaits a local
+gemma4/deepseek41/hy_v4_flash GGUF.  Release actions (tag/push, fork refresh, container worker verification) are
+recorded in `WORKLOG.md` 261221.009.
 
-**Records:** `patches/README.md` 261219.023; `INVARIANTS.md` r576; `CONTRIBUTORS.md` (@zhq445078388, PR #577);
-`archive/work/fix-moe-sink-reclaim-slot-ev-drain-r574/`; `release.json`.
+**Records:** `patches/` (all 21 regenerated), `release.json`, `patches/FILE-SET-RETIREMENTS.tsv`,
+`patches/README.md` 261221.008, `ENVIRONMENT.md` §4/§19, `DIAGNOSTIC.md` §4/§19, `INVARIANTS.md` r434/r581,
+`MANIFESTS.md`, `COMMUNITY-CONFIG.md`, `CONTRIBUTORS.md`, `scripts/gate-lazy-mode.sh`, `scripts/README.md`,
+`archive/work/load-lazy-mode-unification/`, `wip/CAMPAIGNS.md`.
 
-## 261219.022 (r575) -- release actions: tag v20-c4b6890f8-r575, delivery push, fork refresh (tip 16654a0fc, tree 113879973a68), PR #568 answered and closed, containers pending
+## 261221.007 (wip) -- opened `wip/nemochonk-tensor-split/`: detailed plan for true `-sm tensor` support
 
-**What was published.**  The r575 fold commit `bc9f224827ab363e7bd6206895732ec7e10b5333` on delivery `main`
-(applied tree `113879973a68a66ea3d823c691d81bafb13f08c7`, derived tip `16654a0fc`, `validate-set.sh` PASS, 20
-official + 1 temporary = 21 default, 0 optional) carries `release.json` `release=v20-c4b6890f8-r575` (contributor
-PR #568 folded: `moe_cache_stage_table` cross-stream ordering on the pooled host-expert paths and persistent async
-PRS upload source, block `0012`).  Annotated tag **`v20-c4b6890f8-r575`** (tag object
-`baee7187158092647396526389933ad877aa30d8`) was placed on `bc9f2248` and pushed with `main` to `origin`
-(`github.com:stew675/llama-cpp-rdna-boosts`).  `gh run list` showed **Release patch set** `success` on `bc9f2248`
-and both **Validate delivery set** runs in progress.
+**What was created.**  A new OPEN `wip/` campaign (`README.md`, `PLAN.md`, `TENSORS.md`) scoping true tensor-split
+support for `LLM_ARCH_NEMOCHONK` (Nano/Flash plus the separate MTP draft), with no large-tensor mirroring
+shortcut and no `-sm relaxed-tensor` dependency.  Current state reproduced on the r580 tree: 3-device
+`-sm tensor` on `/llm/models/NemoChonk/Nano-95B-A7B-Preview/Q8_K_XL` fails at model load with
+`LLAMA_SPLIT_MODE_TENSOR not implemented for architecture 'nemochonk'`; `-sm layer` remains the workaround
+(recorded 3-GPU decode/MTP anchor `48a3f7167b7e`).  The plan records the householder GDN layouts
+(`[r=3][heads][dim]` for `wk`/`wv`/`ssm_beta`, `ssm_conv1d` channels `16896`, head granularities 128/64),
+the missing `ssm_out.weight` fallbacks, the replay caches and replay `cache_r_l` repeated-segment-group
+decision, the Meta backend work (segmented split state through `MUL_MAT`, split-axis `CONCAT`, `RESHAPE`/
+`VIEW`/`TRANSPOSE`, `GATED_DELTA_NET`), the single-KV-head attention path, and the full validation/gate
+matrix.  Nothing in `patches/`, no block proposed, no TODO handle taken; promotion needs maintainer approval.
 
-**Fork refresh.**  `scripts/fork-refresh.sh --push --yes --gates` at `.base` (`c4b6890f8`): strict 21/21 apply,
-applied tree `113879973a68a66ea3d823c691d81bafb13f08c7` == `release.json`, deterministic tip `16654a0fc` ==
-`.tip`; gates green (shlib 16/16, coherence, canonical prefill-logit 0.000017 / 99.922 %, GPU journal clean);
-force-with-lease replaced `ad20e6c77` on the personal fork (`rdna-boosts` only) and
+**Records:** `WORKLOG.md` 261221.007; `wip/nemochonk-tensor-split/{README,PLAN,TENSORS}.md`; `wip/CAMPAIGNS.md`.
+
+## 261221.006 (r580) -- release actions, fork refresh, container publish verified, issue #583 answered and closed
+
+**What was published.** Delivery `main` release commit `f283baeb0dc18df0879d391c1f36ebb998b333f6` with annotated
+tag **`v20-6a72ead81-r580`** (tag object on `f283baeb`; tag message `rdna-boosts v20-6a72ead81-r580`); `main` and
+the tag pushed to `origin` (`github.com:stew675/llama-cpp-rdna-boosts`).  `release.json` records
+`release=v20-6a72ead81-r580`, base `6a72ead81`, base_tree `ad1374cb99ebff22069537737abc469c39f47fc1`, derived tip
+`08a0c5e7e`, tree `04d551ac6e93d52387353c3383454b1747de5fc2`, 20 official + 1 temporary = 21 default, 0 optional;
+`validate-set.sh` PASS on that tree.  Personal fork `rdna-boosts` refreshed with
+`scripts/fork-refresh.sh --push --yes`: strict 21/21 apply at base `6a72ead81`, tree match `04d551ac`, applied tip
+`08a0c5e7e` == `release.json.tip`, force-with-lease pushed to `git@github.com:stew675/llama.cpp.git`;
 `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
-`16654a0fcf66476797a21b6db78241788b9f0c16`.  Remote builds on gfx1100 (`fingon`) and gfx1151 (`halo`) built the
-same tree rc 0.
-
-**Pull request.**  PR #568 commented with the accepted fold, the block-placement and accuracy notes and the
-Linux/remote gate results (`#issuecomment-7875062732`), then **closed** as integrated.  Submission archived under
-`archive/work/fix-moe-stage-table-stream-order-and-stack-dma-r565/`.
-
-**Container images.**  `scripts/build-containers.sh --verify-only` immediately after the tag read **3/6 present**
-(moving tags at `sha256:26c2cc169815`; the versioned r575 tags and module coverage missing).  The off-host
-`radiance` watcher poll builds the release images off the tag; **re-run `scripts/build-containers.sh --verify-only`
-after the watcher finishes and confirm 6/6 r575 tags plus module coverage** (pending follow-up, same state as
-r569-r574).
-
-**Records:** `patches/README.md` 261219.021; `INVARIANTS.md` r575; `CONTRIBUTORS.md` (@zhq445078388, PR #568);
-`archive/work/fix-moe-stage-table-stream-order-and-stack-dma-r565/`; `WORKLOG.md` 261219.021.
-
-## 261219.021 (r575) -- contributor PR #568 folded: `moe_cache_stage_table` cross-stream ordering on the pooled paths and persistent async PRS upload source (block 0012)
-
-**What changed (no block added or renumbered; release `v20-c4b6890f8-r575`, base `c4b6890f8`, derived tip
-`16654a0fc`, applied tree `113879973a68a66ea3d823c691d81bafb13f08c7`, 20 official + 0300 temporary = 21 default, 0
-optional).**  PR #568 (`wip/fix-moe-stage-table-stream-order-and-stack-dma-r565/`, @zhq445078388, patch SHA-256
-`be0487d446d55df544a2e64a2874ced84191972ebde0d29ecb1cedeb7b752cc9`, 1 file +53/-32) was assessed as accurate on all
-three claimed hazards and folded.  `B4a` the pooled hybrid branch and `B4b` the pooled two-tier branch read
-`t.arena` / the pool alias on `copy_stream` with no `order_event` barrier against prior compute-stream arena fills
-and `pool_sink` D2H demotions; the fold hoists the `g_write_seq` snapshot and shares `ensure_ordered()` across all
-three branches (hybrid arena kernel before launch; two-tier after `stage_span_fill` before the per-expert loop and
-batch kernel; pinned branch unification).  `D-STACK` the pooled hybrid branch passed stack-local `prs_new.data()`
-to `cudaMemcpyAsync`; it now uploads from persistent `t.prs_host`, and the dead `n_arena == 0` PRS upload + no-op
-kernel launch is skipped.  Review accuracy notes: on a full-coverage pool mirror the host-run DMAs read CPU-filled
-host memory (the exchange is inert), so the barrier is required specifically for the arena read (and for the
-two-tier pool alias); the stack source is an API lifetime violation even if the driver may stage pageable copies
-synchronously, and the persistent source matches the sibling paths.  The submission's delta ends at r565; on r574
-the code still had the hazard and the patch applied cleanly (76-line offset), and the three r574 block-`0016`
-`t.prs_gen = g_write_seq.load()` lines inside the function are superseded by the hoisted `seq`.
-
-**Block placement.**  The submission named `0008` + `0012`; the fold lands entirely in block `0012` (where the
-pooled staging branches live, matching the PR #567 fold convention for `moe-expert-cache.cu`), with block `0016`
-dropping the three superseded `t.prs_gen` lines.  Closure stays 0; block syntax stays 66 == ratchet; rung
-reconciliation 0 unexplained / 0 new.
-
-**Verification on the r575 tree (gfx1201, ROCm 10.2).**  Whole-set `all` build rc 0; `validate-set.sh` PASS (strict
-21/21, tree `113879973a68`, closure 0, syntax 66, credit OK, hub-header OK, Windows lints OK); `check-gen-docs.sh`
-OK; `check-shlib-symbols.sh` 16/16; `test-backend-ops -o MUL_MAT_ID` 1617/1617 (ROCm0); `test-arg-parser` all tests
-OK; `gate-prefill-logits.sh` PASS 0.000017 / 99.922 %; `gate-host-expert-text.sh --quick` PASS 2/2 `337 chars
-sha=bed4f0c88454`; `gate-host-pool.sh` 61/61 (ref `83d058e8af9c`, tsplit `e8e834bc572a`, KLD 0.000000 / 100.000 %);
-`gate-stage-keepup.sh` PASS A-G (text `bfe4242c6a53`, layer `4c86f56df048`, in-place `e2dde701fc04`); GPU journal
-clean over the run window.  Remote builds: gfx1100 (`fingon`) and gfx1151 (`halo`) built the same tree
-`113879973a68` rc 0.  The contributor's Windows 11 / 2x R9700 arms remain theirs.
-
-**Records:** `patches/README.md` 261219.021; `INVARIANTS.md` r575; `CONTRIBUTORS.md` (@zhq445078388, PR #568);
-`archive/work/fix-moe-stage-table-stream-order-and-stack-dma-r565/`; `release.json`.
-
-## 261219.020 (r574) -- release actions: tag v20-c4b6890f8-r574, delivery push, fork refresh (tip ad20e6c77, tree 77b56e75), PR #567 answered and closed, containers pending
-
-**What was published.**  The r574 fold commit `ae6ec03c2201fe573e27055a1016cf634213e05f` on delivery `main`
-(applied tree `77b56e7540ed8f8a3997a4c22a72e8f97e2502f5`, derived tip `ad20e6c77`, `validate-set.sh` PASS, 20
-official + 1 temporary = 21 default, 0 optional) carries `release.json` `release=v20-c4b6890f8-r574` (contributor
-PR #567 folded: MoE expert-cache take-over repair promises across shrink, release, Meta subgraphs and fused lanes,
-blocks `0000` + `0012` + `0016`).  Annotated tag **`v20-c4b6890f8-r574`** (tag object
-`a40f05c6868e15af80c57c3abbdec096f082feb1`) was placed on `ae6ec03c` and pushed with `main` to `origin`
-(`github.com:stew675/llama-cpp-rdna-boosts`).
-
-**Fork refresh.**  `scripts/fork-refresh.sh --push --yes --gates` at `.base` (`c4b6890f8`): strict 21/21 apply,
-applied tree `77b56e7540ed8f8a3997a4c22a72e8f97e2502f5` == `release.json`, deterministic tip `ad20e6c77` ==
-`.tip`; gates green (shlib 16/16, coherence, canonical prefill-logit 0.000017 / 99.922 %, GPU journal clean);
-force-with-lease replaced `555cd5804` on the personal fork (`rdna-boosts` only) and
-`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
-`ad20e6c77fb8db9d81888da860bb2476e41ee28d`.
-
-**Pull request.**  PR #567 commented with the accepted fold, the two review fixes (`moe_cache_release_arena`
-resident accounting + selftest live-cache guard), the block-placement correction and the Linux/remote gate results
-(`#issuecomment-7874315977`), then **closed** as integrated.  Submission archived under
-`archive/work/fix-moe-cache-takeover-repair-promises-r565/`.
-
-**Container images.**  `scripts/build-containers.sh --verify-only` immediately after the tag read **3/6 present**
-(moving tags at `sha256:26c2cc169815`; the versioned r574 tags and module coverage missing).  The off-host
-`radiance` watcher poll builds the release images off the tag; **re-run `scripts/build-containers.sh --verify-only`
-after the watcher finishes and confirm 6/6 r574 tags plus module coverage** (pending follow-up, same state as
-r569-r573).
-
-**Records:** `patches/README.md` 261219.019; `INVARIANTS.md` r574; `CONTRIBUTORS.md` (@zhq445078388, PR #567);
-`DIAGNOSTIC.md` §1.2; `archive/work/fix-moe-cache-takeover-repair-promises-r565/`; `WORKLOG.md` 261219.019.
-
-## 261219.019 (r574) -- contributor PR #567 folded: MoE expert-cache take-over repair promises across shrink, release, Meta subgraphs and fused lanes (blocks 0000 + 0012 + 0016)
-
-**What changed (no block added or renumbered; release `v20-c4b6890f8-r574`, base `c4b6890f8`, derived tip `ad20e6c77`,
-applied tree `77b56e7540ed8f8a3997a4c22a72e8f97e2502f5`, 20 official + 0300 temporary = 21 default, 0 optional).**
-PR #567 (`wip/fix-moe-cache-takeover-repair-promises-r565/`, @zhq445078388, patch SHA-256 `81ad0a7c…`, 5 files
-+531/-75) was assessed as accurate on all six claimed promise hazards and folded.  `B1` `stand_down_table_locked`
-erased the active `taken_cpy` alias; `B2` `moe_cache_release_arena` cleared `g_enabled` so repair hooks skipped the
-live promise; `B3` `moe_cache_pass_end(device)` dropped every promise on the device at Meta child subgraph 0 (so
-`i >= 1` lost theirs); `C-W1` the RDNA3_5 weighted-down gate ignored pending promises; `C-GTT` the repair path had
-no pageable fallback when the pinned tier refused; `C-MIXED` fused probing consumed a lane promise before both
-lanes committed.  The fold routes every `taken_cpy` mutation through `set_taken_cpy_locked` with atomic
-`g_pending_promises`/`moe_cache_has_pending_promises()`, repairs on pending promises after `g_enabled` is false with
-`device_guard` + `copy_slot_pageable`, scopes `moe_cache_pass_end(device, cgraph)` to promises referenced in `cgraph`
-and passes `cgraph` from `ggml_backend_cuda_graph_compute`, makes fused probes non-consuming and commits both lanes
-atomically in `moe_cache_redirect_fused`, extends `MOE_EXPERT_TAKEOVER_FAULT` to `2|shrink`/`3|release` and wires
-`MOE_EXPERT_CACHE_SELFTEST=1` with deterministic B1/B2/B3 byte-verified sub-tests.
-
-**Review findings fixed in flight.**  (1) `moe_cache_release_arena` freed each table's arena without
-`arena_bytes_delta`, leaving `g_arena_bytes`/the per-device mirror stale (the new B2 selftest showed
-`resident=0.1 MiB` with `tables=0`); the release loop now updates the accounting.  (2) The submitted selftest could
-register a synthetic table on a cache that already had live tables and orphan it; it now skips with an INFO line
-when `g_tables` is non-empty.  (3) Block placement: the submission named `0000`, `0001`+`0008`+`0012`, `0016`; the
-fold lands in `0000` (`mm.cu` repair outside `moe_cache_enabled()`, `mmvq.cu` pending-promise stand-down, and the
-`moe_cache_has_pending_promises()` declaration its callers need), `0012` (`moe-expert-cache.cu` promise funnel,
-repair/fusion/Meta-scoped pass-end/selftest and the `moe_cache_pass_end` declaration) and `0016` (`ggml-cuda.cu`
-pass guard carrying `cgraph`).  Closure stays 0; syntax 66 == ratchet; rung reconciliation 0 unexplained / 1 new
-env (`MOE_EXPERT_CACHE_SELFTEST`).  Docs: `DIAGNOSTIC.md` §1.2 updated/new rows; `INVARIANTS.md` r574;
-`CONTRIBUTORS.md` (@zhq445078388, PR #567, `register`); `patches/README.md` 261219.019; submission archived under
-`archive/work/fix-moe-cache-takeover-repair-promises-r565/`.
-
-**Verification on the r574 tree (gfx1201, ROCm 10.2).**  Whole-set `all` build rc 0; `validate-set.sh` PASS (strict
-21/21, tree `77b56e75…`, closure 0, syntax 66, credit OK, hub-header OK, Windows lints OK); `check-gen-docs.sh` OK;
-`check-shlib-symbols.sh` 16/16; `MOE_EXPERT_CACHE_SELFTEST=1 test-backend-ops -o ADD` **PASS** (`180/180`,
-`B1=PASS B2=PASS B3=PASS`, exit `tables=0 resident=0.0 MiB`); `gate-moe-promise.sh` **PASS** (`seq`: `broken=0
-repaired=0 stale=2256`, repeated prompt identical; `fault`: `broken=240 repaired=240`, `stale=0`, one text
-`c16ca3874bc2`); `gate-prefill-logits.sh` **PASS 0.000017 / 99.922 %**; `gate-host-expert-text.sh --quick`
-**PASS** (2/2 `337 chars sha=bed4f0c88454`); `gate-host-pool.sh` **61/61** (pool arms `83d058e8af9c`, tsplit
-`e8e834bc572a`); `gate-moe-residency-repro.sh` **PASS** (claim 8/8 `86b796d314e3`, rows-host 4/4, pressure/trigger
-agree, evictions 8962, acceptance 0.68836); `gate-meta-slot.sh` **PASS** (plain/fused/chain 568
-`50ef4385ff0b`, role control `a3165603391a` diverges); `test-backend-ops -o MUL_MAT_ID` **1617/1617** (ROCm0);
-`test-arg-parser` all tests OK; 3-GPU `-sm tensor` `MOE_EXPERT_TAKEOVER_FAULT=0/2/3` one 595-char text
-`c16ca3874bc2` (`2/3`: `broken=repaired=718`); GPU journal clean.  Remote builds on gfx1100 (`fingon`) and gfx1151
-(`halo`) built the tree rc 0, ran `MOE_EXPERT_CACHE_SELFTEST=1` PASS (`B1/B2/B3`) and 35B-A3B host-expert
-`TAKEOVER_FAULT=0/2/3` one text `73 chars sha=86b7f9b5aa80` on both.
-
-**Records:** `patches/README.md` 261219.019; `INVARIANTS.md` r574; `DIAGNOSTIC.md` §1.2; `CONTRIBUTORS.md`
-(@zhq445078388, PR #567); `archive/work/fix-moe-cache-takeover-repair-promises-r565/` (README, AS-SUBMITTED patch,
-RESOLUTION); `release.json`.
-
-## 261219.018 (r573) -- release actions: tag v20-c4b6890f8-r573, delivery push, fork refresh (tip 555cd5804, tree afa8125a), PR #566 answered and closed, containers pending
-
-**What was published.**  The r573 fix/records commit `76af474020d6615e2edfab4293b883730571a14d` on delivery
-`main` (applied tree `afa8125ad6f5e2ac6a7a6c20522150be7c652f0c`, derived tip `555cd5804`, `validate-set.sh` PASS,
-20 official + 1 temporary = 21 default, 0 optional) carries `release.json` `release=v20-c4b6890f8-r573`
-(contributor PR #566 folded: H2D stage ring-slot tail padding and zeroing, blocks `0000` + `0001` + `0007` +
-`0012` + `0016`).  Annotated tag **`v20-c4b6890f8-r573`** (tag object `71e1b9dacb8268415108b168c0fcd15fe2dda958`)
-was placed on `76af4740` and pushed with `main` to `origin` (`github.com:stew675/llama-cpp-rdna-boosts`).
-`gh run list` immediately after showed `Release patch set` and both `Validate delivery set` runs (tag + main)
-in progress on `76af4740`.
-
-**Fork refresh.**  `scripts/fork-refresh.sh --push --yes --gates` at `.base` (`c4b6890f8`): strict 21/21 apply,
-applied tree `afa8125ad6f5e2ac6a7a6c20522150be7c652f0c` == `release.json`, deterministic tip `555cd5804` ==
-`.tip`; gates green (shlib 16/16, coherence, canonical prefill-logit 0.000017 / 99.922 %, GPU journal clean);
-force-with-lease replaced `e1115a4b2` on the personal fork (`rdna-boosts` only) and
-`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
-`555cd5804a0364d0416b0d15779740e77474645e`.
-
-**Pull request.**  PR #566 commented with the accepted fold, the block-placement correction, the two accuracy
-notes and the Linux gate results (`#issuecomment-7873109260`), then **closed** as integrated
-(`#issuecomment-7873109522`).  Submission archived under `archive/work/fix-h2d-stage-ring-slot-mmq-tail-r565/`.
-
-**Container images.**  `scripts/build-containers.sh --verify-only` immediately after the tag read **3/6 present**
-(moving tags now at `sha256:229c059e815d`; the versioned r573 tags and module coverage missing).  The off-host
-`radiance` watcher poll builds the release images off the tag; **re-run `scripts/build-containers.sh --verify-only`
-after the watcher finishes and confirm 6/6 r573 tags plus module coverage** (pending follow-up, same state as
-r569-r572).
-
-**Records:** `patches/README.md` 261219.017; `INVARIANTS.md` r573; `CONTRIBUTORS.md` (@zhq445078388, PR #566);
-`archive/work/fix-h2d-stage-ring-slot-mmq-tail-r565/`; `WORKLOG.md` 261219.017.
-
-## 261219.017 (r573) -- contributor PR #566 folded: H2D stage ring-slot tail padding and zeroing (blocks 0000 + 0001 + 0007 + 0012 + 0016)
-
-**What changed (no block added or renumbered; release `v20-c4b6890f8-r573`, base `c4b6890f8`, derived tip `555cd5804`,
-applied tree `afa8125ad6f5e2ac6a7a6c20522150be7c652f0c`, 20 official + 0300 temporary = 21 default, 0 optional).**
-PR #566 (`wip/fix-h2d-stage-ring-slot-mmq-tail-r565/`, @zhq445078388, patch SHA-256 `dadeaffc…`) was assessed as
-accurate on its core diagnosis and fix and folded.  A staged quantized device slice whose `ne[0] % MATRIX_ROW_PADDING != 0`
-(Flash-Next `ffn_down_exps`, `ne[0] = 640` split 256/384 under 2-device `-sm tensor`) has a target-device allocation
-larger than `ggml_nbytes`; the H2D ring slot and the scheduler's packed pipeline entries must reserve that padded
-size and **zero** its tail.  The fold adds `ggml_backend_meta_stage_tensor_alloc_size()` (block `0000`) and
-`sched_stage_tensor_alloc_size()` (block `0012`) querying the target device buffer type's `get_alloc_size`, threads
-`tail_zero = alloc_bytes - copy_bytes` through `stage_upload` / `stage_gather` (block `0012` iface, block `0016`
-`stage_chunk` field), zeroes it on the copy stream before the done event on every fill path (cache, pageable, plain
-H2D, pinned 2-D, 2-D compaction; blocks `0001` + `0012`), sizes the gather slot as `total + tail_zero` (block `0007`),
-and raises `H2D_STAGE_TAIL_RESERVE` and the `llama_context` slab transport unit from 512 B to 2048 B (blocks `0001` +
-`0000`).  This closes the stale-tail read under `moe_cache_pass_view` (where `src0c.buffer = nullptr` skips MMQ/MMVQ's
-compute-buffer padding clear) and the cross-entry overwrite when a packed pipeline entry's consumer clears its own
-padded tail.
-
-**Assessment / placement corrections.**  Core claims verified against the code and the submitted patch (7 files,
-+128/-44; all seven final files byte-identical to the PR patch on r572).  Submission named fold blocks
-`0000`/`0001`/`0012`/`0016`/`0019`; by current r572 line ownership two changed lines are block `0007`'s and the
-meta/hook call sites split across `0000`/`0007`/`0012`, so the fold lands in `0000`/`0001`/`0007`/`0012`/`0016` and
-`0019` is untouched.  Two accuracy notes: the ring slot already had 512 B internal slack from `h2d_stage_buffer`
-(adequate for the observed Q5_0/Q8_0 pads) so the necessary halves are the explicit tail zeroing and the per-entry /
-slab-unit reserve; and on this Linux box the reporter's collapse did not reproduce — `Qwen3.8-Flash-Next UD-IQ4_XS`
-2-GPU `-sm tensor -ncmoe 24 --moe-cache-mib 6144 -lme auto` read coherent 341-char greedy text
-`sha=760748e683b5` with 0 `"!!!!"` both pre- and post-fix, so the fix is carried on the audited path and the
-contributor's Windows 11 / 2x R9700 arms.
-
-**Verification on the r573 tree (gfx1201, ROCm 10.2).**  Whole-set `all` build rc 0 (`build-rocm`, UI=0);
-`validate-set.sh` PASS (strict 21/21, tree `afa8125ad6f5e2ac6a7a6c20522150be7c652f0c`, rung reconciliation 0
-unexplained / 0 new, closure **0**, syntax 66 == ratchet, credit OK, hub-header churn real code change in
-`common-context.cuh`, Windows portability/paths OK); `check-gen-docs.sh` OK; `check-shlib-symbols.sh` 16/16;
-canonical `gate-prefill-logits.sh` **PASS 0.000017 / 99.922 %**; `gate-host-expert-text.sh --quick` **PASS**
-(2/2 `337 chars sha=bed4f0c88454`, same as r572); `gate-stage-keepup.sh` **PASS** (A-D probe/decline/kill-switch/
-text, E layer-split stage-slot ownership, F per-device floor, G tensor-split in-place consume `set=234 served=234
-declined=0`, one text `e2dde701fc04`); `gate-host-pool.sh` **61/61**; `gate-fit-staging.sh` **PASS**;
-`gate-two-lane-prefill.sh` **15/15**; `test-backend-ops -o MUL_MAT_ID` **1617/1617**; `test-arg-parser` all tests
-OK; `check-gpu-faults.sh` clean since 12:54.  `fingon`/`halo` remote builds were not run: no arch-specific code
-changed (generic host staging/backend interface only).
-
-**Records:** `patches/README.md` 261219.017; `INVARIANTS.md` r573; `CONTRIBUTORS.md` (@zhq445078388, PR #566);
-`archive/work/fix-h2d-stage-ring-slot-mmq-tail-r565/` (README, AS-SUBMITTED patch, RESOLUTION); `release.json`.
-
-## 261219.016 (r572) -- release actions: tag v20-c4b6890f8-r572, delivery push, fork refresh (tip e1115a4b2, tree 75d32cb5), PRs #565/#569 answered and closed, containers pending
-
-**What was published.**  The r572 fix/records commit `4c95c51119c93165eecca80b1db1d758461c631d` on delivery
-`main` (applied tree `75d32cb512c6d5f911be12393eb900d9e73578d0`, derived tip `e1115a4b2`, `validate-set.sh` PASS,
-20 official + 1 temporary = 21 default, 0 optional) carries `release.json` `release=v20-c4b6890f8-r572`
-(contributor PRs #565 + #569 folded: WDDM local-budget clamp and `--fit` MoE slab headroom,
-blocks `0007` + `0012` + `0014`; HIP slab-inactive optional-allocation floor with `h2d_stage_bound` Linux widening
-and the OS-independent scheduler `pipe_n_host` reset, blocks `0001` + `0012` + `0019`).  Annotated tag
-**`v20-c4b6890f8-r572`** (tag object `d0ff72a9`) was placed on `4c95c511` and
-pushed with `main` to `origin` (`github.com:stew675/llama-cpp-rdna-boosts`).  CI: `Release patch set` completed
-**success**; `Validate delivery set` (tag + main) started on `4c95c511`.
-
-**Fork refresh.**  `scripts/fork-refresh.sh --push --yes --gates` at `.base` (`c4b6890f8`): strict 21/21 apply,
-applied tree `75d32cb512c6d5f911be12393eb900d9e73578d0` == `release.json`, deterministic tip `e1115a4b2` ==
-`.tip`; gates green (shlib 16/16, coherence, canonical prefill-logit 0.000017 / 99.922 %, GPU journal clean);
-force-with-lease replaced `1d1f91b7e` on the personal fork (`rdna-boosts` only) and
-`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
-`e1115a4b201ec267e2805f5b39e097b40a5bb0e9`.
-
-**Pull requests.**  Both PRs commented with the r572 fold, Linux widening, gates, and archived records, then
-**closed** as integrated: #565 comment `7872461704`, #569 comment `7872462245`.  Submissions archived under
-`archive/work/fix-fit-wddm-local-vmi-and-moe-slab-headroom-r565/` and
-`archive/work/fix-win32-optional-alloc-floor-and-slab-headroom-r565/`.
-
-**Container images.**  `scripts/build-containers.sh --verify-only` immediately after the tag read **3/6 present**
-(moving tags still at `sha256:4fe761726bf7`; the versioned r572 tags and module coverage missing).  The off-host
-`radiance` watcher poll builds the release images off the tag; **re-run `scripts/build-containers.sh --verify-only`
-after the watcher finishes and confirm 6/6 r572 tags plus module coverage** (pending follow-up, same state as
-r569-r571).
-
-**Records:** `patches/README.md` 261219.015; `INVARIANTS.md` r572; `CONTRIBUTORS.md` (@zhq445078388, PRs #565/#569);
-`ENVIRONMENT.md`/`DIAGNOSTIC.md` §1.3; `archive/work/fix-fit-wddm-local-vmi-and-moe-slab-headroom-r565/`;
-`archive/work/fix-win32-optional-alloc-floor-and-slab-headroom-r565/`; `WORKLOG.md` 261219.015.
-
-## 261219.015 (r572) -- contributor PRs #565 + #569 folded: WDDM local-budget clamp and `--fit` MoE slab headroom, plus the HIP slab-inactive optional-allocation floor widened to Linux
-
-**What changed (no block added or renumbered; release `v20-c4b6890f8-r572`, base `c4b6890f8`, derived tip
-`e1115a4b2`, applied tree `75d32cb512c6d5f911be12393eb900d9e73578d0`, 20 official + 0300 temporary = 21 default,
-0 optional).**  Two open contributor PRs by @zhq445078388 were assessed as accurate and folded into existing
-blocks by current line ownership; both preserve the contributor's Windows evidence and add a Linux-visible
-benefit.
-
-* **PR #565, folded into blocks `0007` + `0012` + `0014`.**  `wddm-mem.cu` (`0007` proc cache,
-  `wddm_local_vmi_avail()`; `0012` `wddm_free()` clamp and `(local-budget clamped)` log) clamps a discrete GPU's
-  Windows WDDM free figure to this process's `D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL` `Budget - CurrentUsage`; APUs and
-  `GGML_CUDA_WDDM_FREE=0` are unchanged.  `common/fit.cpp` (`0014`): `margin()` reserves the slab headroom floor on
-  every non-refused discrete GPU whenever any host experts exist; self-overflow MoE fits raise margins to the slab
-  headroom floor before sizing targets; Step 4 acceptance checks `fits_up_to(mem_cand, id)` over `jd <= id`.  The
-  PR body named `0001` + `0007` + `0014`; the current `wddm_free()` lines are block `0012`'s.  On Linux the fit fix
-  is live (slab default on): `llama-fit-params` Flash-Next 2-GPU `-c 32768` margins 1024 → 1664 MiB and targets
-  shifted (one more layer's experts overflow to host); Qwen4 `-ncmoe 18` ROCm0 margin 1024 → 1664 MiB, ROCm1
-  unchanged 4307 MiB.  The WDDM clamp has no Linux analogue: Linux `hipMemGetInfo()` already reflects another
-  process's VRAM (measured 4 GiB holder: free 32 552 → 28 454 MiB from a second process).
-* **PR #569, folded into blocks `0001` + `0012` + `0019`, widened to Linux at review.**  `common-context.cuh`
-  (`0012`) makes `optional_alloc_within_free_cap()` take the incremental request and adds a slab-inactive
-  free-VRAM floor (`GGML_CUDA_OPTIONAL_ALLOC_MIN_FREE_MIB`, default 768 MiB, auto-raised by
-  `GGML_CUDA_LOW_FREE_MIB + 256` / `GGML_CUDA_MIN_FREE_MIB`, disabled by `0` or `GGML_CUDA_OPTIONAL_ALLOC_MAX_FREE_PCT=0`),
-  routing `fattn_stage_try_get`, `h2d_stage_buffer` and `h2d_scratch` through it; **the floor guard was widened
-  from `_WIN32 && GGML_USE_HIP` to `GGML_USE_HIP`** so Linux dense models, declined slabs and `GGML_CUDA_SLAB=0`
-  get the same fail-soft protection (verified on dense 4B with `GGML_CUDA_OPTIONAL_ALLOC_MIN_FREE_MIB=999999999`:
-  refusal line fires, same greedy text, run completes).  `h2d_scratch` is under the existing slab-active 50 % cap
-  on Linux too.  `ggml-cuda.cu` / `ggml-cuda-moe-cache-hooks.cu` (`0001`) align Windows unset/`=0` and use
-  `ggml_cuda_slab_configured()` on Linux, and **widened**: `ggml_backend_cuda_h2d_stage_bound()` now omits the
-  static worst-case H2D reserve on Linux too when the slab is inactive, so `GGML_CUDA_SLAB=0` no longer inflates
-  the `--fit` compute projection by +6144 MiB/GPU (measured 6625/8163 → 481/2019 MiB on Qwen4 Q8_0 `-ncmoe 18`;
-  slab headroom still follows configured: margins 1024/3667 vs 1664/4307).  `ggml-backend.cpp` (`0019`) resets
-  `sched->pipe_n_host = 0` at `ggml_backend_sched_pipe_begin()` entry (OS-independent; protects Linux slab-G4
-  refusals and consecutive wide graphs).  The PR body named `0001`/`0007`/`0012`/`0019`; all common-context hunks
-  are current block `0012` lines.
-
-**Docs / credit.**  `ENVIRONMENT.md` §1.3 adds `GGML_CUDA_OPTIONAL_ALLOC_MIN_FREE_MIB` and updates
-`GGML_CUDA_OPTIONAL_ALLOC_MAX_FREE_PCT` (HIP slab-inactive); `DIAGNOSTIC.md` §1.3 updates
-`GGML_CUDA_WDDM_FREE` with the local-budget clamp; `CONTRIBUTORS.md` adds PRs #565/#569 rows; `patches/README.md`
-261219.015 amendment + per-block notes; `INVARIANTS.md` r572; submissions archived under
-`archive/work/fix-fit-wddm-local-vmi-and-moe-slab-headroom-r565/` and
-`archive/work/fix-win32-optional-alloc-floor-and-slab-headroom-r565/` (`AS-SUBMITTED`, README, RESOLUTION).
-
-**Verification on the r572 tree (gfx1201, ROCm 10.2).**  Whole-set `all` build rc 0 (`build-rocm`, UI=0);
-`validate-set.sh` PASS (strict 21/21, checksums, tree `75d32cb512c6d5f911be12393eb900d9e73578d0`, rung
-reconciliation 0 unexplained/0 new, closure **0**, syntax 66 == ratchet, credit OK, hub-header churn OK, headers OK);
-`check-gen-docs.sh` ok; `check-shlib-symbols.sh` 16/16; `check-windows-portability.sh` OK;
-`check-windows-paths.sh` 6599 paths safe; coherence dense 4B `100 chars sha=1c5d32ac537d`; host-expert Qwen4 Q4_K_XL
-2-GPU `-sm layer`/`-sm tensor` pinned arms completed cleanly; `gate-host-pool.sh` **61/61**; `gate-stage-keepup.sh`
-**PASS** (A-D probe/decline/kill-switch/text, E layer-split stage-slot ownership, F per-device floor, G tensor-split
-in-place consume); `gate-fit-staging.sh` **PASS**; `gate-kv-window-split.sh` **PASS** (all arms + fit arms);
-`gate-two-lane-prefill.sh` **15/15**; `gate-host-expert-text.sh --quick` **PASS** (2/2 identical `337 chars
-sha=bed4f0c88454`, GPU journal clean); canonical `gate-prefill-logits.sh` **PASS 0.000017 / 99.922 %** (GPU journal
-clean); Windows checks: `wddm-mem.cu` Linux full-TU `-E -P` stream byte-identical old vs new (sha256
-`1acdebeb3866c34a…`), Windows-target parses: `ggml-cuda-moe-cache-hooks.cu` rc 0, `ggml-cuda.cu` only the two
-pre-existing `_putenv_s` errors, `wddm-mem.cu` rc 0 with minimal Windows stubs.  The contributors' Windows 11 /
-2x R9700 arms remain theirs.  `ggml_cuda_slab_active` on Linux dense models is false (slab armed only for
-host-expert models), which is why the widened floor and H2D-bound omission are live Linux paths.
-
-**Remotes.**  `fingon` (gfx1100) and `halo` (gfx1151) were at r571; remote builds were not run for this fold (no
-arch-specific kernel changed; primary gfx1201 build/gates above plus arch-independent host/scheduler code).
-
-**Records:** `patches/README.md` 261219.015; `INVARIANTS.md` r572; `CONTRIBUTORS.md` (@zhq445078388, PRs #565/#569);
-`ENVIRONMENT.md`/`DIAGNOSTIC.md` §1.3; `archive/work/fix-fit-wddm-local-vmi-and-moe-slab-headroom-r565/`;
-`archive/work/fix-win32-optional-alloc-floor-and-slab-headroom-r565/`; `release.json`.
-
-## 261219.012 (r570) -- release actions: tag v20-c4b6890f8-r570, delivery push, fork refresh (tip f6ca9b9bc, tree e3d4153f), CI green, issue #563 answered and closed, containers pending
-
-**What was published.**  The r570 resolution commit `87bce03e73e0d2c627848c22fe33dc46a26d646d` on delivery `main`
-(applied tree `e3d4153f20f38859f750bf3fcd5cfca28300a884`, derived tip `f6ca9b9bc`, `validate-set.sh` PASS, 20
-official + 1 temporary = 21 default, 0 optional) carries `release.json` `release=v20-c4b6890f8-r570` (issue #563:
-RDNA2/no-bidirectional-P2P cross-device copies stage through host memory, block `0016`; staging pipeline declines
-a no-events backend so `GGML_CUDA_NO_PEER_COPY` no longer NULL-derefs in `stage_wait`, block `0000`).  Annotated
-tag **`v20-c4b6890f8-r570`** (tag object `3fdc82df`) was placed on `87bce03e` and pushed with `main` to `origin`
-(`github.com:stew675/llama-cpp-rdna-boosts`).  CI: `Release patch set` and both `Validate delivery set` runs
-(tag and main) completed **success**.
-
-**Fork refresh.**  `scripts/fork-refresh.sh --push --yes --gates` at `.base` (`c4b6890f8`): strict 21/21 apply,
-applied tree `e3d4153f20f38859f750bf3fcd5cfca28300a884` == `release.json`, deterministic tip
-`f6ca9b9bc46364d825dd81e4789c77eb75a5ac26` == `.tip`; gates green (shlib 16/16, coherence, canonical
-prefill-logit 0.000017 / 99.922 %, GPU journal clean); force-with-lease replaced `617e05cec` on the personal fork
-(`rdna-boosts` only) and `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
-`f6ca9b9bc46364d825dd81e4789c77eb75a5ac26`.
-
-**Gates and verification on the r570 tree.**  `validate-set.sh` PASS (strict 21/21, tree
-`e3d4153f...`, rung reconciliation 0 unexplained / 0 new, closure 0, syntax 66 == ratchet, Windows/header/hygiene
-OK, credit OK); `check-credit.sh` OK; `check-gen-docs.sh` OK; `check-shlib-symbols.sh` 16/16; canonical
-`gate-prefill-logits.sh` **PASS 0.000017 / 99.922 %**; GPU journal clean since 09:50 (the only fault in the boot
-journal is the pre-session 05:07 one recorded at r568); whole-set `all` build rc 0 (build-rocm, UI=0).  Text arms:
-dense 4B `634 chars sha=56c8c4e51a4c`, Qwen4-35B-A3B Q4_K_XL 2-GPU `-sm layer` and `-sm tensor` both `593 chars
-sha=b1d6f73e511b` (all == r569); fixed `build-nopeer` repro now exit 0 with the `pipeline staging off` line and the
-same `94 chars sha=6eb2f35ba14d` as the default staged arm (pre-fix was exit 139).  The gfx1036 `ggml-cuda-slab.cu`
-and `ggml-backend.cpp` objects compile.
-
-**Issue #563.**  Reply `#issuecomment-7870477451` posted (no em dashes; text saved at
-`archive/work/issue-563-rdna2-image-hang/ISSUE-REPLY-r570.md`) covering the RDNA2 host-staged copy fix, the
-NO_PEER_COPY pipeline event guard, the r570 tag/fork, and the container image queue note; **issue #563 closed** as
-completed.
-
-**Container images.**  `scripts/build-containers.sh --verify-only` at 10:20 and 10:24 read **3/6 present** (moving
-tags still `sha256:5a9cff71e1f8`; the versioned r570 tags and module coverage missing).  The off-host `radiance`
-watcher was still building the r569 images (maintainer report: about 45 minutes remaining), so the r570 build is
-queued behind it; **re-run `scripts/build-containers.sh --verify-only` after the watcher finishes and confirm 6/6
-r570 tags + module coverage** (owes follow-up, same state r569 recorded at 261219.009).
-## 261219.014 (r571) -- release actions: tag v20-c4b6890f8-r571, delivery push, fork refresh (tip 1d1f91b7e, tree 312ccaf052), issue #571 answered and closed, containers pending
-
-**What was published.**  The r571 fix commit `f5721a2b` on delivery `main` (parent r570 release-actions
-`938893a6`; applied tree `312ccaf052aca3db9f02d2196ac2926846e019f1`, derived tip `1d1f91b7e`, `validate-set.sh`
-PASS, 20 official + 0300 temporary = 21 default, 0 optional) carries `release.json`
-`release=v20-c4b6890f8-r571` (issue #571: delivery-only ggml API declarations moved out of the hub header
-`ggml.h` into narrow feature headers, the hub-header churn check, and all delivery-caused compile warnings
-removed).  Annotated tag **`v20-c4b6890f8-r571`** was placed on `f5721a2b` and pushed with `main` to `origin`
-(`github.com:stew675/llama-cpp-rdna-boosts`).  CI: `Release patch set` completed success; `Validate delivery
-set` runs started on `f5721a2b`.
-
-**Fork refresh.**  `scripts/fork-refresh.sh --push --yes --gates` at `.base` (`c4b6890f8`): strict 21/21 apply,
-applied tree `312ccaf052aca3db9f02d2196ac2926846e019f1` == `release.json`, deterministic tip
-`1d1f91b7e` == `.tip`; gates green (shlib 16/16, coherence, canonical prefill-logit 0.000017 / 99.922 %, GPU
-journal clean); force-with-lease replaced `f6ca9b9bc` on the personal fork (`rdna-boosts` only) and
-`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
-`1d1f91b7ee78382c947d0da679893d597873a833`.
-
-**Issue #571.**  Reply `#issuecomment-7870700711` posted (plain ASCII, no em dashes; saved at
-`archive/work/issue-571-hub-header-churn/ISSUE-REPLY.md`) covering the four narrow headers, the 259 -> 1/2/1/1
-object fan-out, the new `check-hub-header-churn.py` validate-set check, the warning cleanup, and the release
-verification; **issue #571 closed** as completed.  Campaign record at
-`archive/work/issue-571-hub-header-churn/`.
-
-**Container images.**  `scripts/build-containers.sh --verify-only` immediately after the tag read **3/6 present**
-(moving tags still at `sha256:5a9cff71e1f8`; the versioned r571 tags and module coverage missing).  The off-host
-`radiance` watcher was still working through the r569/r570 queue; **re-run `scripts/build-containers.sh
---verify-only` after the watcher finishes and confirm 6/6 r571 tags plus module coverage** (pending follow-up,
-same state r569/r570 recorded).
-
-**Records:** `patches/README.md` 261219.013; `INVARIANTS.md` r571; `MANIFESTS.md` check 13; `CONTRIBUTORS.md`
-(@noctrex); `archive/work/issue-571-hub-header-churn/`; `scripts/check-hub-header-churn.py`; `WORKLOG.md`
-261219.013 (the fix/verification entry).
-
-## 261219.013 (r571) -- issue #571: delivery-only ggml API declarations moved out of the hub header (`ggml.h`) into narrow feature headers; all delivery-caused compile warnings removed
-
-**What changed (no block added or renumbered; release `v20-c4b6890f8-r571`, base `c4b6890f8`, derived tip
-`1d1f91b7e`, applied tree `312ccaf052aca3db9f02d2196ac2926846e019f1`, 20 official + 0300 temporary = 21 default).**
-* **Hub-header placement (issue #571, blocks `0000` + `0003` + `0007` + `0012`).**  The 25 delivery-only
-  function declarations were moved verbatim out of `ggml/include/ggml.h` into four narrow headers that
-  `ggml.h` does not include: `ggml-meta.h` (3 meta/seqpar collectives), `ggml-ext.h` (5 FA/graph/mul_mat
-  extensions), `ggml-hc.h` (3 hc mixer constructors/setters) and `ggml-qsa.h` (14 QSA/KV-pool/indexer
-  functions), added to `GGML_PUBLIC_HEADERS`.  Only the macros (`GGML_MAX_SRC 12` and the three
-  `GGML_FA_EXT_SRC_KQ_DERIVED_*` slots), the `GGML_OP_*` enum slots and the GDN declaration wording remain in
-  `ggml.h`.  The callers include the header they need (`ggml.c`, `llama-context.cpp`, `llama-graph.cpp`,
-  `llama-kv-region.cpp`, `llama-memory-hybrid-idx.cpp`, `models/qwen4exp.cpp`, `models/dflash2.cpp`, `fattn.cu`,
-  `test-backend-ops.cpp`, `test-backend-meta-plan.cpp`).  Four `patches/FILE-SET-RETIREMENTS.tsv` rows scoped to
-  `v20-c4b6890f8-r570` record the deliberate `ggml.h` shrink (content moved, not retired).
-* **New re-cut check.**  `scripts/check-hub-header-churn.py` (validate-set check 13, `--self-test` included)
-  reconstructs the hub headers (`ggml.h`, `ggml-backend.h`, `llama.h`, `common.cuh`, `common-context.cuh`,
-  `fattn-common.cuh`, `fattn-rdna.cuh`, `vecdotq.cuh`, `mm.cuh`, `mmq-vec-dot.cuh`) from the previous release
-  tag and from the working patch set on `release.json.base`, and FAILS a comment/whitespace-only change (equal
-  normalized token stream); a real code change is reported and allowed, `--strict` fails any change.  It is
-  wired into `validate-set.sh` after the rung reconciliation.
-* **Compile-warning cleanup across the touch sites (blocks `0000`/`0003`/`0004`/`0007`/`0008`/`0010`/`0012`/
-  `0013`/`0014`/`0015`/`0016`/`0019`/`0300`).**  Missing appended interface fields named explicitly in
-  Meta/CPU/RPC backend and test initializers (`mem_pool_separate`, `moe_cache_pass_view`); deprecated
-  `ggml_flash_attn_ext_has_indexed_bias` -> `ggml_flash_attn_ext_bias_is_indexed` in `fattn-tile.cu`;
-  `CUDA_CHECK(cudaMemGetInfo(...))` in `mm.cu`; literal `%%` in the `ggml-cuda.cu` all-reduce INFO line;
-  duplicate `static` removed in `fusion-predicates.cuh`; unused `kiB`/`MiB`/`GiB` constants removed from
-  `llama-expert-gtt.cpp`/`llama-expert-tier.cpp`; `llama-kv-region.cpp`'s `snprintf` consumes `cost.text`
-  through its own `%s`; the second `decode()` path drops the unused `layer_inp_read`/`nextn_read` locals; and
-  `tests/test-mtp-draft-vocab.cpp` now uses `llama_batch_ext_init`/`llama_batch_ext_set_embd_state`/
-  `llama_process`/`llama_batch_ext_free` instead of the deprecated `llama_batch_init`/`llama_decode`/
-  `llama_batch_free`.
-
-**Reproduction and measurement.**  On the r569 tree `archive/work/fa-tu-decoupling/tools/rebuild-matrix.sh`
-(`ggml-hip` target, gfx1201) read `ggml.h` **259 objects (100 FA instances)**; the new headers read
-`ggml-meta.h` **1**, `ggml-ext.h` **2**, `ggml-hc.h` **1**, `ggml-qsa.h` **1** object (plus their call-site TUs
-in `llama`), so a feature-declaration recut no longer touches the whole tree.  `check-hub-header-churn.py`
-against `v20-c4b6890f8-r570` reports `ggml.h: 0 token(s) added, 684 removed` (code change, no cosmetic churn);
-a synthetic comment/whitespace edit is classified COSMETIC by `--self-test`.
-
-**Verification (tree `312ccaf052aca3db9f02d2196ac2926846e019f1`, derived tip `1d1f91b7e`).**  Clean no-cache
-whole-set `all` build (`CCACHE_DISABLE=1 cmake --build build-rocm --clean-first -j 16`) **rc 0, 0 compiler
-warnings** (13 `ld.lld` loop-unroll device-codegen notices remain); `validate-set.sh` **PASS** (strict 21/21,
-applied tree `312ccaf052`, checksums/counts, 4 rung rows explained 0 unexplained, hub-header churn OK, closure
-0, syntax 66 <= ratchet 76, macro-brace clean, credit 0 debt); `check-offline-tests.sh` **PASS** (4
-environment-exempt tests, 1 stale-cache refresh); canonical `gate-prefill-logits.sh` **PASS 0.000017 /
-99.922 %** (base 10.2); coherence dense 4B `111 chars sha=7e6229b260f6` (long-standing anchor), Qwen4-35B-A3B
-UD-Q4_K_XL 2-GPU `-sm layer` `307 chars sha=ec06c5216387`; `check-shlib-symbols.sh` 16/16 resolved;
-`check-gen-docs.sh` OK; `check-windows-paths.sh` safe (6597 paths); GPU journal clean; `make-release.sh`
-derived tip/tree from a fresh apply at `c4b6890f8`.
-
-**Records:** `patches/README.md` 261219.013 (+ per-block r571 notes); `INVARIANTS.md` r571; `MANIFESTS.md`
-check 13 paragraph; `AGENTS.md` verification row; `scripts/README.md`;
-`patches/FILE-SET-RETIREMENTS.tsv`; `scripts/check-hub-header-churn.py`; `CONTRIBUTORS.md` (@noctrex).
-
-## 261219.011 (r570) -- issue #563: RDNA2 cross-device slab copies stage through host memory, and the staging pipeline declines a no-events backend (`GGML_CUDA_NO_PEER_COPY`)
-
-**What changed (blocks `0000` + `0016`; no block added or renumbered).**
-* **Block `0016` (`ggml/src/ggml-cuda/ggml-cuda-slab.cu`).**  `ggml_cuda_peer_copy_must_stage()` stages a
-  cross-device copy through the existing pinned-host `ggml_cuda_peer_copy_staged()` path when either physical
-  endpoint is RDNA2 (`GGML_CUDA_CC_IS_RDNA2`) or the runtime answers `cudaDeviceCanAccessPeer` false in either
-  direction; `ggml_cuda_slab_peer_copy_ok()` calls it before its slab grant scan and logs one `-lv 4` line per
-  physical pair.  Same-device and invalid-ordinal calls fall through to the existing grant logic (the VMM
-  selftest's same-device / freed-region arms unchanged).  Issue #563: the reporter's two-card `gfx1030` box wedged
-  SDMA (`ring sdma3 timeout`, SMU `No response`) during the first warmup forward, while their
-  `-DGGML_CUDA_NO_PEER_COPY=ON` build reached `listening` on the same model.  A successful VMM grant is not proof
-  that a raw `cudaMemcpyPeerAsync` can complete on RDNA2.
-* **Block `0000` (`ggml/src/ggml-backend.cpp`).**  `ggml_backend_sched_new()`'s pipeline capability check now also
-  requires `props.caps.events` on every staging backend.  `GGML_CUDA_NO_PEER_COPY` sets `caps.events = false` and
-  its `event_new` returns null; the old check left `pipe_on` true and the first staged split passed a NULL event
-  to `ggml_backend_cuda_stage_wait` (the reporter's segfault log).  The pipeline now declines with an INFO line
-  naming the cause and the split takes the whole-split upload.
-
-**Reproduction and verification.**  Pre-fix r569 `build-nopeer` (`-DGGML_CUDA_NO_PEER_COPY=ON`): Qwen4-35B-A3B
-UD-Q4_K_XL, 1 GPU, `-ncmoe 20`, `MOE_EXPERT_PREFILL_IN_PLACE=0 GGML_SCHED_DEVGATHER=0`, 5237-token prompt + `-lv 4`
--> exit 139 (SIGSEGV) in `ggml_backend_cuda_stage_wait` via `sched_pipe_issue`/`sched_pipe_begin`; after the
-guard -> exit 0, `-lv 4` line `pipeline staging off: ROCm0 reports no event support`, and the `-n 16` greedy arm
-completes (94 chars sha=`6eb2f35ba14d`).  Default build (build-rocm) text arms unchanged from r569: dense 4B
-`634 chars sha=56c8c4e51a4c`, Qwen4 Q4_K_XL 2-GPU `-sm layer` and `-sm tensor` both `593 chars
-sha=b1d6f73e511b` (pinned `MOE_EXPERT_HEATMAP=load ROCBLAS_USE_HIPBLASLT=0`).  Canonical
-`gate-prefill-logits.sh`: **PASS 0.000017 / 99.922 %**, GPU journal clean.  the gfx1036 `ggml-cuda-slab.cu` and
-`ggml-backend.cpp` objects compile (the full target link was not waited for).  RDNA2 two-card hardware is not present on this box; the reporter's
-NO_PEER_COPY observation is the RDNA2 evidence.  Gates and release actions recorded in 261219.012.
-
-**Records:** `patches/README.md` 261219.011 (blocks `0000`/`0016` amendment notes), `INVARIANTS.md` r570,
-`CONTRIBUTORS.md` (@kyylvisa, issue #563), `archive/work/issue-563-rdna2-image-hang/` (moved from `wip/`),
-`wip/CAMPAIGNS.md`.
-
-## 261219.010 -- HIGH-SPEED.md: the opt-in lossy high-speed one-liner and table
-
-**Docs-only (no patch, `release.json` or gate changed).**  Added [`HIGH-SPEED.md`](HIGH-SPEED.md) for users who
-want maximum benchmark numbers and accept changed numerics: it opens with the repo's purpose and its
-numeric-fidelity-over-speed default contract, explains that every lossy path is strictly opt-in, then gives a
-copy-paste one-liner (`GGML_CUDA_ALLREDUCE=q8ce LLAMA_SEQPAR_GATHER_BF16=1 GGML_CUDA_MMB_BF16_LEGACY=1
-GGML_CUDA_MMB_FP8=1 GGML_CUDA_MMB_I8=1 GGML_CUDA_MOE_KQ_F16=1 GGML_CUDA_MOE_KQ_F16_IQ=1 GGML_CUDA_MMB_HC16=1`)
-and a two-column table of each option with a <= 20-word description, plus the arch/pin notes and the legacy lossy
-switches deliberately omitted because they are slower than the current exact defaults or A/B-only
-(`GGML_CUDA_MMB_DENSE=1`, `GGML_CUDA_MMB_ROUTED=1`, `LLAMA_HC_GATEMIX=2`, `GGML_CUDA_MMB_BF16_DENSE=1`).
-Linked from `README.md` (default-on note and "What to read next").  No gates owed (docs-only).
-
-## 261219.009 (r569) -- release actions: tag v20-c4b6890f8-r569, delivery push, fork refresh (tip 617e05cec, tree 416d7fdd), CI green, issue #558 A5 summary + closed, campaign archived
-
-**What was published.**  The r569 resolution commit `f7469e21d1bfd176f7557f54c8460f5f00944297` on delivery `main`
-(applied tree `416d7fddd6d26a52b2faab1138f8a5f9c68ac614`, derived tip `617e05cec`, `validate-set.sh` PASS, 20
-official + 1 temporary = 21 default, 0 optional) carries `release.json` `release=v20-c4b6890f8-r569` (A5 exact
-F32 seqpar gather wire default ON, Qwen4 full-batch MMB dispatch hint, blocks `0000` + `0006` + `0012`).  Annotated
-tag **`v20-c4b6890f8-r569`** (tag object `866d4feb`) was placed on `f7469e21` and pushed with `main` to `origin`
-(`github.com:stew675/llama-cpp-rdna-boosts`).  CI: `Release patch set` and both `Validate delivery set` runs
-(tag and main) completed **success**.
-
-**Fork refresh.**  `scripts/fork-refresh.sh --push --yes --gates` at `.base` (`c4b6890f8`): strict 21/21 apply,
-applied tree `416d7fddd6d26a52b2faab1138f8a5f9c68ac614` == `release.json`, deterministic tip
-`617e05cecb465a473fd8eb772573ed5fc860f52f` == `.tip`; gates green (shlib 16/16, canonical prefill-logit 0.000017 /
-99.922 %, GPU journal clean); force-with-lease replaced `2601c33a0` on the personal fork (`rdna-boosts` only) and
-`gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
-`617e05cecb465a473fd8eb772573ed5fc860f52f`.
-
-**Container images.**  `scripts/build-containers.sh --verify-only` at 09:13 and 09:14 read **3/6 present** (the
-versioned r569 tags missing; moving tags still point at r568 `sha256:5a9cff71e1f8`) — the off-host `radiance`
-watcher image build was still pending when the session moved on per the maintainer; **re-run
-`scripts/build-containers.sh --verify-only` after the watcher finishes and confirm 6/6 r569 tags + module
-coverage**.
-
-**Issue #558.**  A5 summary comment `#issuecomment-7869477325` posted (exact F32 seqpar default + matrix, Qwen4
-full-batch MMB dispatch hint, per-site BF16 exploration declined, performance numbers, gates, release/fork tip,
-container verification pending, campaign archive path) and **issue #558 closed** as completed (all Tier A items
-A1-A8 resolved).  Remaining `TODO` #474 items are policy/record work only.
-
-**Campaign archived.**  `wip/correctness-audit-2026-12-15/` moved whole to
-`archive/work/correctness-audit-2026-12-15/` (with its resolution records, checkpoints, handover and logs),
-references updated throughout the records, and the active row removed from `wip/CAMPAIGNS.md` (an ARCHIVED note
-added at the top).  The exact-wire overlap campaign `wip/seqpar-gather-overlap/` stays open as the follow-up
-scoping note; `TODO` #474 stays open for the remaining policy/record items.
-
-## 261219.008 (r569) -- correctness audit A5 resolved: exact F32 seqpar gather wire default ON (bit-identical to seqpar off), Qwen4 full-batch MMB dispatch hint
-
-**Local release tree ready for maintainer sign-off; no delivery commit/tag/push, fork refresh, container publish or issue #558 comment yet.**  A5 (`LLAMA_SEQPAR`) was the sole remaining Tier A audit item.  Blocks amended: `0012` (`src/models/qwen4exp.cpp`: exact F32 gather wire default ON — `LLAMA_SEQPAR_GATHER_BF16=1` stays the opt-in lossy A/B arm with `GGML_SEQPAR_GATHER_ROUND=1` its round-only control; shared-expert gate marked with the full token count under seqpar), `0000` (`ggml_mul_mat_set_full_tokens` API storing the full batch token count in `op_params[2]`; unmarked/OFF graphs unchanged), `0006` (`ggml_cuda_mmb_supported_mm` reads the hint for its token-count floors while shape/grid keep the local slice).  New `release.json` is **`v20-c4b6890f8-r569`** (base `c4b6890f8`, derived tip `617e05cec`, tree `416d7fddd6d26a52b2faab1138f8a5f9c68ac614`; local working chain tip `08065618b`); `validate-set.sh` PASS.
-
-**Exactness matrix** (default F32 wire vs pre-change r568 `LLAMA_SEQPAR=0` bases; Flash-Next GSQ-IQ3_XXS 2x gfx1201 ROCm 10.2 `MOE_EXPERT_HEATMAP=load ROCBLAS_USE_HIPBLASLT=0 -sm tensor -ncmoe 47 -ot per_layer_token_embd.*=CPU`, plus noted): gate point -0.000000 / 100.000 %; ub1024/2048/4096 -0.000000 / 100.000 %; ub2048 ctx2048 ch10 0.000000 / 99.990 % (base top-tie, sha256 `826b56e7…` unchanged); 3 devices -0.000000 / 100.000 %; `LLAMA_SEQPAR_RS=0` -0.000000 / 100.000 %; `-sm relaxed-tensor` -0.000000 / 100.000 %; `GGML_CUDA_ALLREDUCE=ce` -0.000000 / 100.000 %; GSQ-RCO-IQ3_S/IQ4_NL PROJFIX/STEW675-IQ4_NL 100.000/100.000/99.961 % (base top-tie); Qwen4-35B-A3B UD-Q4_K_XL ub512/1024/2048, UD-IQ4_XS, Q8_0 3 dev all 0.000000 / 100.000 %.  Greedy text: Flash-Next OFF = F32 default `91ef8940d66e` (BF16 `80e0fa129344`), Qwen4 UD-Q4_K_XL OFF = F32 default `f6dca7b22ebd`.  **Qwen4 divergence found and fixed:** UD-Q4_K_XL/UD-IQ4_XS/Q8_0 read 0.020393 / 94.608 %, 0.023367 / 94.902 %, 0.021819 / 93.971 % at ub512 because the F32 shared-expert gate (`ffn_gate_inp_shexp`) crossed the MMB `min_t` 512 floor on the token-local `T/n` slice (`GGML_CUDA_MMB_MIN_T=256` restored 0.000000; `GGML_CUDA_MMB_TINY_M=0` OFF read 0.020393; `GGML_CUDA_MMB_Q80_I8=0` OFF -0.000000); the full-token hint fixes the whole class.  Per-site BF16 wire explored and declined (attention-only 0.012924, FFN-only 0.012326, both 0.012732 KLD).
-
-**Performance** (interleaved, `llama-bench -n 0 -b 4096 -ub 4096 -r 2`): F32 default +8.8-9.0 % over OFF on 2 devices at p8192/p31500 (auto and ce), +4.3-5.4 % on 3, and 4.1-4.8 % (2 dev) / 7.1-7.3 % (3 dev) below the lossy BF16 arm; `llama-batched-bench -npl 1,4,8` prefill +5.4 / +11.0 / +11.4 % with decode flat.  The ~4 % is PCIe link bytes (96 gathers/ubatch x `[2560,T]` F32 ~2.0 GiB/rank at ub4096; raw peer copy 14/27 GB/s one-way/bidirectional); PEER/direct-copy declined (r165 decode host cost), structural byte ideas documented; new campaign `wip/seqpar-gather-overlap/` opened for the exact compute/DMA overlap route.
-
-**Gates**: `scripts/gate-seqpar.sh` re-cut PASS (default exact F32 arm -0.000000 / 100.000 %, opt-in BF16 0.012732 / 96.461 % == round-only control, ON text == OFF text, census non-vacuous, inertness/floor/relaxed arms, GPU faults clean; `A5-final-261219.log`); `gate-prefill-logits.sh` canonical 0.000017 / 99.922 % PASS + all A5 matrix points; whole-set `all` build rc 0; `validate-set.sh` PASS; `check-rung-file-sets.py --old v20-c4b6890f8-r568` 0 unexplained; `check-block-closure.py` 0; `check-block-syntax.py` 66 == ratchet; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `check-gpu-faults.sh` clean.  Comm/meta gather code not changed, so q8ce/module gates not owed.
-
-**Records:** `archive/work/correctness-audit-2026-12-15/RESOLUTION-A5.md`, `A5-CHECKPOINT.md`, `HANDOVER.md`, `README.md`, `A5-final-261219.log`, `A5-matrix-261219.txt`; `benchmarks/2026-12-19-seqpar-f32-exact.md`; `wip/seqpar-gather-overlap/README.md`; `MANIFESTS.md` gate 12; `ENVIRONMENT.md`/`DIAGNOSTIC.md` §21; `GREEDY-PURITY.md` §92/§125; `INVARIANTS.md` r569; `patches/README.md` 261219.008; `TODO.md` #474; `wip/CAMPAIGNS.md`.  **Issue #558 stays open** until A5 is released.
-
-## 261219.007 (r568) -- correctness audit A5 preparation: r568 baseline recorded; F32 gather wire is bit-identical to seqpar off on the gate point
-
-**Docs-only preparation; no delivery source, patch, release.json or container changed.**  A5 (`LLAMA_SEQPAR`) is
-the sole remaining Tier A item after A1/A2/A3/A4/A6/A7/A8.  Ran `./scripts/gate-seqpar.sh --record` on the r568
-tree (`22c63e23e9cc4595624eac1f8581c36ef3354720`, tip `2601c33a0`; raw log
-`archive/work/correctness-audit-2026-12-15/A5-baseline-261219.log`): **PASS rc 0**.  Model
-`Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS`, 2x R9700 gfx1201, ROCm 10.2, `MOE_EXPERT_HEATMAP=load
-ROCBLAS_USE_HIPBLASLT=0`, `-sm tensor -ncmoe 47 -ot per_layer_token_embd.*=CPU`: OFF text `91ef8940d66e`, ON
-default BF16 text `80e0fa129344`, relaxed-tensor == ON, inertness arms identical.  **Key finding (supersedes the
-r291/r485 numbers on the r568 exact-default chain):** F32 gather wire (`LLAMA_SEQPAR_GATHER_BF16=0`) vs
-`LLAMA_SEQPAR=0` base at the ub512 gate point is **-0.000000 / 100.000 %** (bit-identical), and `0.000000 /
-99.990 %` at ub2048/ctx2048/ch10; the shipped BF16 wire is **0.012732 / 96.461 %** (same-kernel `-ub 256` control
-0.010572 / 96.863 %, round-only control identical).  F32-wire ablations (`LLAMA_FUSED_HC_MIX=0`,
-`LLAMA_FUSED_DSV4_HC_PRE=0`/`POST=0`, `GGML_CUDA_MMB=0`, `GGML_CUDA_DISABLE_FUSION=1`, `LLAMA_SHEXP_FIRST=0`) all
-keep the bit-identical result.  Throughput on r568 (`llama-bench -n 0 -b 4096 -ub 4096`, interleaved, p31500):
-OFF 2238.2/2313.8, F32 2441.6/2477.5, BF16 2550.8/2554.9 t/s (p8192: OFF 2424.4/2460.2, F32 2639.9/2666.8, BF16
-2763.9/2774.6) — F32 is +8.1 % over OFF and ~3.8 % below the lossy BF16 arm.  Bases recorded in
-`~/.cache/rdna-boosts/gates/` (filenames/sha in `A5-CHECKPOINT.md` §2; do not re-record them on a candidate).
-
-**Prepared for next session:** `archive/work/correctness-audit-2026-12-15/A5-CHECKPOINT.md` (item, baseline, bases,
-throughput, likely resolution: F32 wire default ON in block 0012, keep BF16 as opt-in lossy arm, verify 2/3 devices
-ub512..4096/models/arches, recover/report the wire gap, re-cut `gate-seqpar.sh`, full gate/record list),
-`A5-baseline-261219.log`, `HANDOVER.md` continuation prompt, campaign `README.md`, `TODO.md` #474,
-`wip/CAMPAIGNS.md`.  **A5 remains open; issue #558 stays open; r568 release/tag/fork/containers untouched.**
-
-## 261219.006 (r568) -- release actions: tag v20-c4b6890f8-r568, delivery push, fork refresh (tip 2601c33a0, tree 22c63e23), containers verified 6/6, issue #558 A6 summary
-
-**What was published.**  The r568 fix/records commit `925a8145ed5927e98de12ec303e8c575b2d0d75f` on delivery `main`
-(applied tree `22c63e23e9cc4595624eac1f8581c36ef3354720`, derived tip `2601c33a0`, `validate-set.sh` PASS, 20
-official + 1 temporary = 21 default, 0 optional) carries `release.json` `release=v20-c4b6890f8-r568` (exact-order
-GSU1+GSU3 BF16 dense MMB in block `0006` + the block-`0000` load-time legacy hint).  Annotated tag
-**`v20-c4b6890f8-r568`** (tag object `82ff8f0b`) was placed on `925a8145` and pushed with `main` to `origin`
-(`github.com:stew675/llama-cpp-rdna-boosts`).  CI: `Release patch set` (50486450879) and both `Validate delivery
-set` runs (50486450820 for the tag, 50486449547 for main) completed **success**.
-
-**Fork refresh.**  `scripts/fork-refresh.sh --push --yes --gates` at `.base` (`c4b6890f8`): strict 21/21 apply,
-applied tree `22c63e23e9cc4595624eac1f8581c36ef3354720` == `release.json`, deterministic tip
-`2601c33a0a5ff1742ed2b531ec7c1c15dd319088` == `.tip`; gates green (shlib 16/16, coherence, canonical prefill-logit
-0.000017 / 99.922 %); force-with-lease replaced `a4a57ac91` on the personal fork and `gh api
-repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads
-`2601c33a0a5ff1742ed2b531ec7c1c15dd319088`.
-
-**Container images.**  The r567 watcher build succeeded at 05:03:44 (`attempt 2/3`, closing auto-filed issue
-#570), superseding the 03:52 missing-tag record in 261219.004.  The r568 watcher picked up the tag at 06:20:02
-and pushed at 06:32:05; `scripts/build-containers.sh --verify-only` then read **6/6 tags PRESENT** at moving-tag
-sha256 `5a9cff71e1f8`, module coverage covering all 11 image arches (`gfx1030 gfx1100 gfx1101 gfx1102 gfx1103
-gfx1150 gfx1151 gfx1152 gfx1153 gfx1200 gfx1201`) -- **OK: all 6 tags for v20-c4b6890f8-r568 resolve and every
-moving tag carries this release**.
-
-**Issue #558.**  A6 summary comment `#issuecomment-7866934236` posted covering the exact-order GSU1+GSU3 fix,
-the gate table (pinned 0.000000 / 99.992 %, hipBLASLt-on 0.000000 / 100.000 %, canonical 0.000017 / 99.922 %,
-legacy 0.011824 / 96.638 %, greedy/width/backend-ops/remote A8), the exactness-vs-WMMA performance analysis, the
-load-time stderr hint for `GGML_CUDA_MMB_BF16_LEGACY=1`, and the scope note that the exact BF16 dense mode is
-RDNA4-only while gfx1100/gfx1151 have the A7/A8 exact quantized dense/routed paths and keep generic BF16 dense
-opt-in.  Issue #558 stays **OPEN** while A5 (`LLAMA_SEQPAR`) remains open.
-
-## 261219.005 (r568) -- correctness audit A6 follow-up: load-time hint for the BF16 dense legacy arm; block 0000 amended, final r568 tree regenerated
-
-**What changed.**  `src/llama-model.cpp` (block `0000`; no block added/renumbered): at the end of
-`llama_model_base::load_tensors` (after a real load; `no_alloc` fit probes return before it), when
-`ROCBLAS_USE_HIPBLASLT=0` on an RDNA4 device and the model has >= 8 MiB of eligible BF16 dense MMB weights in a
-non-host device buffer (2-D BF16, `view_src == nullptr`, `K % 64 == 0`, `M >= 8`, `token_embd` skipped; Meta
-tensor-split devices unwrapped and the arch parsed from the backend description `(gfxNNNN)` token), print one
-`warn:` line to **stderr** with the tensor count/MiB (full 2-device Flash-Next pinned load: 340 tensors / 1449.4
-MiB), the exact-order default, `GGML_CUDA_MMB_BF16_LEGACY=1`, the measured pinned Flash-Next benefit (~3110 vs
-~2537 t/s: +23 % over exact, +45 % over pinned stock) and the fidelity cost (mean KLD ~0.0118 / same-top-p
-~96.6 % against the pinned stock chain, over the 0.005 / 98.0 % limits).  Silent when an arm is already chosen
-(`GGML_CUDA_MMB_BF16_LEGACY` set, `BF16_DENSE=0`), when `GGML_CUDA_MMB=0` or `GGML_CUDA_MMB_BF16W=0`, when
-hipBLASLt is not pinned off, when the eligible weights are not on a GPU (`-ngl 0`), on a model with no eligible
-BF16 dense weights or < 8 MiB, and on gfx1100/gfx1151.  Stderr rather than `LLAMA_LOG_WARN` is deliberate:
-`llama-cli`'s default verbosity (`LOG_LEVEL_ERROR`) filters library WARN, and this is the channel `common/arg.cpp`
-already uses for notices that must be visible without `-lv`.  Block `0006`'s commit message also gained the r568
-exact-order note.  Final delivery tree `22c63e23e9cc4595624eac1f8581c36ef3354720`, derived tip `2601c33a0`,
-`release.json` `v20-c4b6890f8-r568`.
-
-**Verified.**  Hint printed by `llama-cli` (default verbosity), `llama-perplexity` and `llama-server` on the
-Flash-Next pinned point; present on a 2-device `-sm tensor` Meta setup; absent on hipBLASLt unset/`=1`,
-`BF16_DENSE=0`, `BF16_LEGACY=0|1`, `GGML_CUDA_MMB=0`, `GGML_CUDA_MMB_BF16W=0`, `-ngl 0`, Qwen3.5-4B Q8_0 and
-both gfx11 remotes (`fingon`/`halo` synced + rebuilt, 0 hits).  No arithmetic change: pinned KLD **0.000000 /
-99.992 % PASS**; canonical **0.000017 / 99.922 % PASS**; greedy pinned local `638 chars sha=9bd5ee1fc23e`
-(extraction clean with the hint in the log); remotes gfx1100 `922 chars sha=29c25dbc361b` / gfx1151 `1026 chars
-sha=4166b4906a48` unchanged and remote A8 Q5_0 **-0.000005 / 100.000 % PASS** on both.  Whole-set `all` build rc
-0; `validate-set.sh` PASS (strict 21/21); rung reconciliation 0 unexplained / 4 new env reads (3 in block `0000`,
-`BF16_LEGACY` in block `0006`); closure 0; syntax 66 == ratchet; shlib 16/16; gen-docs OK; GPU journal clean for
-our windows (the only journal fault is the previous session's 05:07 `gsusel` probe).
-
-**Records:** `patches/README.md` 261219.005, `DIAGNOSTIC.md` §10.2, `ENVIRONMENT.md` §10.2, `INVARIANTS.md` r568,
-`README.md`, `MANIFESTS.md` gate 06, `GREEDY-PURITY.md` §44/§124, `TODO.md` #474,
-`benchmarks/2026-12-19-mmb-bf16-exact-order.md` §9, campaign `RESOLUTION-A6.md`/`A6-CHECKPOINT.md`/`HANDOVER.md`/
-`README.md`, `wip/CAMPAIGNS.md`.  **A5 (`LLAMA_SEQPAR`) remains open; issue #558 stays open.**
-
-## 261219.004 (r568, pending sign-off) -- correctness audit A6 resolved: exact-order GSU1+GSU3 BF16 dense MMB is bit-identical to the pinned chain; block 0006 amended and delivery tree regenerated locally
-
-**What A6 was.**  On RDNA4 with `ROCBLAS_USE_HIPBLASLT=0`, `GGML_CUDA_MMB_BF16_DENSE` routed qwen4exp's BF16 dense
-GEMMs to MMB's BF16 WMMA/tiny-M kernels, whose summation order differs from the pinned rocBLAS/TensileLite chain.
-Flash-Next GSQ-RCO-IQ3_S pinned baseline: default vs pinned stock (`BF16_DENSE=0`) **0.011824 / 96.638 % FAIL**;
-`TINY_BF16_XH=0` 0.012474 / 96.760 %; `TINY_M_BF16=0` 0.012710 / 96.817 %; any subset on MMB still ~0.012.
-
-**Fix (block `0006` amended, `ggml/src/ggml-cuda/mmb.cu` only; `mmb.cuh` unchanged; no block added or
-renumbered; block `0006` commit rewritten and later blocks replayed; patches/ and release.json regenerated
-locally, tree `799eb649e0413948021df022f75650e5aa17e15d`, derived tip `a8b632f9f`, release `v20-c4b6890f8-r568`).**
-The pinned path now uses exact-order FP32-FMA kernels: `mmb_bf16_exact_kernel` for the measured GSU1 order
-(cyclic StaggerU DepthU=8 blocks, sequential `fmaf`; 64x128 8x8 128-thread tile with 203 VGPR/no spills for
-large grids, 64x64 4x4 256-thread tile below `3*nsm` workgroups) and `mmb_bf16_exact_gsu3_kernel` for the measured
-GSU3 + PostGSU3 order (K blocks of 16 dealt by `block % 3`, `(p0+p1)+p2`).  Selection boundaries were measured
-in-process against rocBLAS (K=64..10240, M=1..140, N=33..4096): decline `T<=64`; `M>64` -> GSU1; `M==64 &&
-T<128` -> GSU1; `M<=64` otherwise `K>=768` -> GSU3, `K<768` -> GSU1 (K=512 GSU1 vs K=768 GSU3 confirmed; the
-`M=64, T=65..127` GSU1 window fixed a real boundary bug in the earlier candidate).  `GGML_CUDA_MMB_BF16_DENSE=0`
-remains stock; `GGML_CUDA_MMB_BF16_LEGACY=1` restores the old divergent WMMA/tiny arm (A/B only; `TINY_M_BF16`,
-`TINY_BF16_XH`, `SMALL_TILE`, `PRODUCER_BF16` still govern it).  The experimental `BF16_WMMA` and `BF16_DOT2`
-arms were removed from the delivery (record in `A6-exact-opt-wip.patch`).
-
-**Track 1 (fast lossy WMMA) closed with the ceiling measured.**  Any 16-term WMMA dot changes the FP32
-association (rotated WMMA 0.013540 / 96.565 %, `v_dot2_f32_bf16` 0.012987 / 96.597 %); a bit-exact WMMA use
-would have to put one product per 16-wide K dot (16x waste), and the old WMMA arm is only 1.23x faster than the
-exact kernel (3109.6 vs 2537.4 t/s), so that ceiling is ~13x slower than scalar FMA.  No feasible exact or
-error-corrected WMMA scheme exists; stopped track instead of churning.
-
-**Track 2 (exact FMA optimisation) — bit-identical throughout, standalone `diff=0` on the full 28-shape sweep.**
-The 8x8 64-accumulator 128-thread tile raised the large kernel from ~50-55 % to **63-70 % of the measured
-12.9 TMAC/s FP32 FMA peak** (`vfmapeek`; the earlier 11.6 figure was a scalarised loop); the 1:4 widen-ALU/FMA
-ratio caps a perfectly packed loop near 80 %, and panel load+barriers are ~3-7 %.  Rejected with measurements:
-32-acc layouts, `uint2` 4-K loads (spills), FP32/hybrid LDS (2x load instructions), double-buffering/prefetch
-(panel load ~3 %), BK16/BK64, 256-VGPR super-tiles, higher min-block limits.  Standalone new kernel is 1.27-1.75x
-faster than pinned rocBLAS across the model shapes.
-
-**Verification (final tree; delivery patches/release regenerated locally, NOT committed/tagged/pushed — sign-off
-owed).**  Pinned default vs pinned stock base `r336-pinned-stock.kld`: **0.000000 / 99.992 % PASS** with the
-candidate `.kld` **byte-identical** to the base (sha256 `9c06af09...`; stock-vs-stock `a6-self-pinned-stock.kld`
-also identical; the 99.992 % is the gate's uint16 base-quantization top-tie artifact).  hipBLASLt-on default vs
-r567 base **0.000000 / 100.000 % PASS**.  Legacy arms reproduce 0.011824 / 96.638 %, `TINY_M_BF16=0` 0.012710 /
-96.817 %, `TINY_BF16_XH=0` 0.012474 / 96.760 %.  Census 0 hipBLASLt-on / 160 exact lines pinned (80 gsu1 + 80
-gsu3) / 0 pinned `BF16_DENSE=0` / 0 exact + 80 old pinned legacy.  Greedy all four arms `638 chars
-sha=9bd5ee1fc23e`; width probe `P=4096 ub=2048` PASS maxdiff 0, hashes identical to stock; `test-backend-ops -o
-MUL_MAT` 3070/3071 (known `f16 n=2105344`); canonical `gate-prefill-logits.sh` **0.000017 / 99.922 % PASS**.
-Remotes `fingon` gfx1100 / `halo` gfx1151 source synced + rebuilt: A8 Q5_0 **-0.000005 / 100.000 % PASS**, greedy
-`922 29c25dbc361b` / `1026 4166b4906a48` unchanged.  Whole-set `all` build rc 0; `validate-set.sh` PASS (strict
-21/21, tree `799eb649...`); rung reconciliation 0 unexplained / 1 new (`GGML_CUDA_MMB_BF16_LEGACY`); closure 0;
-block syntax 66 == ratchet; shlib 16/16; gen-docs OK; final gate windows GPU-journal clean (the session's only
-journal fault was the standalone `gsusel` sweep probe at 05:07, buffer sized for M<=64 while walking M<=140;
-fixed and rerun, not a delivery binary).
-
-**Performance (pinned, prose 5246, `--lazy-mode off`, interleaved 2 rounds/4 runs each):** stock 2145.1 t/s,
-**exact default 2537.4 t/s (+18.3 % vs stock; +2.8 % over the r567 checkpoint exact 2467.1)**, old WMMA legacy
-3109.6 t/s (-18.4 % vs legacy — the exactness price of the scalar FMA roofline).
-
-**r567 container verify at 03:52 still FAILED 3/6 present** (r567 versioned tags missing, worker
-inspection/retry needed; no worker action taken here).  Records: `benchmarks/2026-12-19-mmb-bf16-exact-order.md`,
-`archive/work/correctness-audit-2026-12-15/RESOLUTION-A6.md`, `A6-CHECKPOINT.md`, `HANDOVER.md`, campaign `README.md`,
-`TODO.md` #474, `INVARIANTS.md` r568, `GREEDY-PURITY.md` §44 addendum/§124, `DIAGNOSTIC.md` §10.2,
-`ENVIRONMENT.md` §10.2, `MANIFESTS.md` gate 06, `patches/README.md` 261219.004, `wip/CAMPAIGNS.md`.
-**A5 (`LLAMA_SEQPAR`) remains open and untouched; issue #558 stays open.**
-
-**Amendment (261219.005):** the maintainer's decision kept exact-order GSU1+GSU3 as the default and
-`GGML_CUDA_MMB_BF16_LEGACY=1` as the documented faster-but-divergent A/B arm; the block-`0000` load-time stderr
-hint was added on the same r568 release, moving the final tree to `22c63e23e9cc4595624eac1f8581c36ef3354720`
-(derived tip `2601c33a0`).  See 261219.005.
-
-## 261219.003 (r567) -- correctness audit A6 baseline + redirected fix plan (exact-order BF16 dense MMB); r567 container verify still missing
-
-**A6 baseline (RDNA4 gfx1201, ROCm 10.2, Flash-Next GSQ-RCO-IQ3_S pinned point `--device 0,2 --sm tensor --ctx 8192
---chunks 3 --ub 4096 --extra \"-ncmoe 47 -lme 47 --load-mode dio\" --pin ROCBLAS_USE_HIPBLASLT=0`).**  Base recorded
-with `GGML_CUDA_MMB_BF16_DENSE=0` (pinned stock), PPL 2.7322, sha256 `9c06af09...`
-(`~/a6-probe/bases/r336-pinned-stock.kld`).  Default vs pinned stock **0.011824 / 96.638 % FAIL**;
-`GGML_CUDA_MMB_TINY_BF16_XH=0` 0.012474 / 96.760 %; `GGML_CUDA_MMB_TINY_M_BF16=0` 0.012710 / 96.817 %;
-`GGML_CUDA_MMB_PRODUCER_BF16=0` identical to default (0.011824 / 96.638 %).  Census `GGML_CUDA_MMB_LOG=1`: 0
-BF16 dense launches with hipBLASLt on, 80 (cap) pinned, 0 pinned + `BF16_DENSE=0`.  Greedy text (`code-python`,
-seed 42, temp 0, n=24): all three arms `638 chars sha=9bd5ee1fc23e`.  Any partial subset left on MMB still reads
-~0.012 KLD (skip router 0.012119; skip small-M 0.012282; skip hc mixer 0.012647; skip all 0.012978), so every BF16
-dense GEMM must match the pinned chain.
-
-**Redirected A6 fix (not a fallback).**  The pinned chain's arithmetic was measured: rocBLAS/TensileLite uses
-`MT64x32x8_SE_AMAS2...GSU1` (depthU=8, staggerU=32, staggerStrideShift=4, WGM=8) for the large-M shapes with FP32
-FMA on widened BF16 operands and a deterministic per-M-tile cyclic StaggerU order (`nb=K/8`, `P=largest power of
-two <= nb`, `offset_blocks=(tile & (P/16-1))*16`, blocks `(kb+offset_blocks)%nb`, sequential `j=0..7` inside each
-8-K block), verified bit-identical on all tested outputs/tiles (`M=512/10240 K=2560`, `M=320/512 K=10240`,
-`M=10240 K=320/640/1280`); small-M shapes (`M=1,4,24`) use `MT128x32x16_SE...GSU3` + `Cijk_S_PostGSU3`.
-`mmb_f2bf` matches `__float2bfloat16` (RNE) bit-for-bit on gfx1201.  Next session implements a tiled exact-order
-FP32-FMA BF16 dense kernel in block `0006` matching that order for large-M shapes, declining small-M GSU3 shapes
-to stock rocBLAS first (or emulating GSU3 later), keeping `BF16_DENSE=0` stock fallback and hipBLASLt-on default
-untouched; dual goal bit-identical/rounding-level exact and sustaining as much of the r336 pinned prefill gain as
-possible.  Full baseline/design/gates and the fresh-session prompt: `archive/work/correctness-audit-2026-12-15/A6-CHECKPOINT.md`
-and `HANDOVER.md`; campaign `README.md`, `TODO.md` #474, `wip/CAMPAIGNS.md` updated.  No delivery source, patch,
-release or delivery-contract file changed; docs-only checkpoint.
-
-**r567 container verification.**  `./scripts/build-containers.sh --verify-only` at 03:52 returned **FAILED — 3/6
-present**: `full-rocm-10.2-v20-c4b6890f8-r567` and `rocm-10.2-v20-c4b6890f8-r567` MISSING (manifest unknown), module
-coverage has no image to grade; moving tags still point at pre-r567 sha256 `8b5885bcffeb`.  Watcher picked up r567
-at 03:20; worker inspection/retry needed.
-
-## 261219.002 (r567) -- release actions: tag `v20-c4b6890f8-r567`, delivery push, fork re-cut (tip `a4a57ac91`, tree `0808beb8`), issue #558 A2 summary
-
-**What was published.**  The r567 fix/records commit `d023096807662b6716812e28908c1af462952ba0` on delivery `main`
-(applied tree `0808beb8a4b77cdc90955a557d5dc67ead85b4df`, `validate-set.sh` PASS, 20 official + 1 temporary = 21
-default, 0 optional, derived tip `a4a57ac91`) carries `release.json` `release=v20-c4b6890f8-r567`.  Annotated tag
-**`v20-c4b6890f8-r567`** (tag object `8662cd67`) was placed on `d0230968` and pushed with `main` to `origin`
-(`github.com:stew675/llama-cpp-rdna-boosts`).  The tag-triggered `Release patch set` (50470023897) and both
-`Validate delivery set` runs (50470023869, 50470023081) completed **success**.
-
-**Fork refresh.**  `scripts/fork-refresh.sh --push --yes --gates` at `.base` (`c4b6890f8`): strict 21/21 apply,
-applied tree `0808beb8a4b77cdc90955a557d5dc67ead85b4df` == `release.json`, deterministic tip
-`a4a57ac917a73be6b8d2a23ff45a9e7ff715aac6` == `.tip`; gates green (shlib 16/16, coherence, canonical prefill-logit
-0.000017 / 99.922 %); force-with-lease replaced `e93e0195d` on the personal fork, and `gh api
-repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads `a4a57ac917a73be6b8d2a23ff45a9e7ff715aac6`.
-
-**Container images.**  The r566 worker build finished after the 00:05 verify check (`watch.log`: `v20-c4b6890f8-r566
-pushed` at 00:08); that check had read 3/6 present while the versioned tags were still absent, and r566 was not
-re-verified after `release.json` moved to r567.  The `radiance` watcher picked up **r567** at 03:20 (`new release
-v20-c4b6890f8-r567 (last built: v20-c4b6890f8-r566); building (attempt 1/3)`) and is building the published ROCm
-10.2 `full` image; `scripts/build-containers.sh --verify-only` should be re-run once it finishes (immediate check at
-03:20 read 3/6 present, versioned r567 tags absent while building).
-
-**Issue #558.**  A2 summary comment `#issuecomment-7864556193` posted to the correctness-audit issue covering the
-r567 exact Q8_0-up fused hc mixer (blocks `0010` + `0012`), the 0.000000 / 100.000 % table across Qwen4
-UD-Q4_K_XL in-domain ub 8 layer/tensor, STEW675-IQ4_NL lowrank-320 and gfx1100/gfx1151, the `mix_op` HARD
-`gate-hc-fusions.sh` PASS both splits and `band320-rows-exact` census, the record-contradiction reconciliation,
-the performance table, the restore switches, the release checks, and the campaign status: A1, A2, A3, A4, A7 and A8
-resolved; A5 and A6 still open; issue #558 left open.
-
-Record: `WORKLOG.md` 261219.001-.002; `archive/work/correctness-audit-2026-12-15/RESOLUTION-A2.md`;
-`benchmarks/2026-12-19-hc-mix-q8-exact.md`; logs `~/gate-a2-local/logs/fork-refresh-r567.log`,
-`~/gate-a2-local/logs/issue558-r567.log`.
-
-## 261219.001 (r567) -- correctness audit A2 resolved: the Q8_0-up fused hc mixer made bit-identical to the chain and kept default ON (blocks `0010` + `0012`)
-
-**What was wrong.**  Item **A2** of `archive/work/correctness-audit-2026-12-15/AUDIT.md` / `AUDIT-r542.md`: the default-on
-Q8_0-up fused hyper-connection mixer (`LLAMA_FUSED_HC_MIX`) was its own arithmetic.  The pre-A2 Qwen4 UD-Q4_K_XL
-in-domain point at the only ubatch that reaches the fused band (`--ctx 2048 --chunks 8 --ub 8`) read **0.007951 /
-97.214 %** on 2-device `-sm layer` and **0.007472 / 97.617 %** on 3-device `-sm tensor` against the true chain
-(greedy 256 layer default `1019 a5a711bf8bbd` vs chain `1108 9cf3ea554a81`; tensor `927 b0ff1b1b318a` vs `971
-ddf47480161c`).  The audit's record contradiction is reconciled in the benchmark record: the **0.0226 / 93.9 %**
-row is the **Q8_0-up** class on UD-Q4_K_XL at wikitext `-c 512 -b 512 -ub 8 --chunks 64` on gfx1100; the
-**0.000000 / 100 %** "inject half" row is the **BF16-hc** class (GSQ-IQ3_XXS, BF16 hc weights/up, BF16 kernel
-family) at 20 × 512 wikitext `-sm tensor` — a different class, arm and point.  The BF16 mixer stays the
-rounding-level soft gate arm; the Q8_0-up row is superseded by the exact path.  `AUDIT.md` / `AUDIT-r542.md` are
-dated snapshots and were not rewritten.
-
-**What landed.**  Blocks `0010` + `0012`, no block added/renumbered:
-* **Block `0010` (`ggml/src/ggml-cuda/hc-mix.cu`, `ggml/src/ggml.c`, `ggml/include/ggml.h`).**
-  `hc_mix_down_dots_exact<NT, NW, BPR>` (shared by Q8_0-up and Q6_K-up) now uses the chain's per-arch
-  `mul_mat_vec_q_ksplit` nwarps (**RDNA4 long-K 1 / short-K 8, RDNA3_5 2, RDNA3_0 8**), gains an optional per-group
-  `y_v` finisher (one 32-row completion counter; one warp quantizes `silu(lo/hc)` for every token with
-  `hc_mix_quant_v_exact`'s arithmetic) and templates `BPR = 320` beside `256` (Flash-Next `hc_dim 10240`).
-  `hc_mix_up_collapse_q8_rows8` becomes `hc_mix_up_collapse_q8_exact<NT, QV, Q6K, BPR>` (BPR 8/10): at BPR 10
-  (lowrank 320) the chain's two-warp ksplit map is `x[a] = d[a] + (a < 2 ? d[8+a] : 0)` before the xor 16,8,4 /
-  xor 2,1 butterfly; BPR 8 (lowrank 256) is unchanged.  The exact Q8_0 path runs on the default fast shape
-  (lowrank 256/320, inject null or Q8_0, `up_rows && fuse && down_mt`, hc 4); the old Q8_0 A/B knobs
-  (`GGML_CUDA_HC_UP_ROWS=0`, `_UP_PRELOAD=0`, `_MIX_PREQ=0`, `_UP_FUSE=0`, `_DOWN_MT=0`) restore the previous
-  kernels for A/B evidence, and `LLAMA_FUSED_HC_MIX=0` is the chain fallback.  The up census adds
-  `band320-rows-exact`; `qv` stays lowrank-256 only (the lowrank-320 path uses the down-launch `y_v` finisher,
-  because computing v in every up block cost ~4-8 % decode).  `ggml.h`/`ggml.c` comments now claim exactness only for
-  the Q8_0-up/Q6_K-up mixers.
-* **Block `0012` (`src/models/qwen4exp.cpp`).** Comment-only: `build_hc_mix` records both exact fused mixers,
-  `LLAMA_FUSED_HC_MIX=0` the chain fallback for both and `LLAMA_HC_MIX_Q6K=0` for the Q6_K pair.
-
-**Verification (tree `0808beb8a4b77cdc90955a557d5dc67ead85b4df`, derived tip `a4a57ac91`).**  Qwen4-35B-A3B UD-Q4_K_XL
-in-domain (`--ctx 2048 --chunks 8 --ub 8`, base PPL 2.0112/2.0113) layer and tensor **-0.000000 / 100.000 % PASS**;
-Flash-Next STEW675-IQ4_NL lowrank-320 (`ctx 512`, ch 2, `ub 8`, base PPL 2.9821) **-0.000000 / 100.000 % PASS**;
-remotes `fingon` gfx1100 Q4_K_M **-0.000000 / 100.000 % PASS**, `halo` gfx1151 Q8_0 **0.000000 / 100.000 % PASS**.
-Greedy 256 default == chain on every arm: Qwen4 Q4_K_XL layer `1108 9cf3ea554a81`, tensor `971 ddf47480161c`;
-STEW675 layer `436 01e567764365`, tensor `438 f346d80be400` (pre-A2 mix was `438 f346d80be400` on layer); `fingon`
-`922 29c25dbc361b`; `halo` `1026 4166b4906a48`.  Oracles: `test-backend-ops -o HC_MIX -o HC_COMBINE_MIX`
-**23/23** on gfx1201 and both remotes; `test-logits-width-probe` Q4_K_XL `P=1024 ub=512` flat+boundary **PASS
-maxdiff 0**; censuses `lowrank256-rows8 ... qv=1 w_up=q8_0` / `band320-rows-exact ... qv=0 w_up=q8_0`, controls
-`silu-dot-generic` / `band320-unfused`; canonical `gate-prefill-logits.sh` **0.000017 / 99.922 %**;
-`gate-hc-fusions.sh` PASS on STEW675 both split states with `mix_op` **HARD** on exact Q8_0/Q6_K classes and
-re-derived anchors (`fusedmixer/local` all **436 `01e567764365`**, `fusedmixer/meta` all **438 `f346d80be400`**,
-post+rms census non-vacuous); `validate-set.sh` PASS (strict 21/21, tree `0808beb8…`, closure 0, block syntax 66 ==
-ratchet); `check-rung-file-sets.py --old v20-c4b6890f8-r566` **0 unexplained / 1 new**; `check-shlib-symbols.sh`
-16/16; `check-gen-docs.sh` OK; `check-gpu-faults.sh` clean; whole-set `all` build rc 0.
-
-**Performance (`--lazy-mode off`, interleaved old-divergent r566 vs exact r567).**  Qwen4 Q4_K_XL 2-device layer
-tg64 75.33/75.28 vs 76.17/76.09 (**-1.1 %**), pp flat/noisy; 3-device tensor tg64 100.48/100.97 vs 101.63/101.85
-(**-1.0 %**), pp flat; STEW675 lowrank-320 3-device layer tg64 46.57/46.93 vs 46.10/46.26 (**+1.2 %**), pp512
-2555.53/2552.39 vs 2546.12/2534.37 (+0.5 %).  Remotes: `fingon` gfx1100 Q4_K_M tg64 134.38/134.15 vs 131.44/134.22
-(flat/slightly better, pp128 1696/1776 vs 1624/1790); `halo` gfx1151 Q8_0 tg64 47.17/47.12 vs 49.30/49.30 (**-4.4 %**,
-pp128 880/866 vs 860/856 +1.7 %), the same iGPU exact-spread class A1 recorded (-4.2 %).  Record:
-`benchmarks/2026-12-19-hc-mix-q8-exact.md`.
-
-**r566 container image verification (off-host worker).**  `scripts/build-containers.sh --verify-only` run
-2026-12-19 00:05 read **FAILED: 3 missing, 0 stale, 0 module-coverage, 0 unverifiable, 3/6 present**: the four
-moving/point tags are present (`full-rocm-10.2`, `full-rocm-10.2-c4b6890f8`, `rocm-10.2`, `latest`, sha256
-`c7d4ca720d83`) but the three versioned `v20-c4b6890f8-r566` tags (`full-rocm-10.2-v20-c4b6890f8-r566`,
-`rocm-10.2-v20-c4b6890f8-r566`, and its module-coverage check) are missing — the `radiance` worker build of the
-r566 image had not finished (or did not publish) at that time; re-run `--verify-only` once the worker finishes.
-Nothing in this session published a new image, tag, fork branch or issue comment.
-
-**Next / sign-off gate.**  `patches/` and `release.json` (`v20-c4b6890f8-r567`) are regenerated and `validate-set.sh`
-is green.  **STOP for the maintainer's sign-off before the delivery commit/tag/push, fork refresh, new container
-verification and issue #558 comment.**  Issue #558 remains open (A5-A6 and the policy/record items remain under
-`TODO` #474).  Record: `archive/work/correctness-audit-2026-12-15/RESOLUTION-A2.md`;
-`benchmarks/2026-12-19-hc-mix-q8-exact.md`; `INVARIANTS.md` r567; `DIAGNOSTIC.md` §7.4/§59; `ENVIRONMENT.md`
-§7.4/§59; `GREEDY-PURITY.md` §61/§123; `MANIFESTS.md` gate 9; `patches/README.md` 261219.001; `TODO.md` #474;
-`wip/CAMPAIGNS.md`; campaign README/HANDOVER.
+`08a0c5e7ec899dd11553f0d11edee6178a05bf07`.  `~/llama.cpp` is left clean on `rdna-boosts` @ `08a0c5e7e` (tree
+`04d551ac`).  Cross-arch workspaces `fingon` (gfx1100) and `halo` (gfx1151) carry carrier commits at tree
+`04d551ac` and built rc 0 (halo 4B coherent `7e6229b260f6`).
+
+**Containers.** The `radiance` worker watcher was triggered for `v20-6a72ead81-r580` at 05:34:19 and finished
+at 05:38:38 (`build-v20-6a72ead81-r580.log`, `last-built=v20-6a72ead81-r580`).  Local
+`scripts/build-containers.sh --verify-only` returned exit 0: all 6 tags for the release resolve at
+`sha256:a06fe42cbeaa` (`full-rocm-10.2`, `full-rocm-10.2-6a72ead81`, `full-rocm-10.2-v20-6a72ead81-r580`,
+`rocm-10.2`, `rocm-10.2-v20-6a72ead81-r580`, `latest`) and the shipped collective module covers every image
+architecture (`gfx1030 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 gfx1200 gfx1201`).
+Record: `~/.cache/rdna-boosts/issue-583-repro/container-verify.log`; gate-evidence row
+`build-containers-verify` on tree `04d551ac`.
+
+**Issue.** Issue #583 (`@Radu0120`) answered with the root cause, the fix, the reproduction, the gate and the
+release/fork references (reply contains no emdash characters), and closed as fixed.
+
+**Final state.** Delivery `main` = `origin/main` at this follow-up commit (tag `v20-6a72ead81-r580` on
+`f283baeb`), `release.json` tree `04d551ac`, `~/llama.cpp` clean on `rdna-boosts` @ `08a0c5e7e`, fork
+`rdna-boosts` = `08a0c5e7e`, container tags resolve on `v20-6a72ead81-r580`, issue #583 closed.  `TODO.md`
+unchanged; next free handle remains `#491`.
+
+**Records:** `WORKLOG.md` 261221.006; `release.json`; `INVARIANTS.md` r580; gate evidence tree `04d551ac`.
+
+## 261221.005 (r580) -- issue #583: DFlash aligns a non-M-RoPE image embedding batch; gate vision arms; release v20-6a72ead81-r580
+
+**What changed.** `common/speculative_impl_draft_dflash::process()` (`common/speculative.cpp`, block `0013`)
+skipped `spec_draft_align_cache()` for every embedding batch on the assumption that an embedding batch is
+always a pinned M-RoPE image.  Muse-Glimmer 1.5's image rows are not M-RoPE-pinned (they get consecutive
+positions), so when a reused prompt's first newly ingested draft batch was that image chunk the stale
+draft-cache prefix was never dropped/trimmed and the strict batch check rejected it (`inconsistent sequence
+positions`, `llama_process(ctx_dft) failed rc=-1` -> `failed to process mtmd chunk`, HTTP 500).  The fix
+computes the pinned predicate (`has_embeddings && n_rows > 1 && first_pos == last_pos`) once per sequence and
+shares it between the alignment loop and the ingestion loop: every batch that will be ingested is aligned,
+only a multi-row pinned M-RoPE image keeps its forward jump, and a single embedding row is aligned normally.
+No new knob, no default or arithmetic change; MTP path untouched.
+
+**Reproduced.** gfx1201/ROCm 10.2, 3 x R9700 `-sm tensor`, `Muse-Glimmer-1.5-30B-Q8_0.gguf` +
+`dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf` + `mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf`, `-fa on -c 16384 -np 1
+-b 2048 -ub 2048 --ctx-checkpoints 0 --spec-type draft-dflash --spec-draft-n-max 5`.  Two slot-0 requests
+(`cache_prompt: true`): turn 1 a 3650-token text prefix; turn 2 the same prefix + `tools/mtmd/test-1.jpeg`
+(374 image tokens at prompt `[3642, 4016)`, straddling `prompt 5883 - window 2048 = 3835`) + ~1800-token text
+tail (`cache_n 3641`).  Pre-fix request 2 answered HTTP 500 `failed to process mtmd chunk` with `X = 3640`,
+`Y = 3835`; post-fix both turns answer with `spec_draft_align_cache: draft cache of sequence 0 dropped its
+stale prefix (pos_max = 3640, the batch starts at 3835) - ok`.
+
+**Gate.** `scripts/gate-spec-reuse-window.sh` gained two VISION arms (`vision`/`vision0`, tail on and
+`LLAMA_DFLASH_INGEST_TAIL=0`) using the same two-turn shape on Glimmer 1.5 + DFlash (`VISION_*` env,
+defaults on this box, `--no-vision` to skip).  HARD: both turns answer, no `inconsistent sequence positions` /
+`failed to process speculative batch` / `failed to process mtmd chunk` / abort, the image chunk really
+decoded, `cache_n > 0`, `img_idx <= boundary < img_idx + n_img` (or the arm is vacuous), and tail == no-tail
+text on both turns.  Full gate PASS: four token arms unchanged (strict/mrope × tail on/off, all turns
+tail==no-tail), vision arms `[3642, 4016)` straddles 3835, `cache_n 3641`, `vision` == `vision0` on T1/T2
+(92 chars each), GPU journal clean.
+
+**Final-tree verification (tree `04d551ac6e93d52387353c3383454b1747de5fc2`).** `validate-set.sh` PASS (strict
+21/21, tree match, credit 0, rung reconciliation 21->21 blocks / 0 unexplained, closure 0, hub churn 0);
+whole-set `all` build rc 0; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` ok; coherence 4B Q8_0
+`7e6229b260f6`; `gate-prefill-logits.sh` `0.000000 / 100.000 %`; `gate-spec-purity.sh --no-probe` PASS
+(plain == draft-mtp both caches + four axes, 3-device tensor); `gate-spec-draft-window.sh` all text/mtmd/
+auto-policy checks PASS with the known benign `failed to find a memory slot for batch of size 2048` warning
+(TODO #487, REPORTED); `gate-spec-reuse-window.sh` PASS; `check-gpu-faults.sh` kernel journal clean since
+2026-12-21 05:10:00.  Cross-arch: gfx1100 (`fingon`) and gfx1151 (`halo`) built tree `04d551ac` rc 0;
+halo 4B Q8_0 greedy `7e6229b260f6` == local, fingon 9B Q8_0 greedy `0fcee4c7c9cb` (116 chars).
+
+**Release.** Block `0013` amended (fixup + autosquash replay of `0014`-`0019`/`0300`; no block added,
+renumbered or removed).  Patches regenerated from canonical chain at `6a72ead81`; `release.json` derived
+tip `08a0c5e7e`, tree `04d551ac6e93d52387353c3383454b1747de5fc2`, release `v20-6a72ead81-r580`.
+Docs: `patches/README.md` block `0013`, `MANIFESTS.md` block-12 r580 row, `GREEDY-PURITY.md` §53,
+`scripts/README.md`, `CONTRIBUTORS.md` (@Radu0120 issue #583), `INVARIANTS.md` r580,
+`archive/work/issue-583-dflash-vision-ingest/README.md`.  Gate evidence recorded on tree `04d551ac`.
+
+**Records:** `WORKLOG.md` 261221.005; `INVARIANTS.md` r580; `patches/0013-*`; `release.json`;
+`archive/work/issue-583-dflash-vision-ingest/`; gate evidence `~/.cache/rdna-boosts/evidence/04d551ac*`.
+
+## 261221.004 (r579 follow-up) -- filed the r579 reported gate exceptions into TODO
+
+**What changed.** Per the maintainer's instruction, the r579 REPORTED/known gate exceptions are now tracked in
+`TODO.md` instead of living only in gate-evidence notes: `#485` (`gate-ffn-even-split` stale 2-device
+Flash-Next anchors `bb750d655dde`/`f9165b1a6bb7` vs `26b5705fa653`/`499b43e3d185`; re-record/confirm),
+`#486` (`gate-loop-layer-split` section B positive control prints no cross-device FA warning on `6a72ead81`
+while placement/text PASS), `#487` (`gate-spec-draft-window` logs `failed to find a memory slot for batch of
+size 2048` while all text/mtmd/auto checks PASS), `#488` (`gate-park-idle-slots` `E != E1` pre-existing
+failure on this box), `#489` (`gate-moe-promise` intermittent `fault` arm HIP capture abort, `INVARIANTS.md`
+r562 item 4 / #386 class), and `#490` (`gate-moe-cache-cli` F pre-fix control SKIP / missing
+`~/.cache/rdna-boosts/pre-fix-r506/llama-cli`).  Next free handle incremented to `#491`.  `test-tokenizers-ggml-vocabs`
+(git-lfs pointers) remains the documented environment-exempt fact, not a TODO item.
+
+**Records:** `TODO.md` `#485`-`#490` + index rows + detail sections; `WORKLOG.md` 261221.004.
+
+## 261221.003 (r579) -- container publish verified on radiance; final state
+
+**Container verification.** The off-host `radiance` worker watcher (refreshed copy of `scripts/container-watch.sh`)
+fetched tag `v20-6a72ead81-r579`, built and pushed the ROCm 10.2 image (`build-v20-6a72ead81-r579.log`), and set
+`last-built=v20-6a72ead81-r579` at 04:01:45; `scripts/build-containers.sh --verify-only` on the worker returned
+exit 0: all 6 tags for the release resolve at `sha256:f7af95036c69` (`full-rocm-10.2`,
+`full-rocm-10.2-6a72ead81`, `full-rocm-10.2-v20-6a72ead81-r579`, `rocm-10.2`,
+`rocm-10.2-v20-6a72ead81-r579`, `latest`) and the shipped collective module
+`/app/libggml-multi-ar.so` covers every image architecture (`gfx1030 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150
+gfx1151 gfx1152 gfx1153 gfx1200 gfx1201`).  Record: `~/.cache/rdna-boosts/r579-logs-new/container-verify.log`.
+
+**Final exit state.** Delivery repo `main` = `origin/main` (release commit `ffc09dd2` plus the trailing records
+commits), tag `v20-6a72ead81-r579` on `ffc09dd2`, `release.json.release` == tag, `validate-set.sh` PASS on final
+tree `075df07d`; `~/llama.cpp` clean on `rdna-boosts` @ `f1b11d019` (tree `075df07d`; `master` =
+`rebase-261220/up` = `6a72ead81`; `rebase-261220/carry` = `f99141965`, tree `075df07d`; no MERGE_HEAD or
+CHERRY_PICK_HEAD); personal fork `rdna-boosts` = `f1b11d019`; container tags resolve and carry the full 11-arch
+module.  TODO #483/#484 open; next free handle #485.
+
+**Records:** `WORKLOG.md` 261221.003; `wip/upstream-rebase-261220/{HANDOFF,LEDGER}.md`; `wip/CAMPAIGNS.md`.
+
+## 261221.002 (r579) -- release actions: release.json v20-6a72ead81-r579, main merge/push, tag, fork rdna-boosts refresh, container worker publish started
+
+**What was published.** Release commit `ffc09dd277a4f274efde5d034ffec34d00cc8051` on delivery `main`
+(fast-forward merge of `rebase-261220`), `release.json.release=v20-6a72ead81-r579`, base `6a72ead81`,
+base_tree `ad1374cb99ebff22069537737abc469c39f47fc1`, derived tip `f1b11d0194c16c72946da2136fa3dec71abfa7ec`,
+tree `075df07dfd9a080c06ada295992aed934ce84937`, 20 official blocks + 1 temporary (`0300`) = 21 default, 0
+optional.  Annotated tag **`v20-6a72ead81-r579`** (tag object `57cbd8cbe2f90c1eb248159309044ac022dab403`)
+was placed on `ffc09dd2` and pushed; `origin/main` and `origin/rebase-261220` both at `ffc09dd2`;
+`validate-set.sh` PASS on the final tree.  The personal fork's `rdna-boosts` branch was refreshed with
+`scripts/fork-refresh.sh --push` (checked out base `6a72ead81`, strict 21/21 apply, tree match `075df07d`, tip
+`f1b11d019`, force-with-lease pushed to `git@github.com:stew675/llama.cpp.git`); `gh api
+repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` reads `f1b11d0194c16c72946da2136fa3dec71abfa7ec`.
+`~/llama.cpp` was left clean on `rdna-boosts` @ `f1b11d019` (tree `075df07d`) by `fork-refresh.sh`; `master` =
+`rebase-261220/up` = `6a72ead81`; `rebase-261220/carry` = `f99141965` (tree `075df07d`).
+
+**Container images.** Per policy the ROCm 10.2-only images are built/pushed off-host by the `radiance` worker
+watcher; the installed watcher was refreshed from `main` and triggered at 02:27 (worker fetched the new tag and
+started `build-containers.sh --push --prune --force` from the tag); at 03:00 it was in progress (per-arch
+`libggml-hip-*.so` modules built for gfx1030/gfx1100/gfx1101; build log
+`~/.cache/rdna-containers/build-v20-6a72ead81-r579.log`).  `scripts/build-containers.sh --verify-only` must be
+run after the worker reports the push; do not quote a tag query alone.
+
+**Records.** `WORKLOG.md` 261221.001/.002; `wip/upstream-rebase-261220/{HANDOFF,LEDGER,DECISIONS}.md`;
+`wip/CAMPAIGNS.md`; `TODO.md` #483/#484; `INVARIANTS.md` r579; `release.json`; `patches/0011-*`.
+
+## 261221.001 (r579) -- promotion gate ladder, in-flight addmul fusion alias fix + final re-cut, TODO follow-ups
+
+**What changed.** The r578->r579 rebase campaign (`wip/upstream-rebase-261220/`, final snapshot `6a72ead81`,
+176 commits carried) was promoted after a full final-tree gate pass.  One in-flight correctness defect was
+found by `gate-lora-fusion.sh` on the final tree: the multi-(ADD/MUL) fusion in
+`ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu` fused a chain of consecutive ADDs/MULs without checking whether the
+final output buffer overlapped a source buffer.  With a LoRA adapter the extra adapter ADD turns
+`(projection + adapter) + residual` into a 2-node chain whose adapter operand can land inside the residual
+output buffer (the allocator reuses the dead operand's range), so the fused kernel read/wrote overlapping
+memory and produced a nondeterministic answer (12-run spread read `75c2d6395ed3` / `e6545c583b85` /
+`f292ce14a938` / `d03477eae6a0` / `fe967e92321a`; the unfused chain was stable `fe967e92321a`).  The fix
+adds `ggml_cuda_check_fusion_memory_ranges(cgraph, i, n_fuse, out_nodes, 1)` before launching the fused
+ADD/MUL chain; an overlapping chain now falls through to the unfused nodes.  Verified: `gate-lora-fusion.sh`
+PASS 3/3 + 12/12 stable `fe967e92321a` (decode and prefill) with no-LoRA unchanged `faad90258a16`.  The fix
+was folded into block `0011` in the set chain (never hand-editing committed patches), the chain rebuilt at
+base `6a72ead81`, patches/release.json regenerated by `make-patches.sh`/`make-release.sh`:
+carry tip `f99141965c9c3de3c7d06f1285c29b5582f5440a`, tree
+`075df07dfd9a080c06ada295992aed934ce84937`; set tip `f1b11d0194c16c72946da2136fa3dec71abfa7ec` (tree
+`075df07d` == carry).  `validate-set.sh` PASS (strict 21/21 fresh tarball, tree match, closure 0, credit 0,
+rung 0 unexplained, syntax 61<=76).  Carry/set old-tree tip `3784507d3` / tree `9e8d095f` is superseded by
+the fix and is not shipped.
+
+**Final-tree gates on `075df07d` (gfx1201 local, ROCm 10.2).** `~/bin/build-llama-rocm` all ok;
+coherence `1c5d32ac537d`; `gate-prefill-logits.sh` PASS `0.000000 / 100.000 %` against the existing base (not
+re-recorded); FA `7999/7999`, MUL_MAT `3136/3136`, MUL_MAT_FUSION `2096/2096`, MUL_MAT_ID `1793/1793`,
+iq2_s `49/49` (x3 devices, 4/4 backends); width probe RS=0 P=256/508 maxdiff 0 PASS; `gate-tq.sh` 18/18;
+MTP four-axis R/P/C/K at `-n 3000` 27B Q8_0 3-device tensor bf16: plain == draft text on all four
+(`820e827811c2` / `6585e386608` / `b9b213788728` / `a87c4318b649`), acceptance
+`0.52564/0.80888/0.87616/0.99200`, draft faster every axis; `llama-batched-bench -npl 1,4,8` dense 27B
+UD-Q4_K_XL q8_0 TG `28.37/97.99/153.82 t/s` (delivery arm); `gate-mtp-dev-rows` PASS, `gate-mtp-hnorm` PASS
+(text `f2de5215c00a`, acceptance grouped `0.64973` vs whole-width `0.62971`), `gate-spec-purity` PASS,
+`gate-spec-width-band` PASS (4-slot x1.175 cut to 3), `gate-ckpt-reuse`/`gate-rs-empty-copy`/`gate-state-pipe`
+PASS; qwen4exp MTP sidecar `21760620d4ab`, NemoChonk Q8_K_XL decode/MTP `48a3f7167b7e`;
+`gate-hc-fusions` PASS (all 10 arms `f346d80be400`, up census `band320-rows-exact`, post+rms 834 fused=1),
+`gate-ple-conv` PASS, `gate-qsa-multiseq-purity` PASS both Qwen4 Q8_0 and Flash-Next GSQ-RCO-IQ3_XXS (21/21 each),
+`gate-meta-slot` PASS, `gate-gdn-epi` PASS (`GPU_MERGED=0,1,2`), `gate-qwen4exp-quant-coherence` PASS,
+`test-fusion-gate-beta-multiseq` 77/77; server gates `gate-kv-admit` + `--self-test`, `gate-cache-ram`,
+`gate-prefill-fairness` + `--self-test`, `gate-prefill-duty`, `gate-server-text-reuse` 20/20,
+`gate-prefill-progress` PASS; `gate-host-pool` 61/61 PASS, `gate-kv-residency` PASS, `gate-kv-window-split`
+PASS, `gate-spec-reuse-window` PASS, `gate-gather-mask` 10/10, `gate-inkling-decode` PASS,
+`gate-norm-rows-alias`/`gate-grid-stall-pad`/`gate-glu-inplace`/`gate-fusion-alias-copy`/`gate-lora-fusion`
+PASS, `gate-embeddings` 4/4, `gate-model-scan` 19/19, `gate-fast-topk-penalties` PASS,
+`build-containers.sh --check-module --force` PASS (11 arches), `check-shlib-symbols` 16/16,
+`check-offline-tests` PASS, `test-mtmd-model` 99 OK, `test-mtmd-impl` 32/932, `test-chat`, `test-batch-alloc`,
+`test-arg-parser`, `test-server-component` 83/587, `test-llama-archs` qwen4exp 6/6/quark 4/4/gptneox 5/5/
+inkling2 4/4, ctest tokenizer/unicode/chat 21/22 (`test-tokenizers-ggml-vocabs` git-lfs exempt REPORTED).
+Cross-arch on the new tree: fingon gfx1100 and halo gfx1151 synced to `f99141965` / tree `075df07d`, rebuilt
+all ok, 9B Q8_0 greedy `aa6691ba9089`, width probe RS=0 PASS, FA `7943/7943`, MUL_MAT q8_0 `137/137`.
+
+**REPORTED / known exceptions (no release blocker).** `gate-park-idle-slots` A-D + compaction PASS with the
+documented pre-existing `E != E1` failure; `gate-moe-promise` `seq` PASS with the pre-existing intermittent
+fault-arm HIP capture abort (`INVARIANTS.md` r562 item 4 / `TODO` #386 class); `gate-moe-cache-cli` A-E PASS
+with F SKIP (exit 3, no pre-fix binary at `~/.cache/rdna-boosts/pre-fix-r506`); `gate-spec-draft-window` 6/6
+text arms, multimodal ring and auto policy PASS, but logs the benign `failed to find a memory slot for batch
+of size 2048` warning (requests answered, `steps.json` errors null); `gate-loop-layer-split` sections A/C/D
+PASS with section B's kill-switch positive control printing no cross-device FA warning on this base (stale
+control, not a placement failure); `gate-ffn-even-split` mechanism + four spellings + inertness PASS with the
+default/opt-in 2-device Flash-Next text moved to `bb750d655dde` / `f9165b1a6bb7` (stale r485 anchors
+`26b5705fa653` / `499b43e3d185`; re-record owed).  All evidence is recorded with `gate-evidence.sh` against
+tree `075df07dfd9a080c06ada295992aed934ce84937`.
+
+**TODO follow-ups (maintainer pre-approved for this task).** `TODO.md` gains `#483` (D403: op-level A/B of
+upstream `79513e8fb` strided attention-output-gate hunk on qwen4exp, measurement owed; delivery graph kept)
+and `#484` (D407: upstream `9eb67f8fe` sparse-tile FA enablement on RDNA3/4/CDNA vs delivery GCN-only
+r401/D109 invariant, maintainer decision/measurement open); next free handle `#485`.  `DECISIONS.md` records
+the r579 promotion outcomes (D403/D407 unchanged/OPEN, TODO pointers added).
+
+**Records:** `TODO.md` `#483`/`#484`; `wip/upstream-rebase-261220/DECISIONS.md`; `wip/upstream-rebase-261220/LEDGER.md`
+(r579 section); `patches/0011-*`; `release.json`; `gate-evidence` rows on tree `075df07d`.
 
 ## Archive index — days before today
 
 | day | entries | ids | file |
 |---:|---:|---|---|
+| 2026-12-20 | 13 | `261220.001-261220.013` | [`WORKLOG-20261220.md`](archive/worklog/WORKLOG-20261220.md) |
+| 2026-12-19 | 37 | `261219.001-261219.037` | [`WORKLOG-20261219.md`](archive/worklog/WORKLOG-20261219.md) |
 | 2026-12-18 | 32 | `261218.001-261218.032` | [`WORKLOG-20261218.md`](archive/worklog/WORKLOG-20261218.md) |
 | 2026-12-17 | 26 | `261217.001-261217.028 (26; .010/.024 absent)` | [`WORKLOG-20261217.md`](archive/worklog/WORKLOG-20261217.md) |
 | 2026-12-16 | 19 | `261216.001-261216.019` | [`WORKLOG-20261216.md`](archive/worklog/WORKLOG-20261216.md) |

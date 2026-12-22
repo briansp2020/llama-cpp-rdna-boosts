@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 13 Dec 2026 16:47:09 +0000
-Subject: [PATCH 24/36] ggml-cuda: RDNA4 shared-expert down projection
+Subject: [PATCH 24/41] ggml-cuda: RDNA4 shared-expert down projection
  co-launched with the router + topk launch
 
 At the verify width (4 tokens) of 512-expert MoE layers with an F32 router, the shared
@@ -39,7 +39,7 @@ check mode 16,000 calls per device, 0 mismatched words.
  create mode 100644 ggml/src/ggml-cuda/topk-moe-dev.cuh
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index ec4a060658..c428752e5b 100644
+index e9faeeae84..8f4bd80750 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -5903,6 +5903,62 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
@@ -106,7 +106,7 @@ index ec4a060658..c428752e5b 100644
      if (node->op == GGML_OP_MUL_MAT && i + 1 < cgraph->n_nodes) {
          ggml_cuda_topk_moe_match m;
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 97a50c612b..3ab9c053e0 100644
+index 00b494b93a..f077ff9fea 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -19,6 +19,7 @@
@@ -117,7 +117,7 @@ index 97a50c612b..3ab9c053e0 100644
  
  #include <algorithm>
  #include <cstdint>
-@@ -1355,6 +1356,106 @@ struct ggml_cuda_glu_down_request {
+@@ -1402,6 +1403,106 @@ struct ggml_cuda_glu_down_request {
  // thread_local: the arm, the launch and the taken check run back to back on the thread computing that graph
  static thread_local ggml_cuda_glu_down_request ggml_cuda_glu_down_req;
  
@@ -224,7 +224,7 @@ index 97a50c612b..3ab9c053e0 100644
  // Arm the gate/up + GLU + down launch for the down projection mm (the matmul reading the 1-token GLU, whose Q8_1 the
  // gate/up launch publishes): gfx1100, a Q8_0 weight on the down launch's own path there (two rows per block, short K,
  // the same small-M class as the gate/up weight, so both take the one-warp block).
-@@ -1581,6 +1682,83 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1599,6 +1700,83 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
  
      GGML_ASSERT(!has_fusion && "fusion only supported for ncols_dst=1");
  

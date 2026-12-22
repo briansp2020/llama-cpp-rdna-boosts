@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 17 Dec 2026 21:53:33 +0000
-Subject: [PATCH 26/36] common: size the recurrent rollback window for
+Subject: [PATCH 26/41] common: size the recurrent rollback window for
  ngram-mod drafts
 
 With ngram-mod enabled next to a model drafter, ngram-mod drafts reach the
@@ -25,10 +25,10 @@ Flash-Next, 2x R9700, MTP n-max 3, ngram-mod n-max 7 + LLAMA_SPEC_NGRAM_GATE:
  2 files changed, 38 insertions(+), 1 deletion(-)
 
 diff --git a/common/common.cpp b/common/common.cpp
-index 835800816c..9a122e71c2 100644
+index f72d01d9ec..07b0057348 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -1706,6 +1706,28 @@ common_init_result::common_init_result(common_params & params, bool model_only,
+@@ -2165,6 +2165,28 @@ common_init_result::common_init_result(common_params & params, bool model_only,
      // the band-limited width instead (`llama_context::verify_batch_width()`), so a live arena still
      // reserves for the clamped draft rather than for the wide one.
  
@@ -58,10 +58,10 @@ index 835800816c..9a122e71c2 100644
      llama_model_set_embeddings_layer_inp_preset(model, nullptr, 0); // only this context: not an MTP draft context made later
      if (lctx == NULL) {
 diff --git a/common/common.h b/common/common.h
-index f34f8a1327..036571756b 100644
+index 6c431ca4ae..9740467f12 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -507,7 +507,22 @@ struct common_params_speculative {
+@@ -511,7 +511,22 @@ struct common_params_speculative {
                     t == COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR;
          });
  

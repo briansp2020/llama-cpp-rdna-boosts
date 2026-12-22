@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 1 Dec 2026 17:20:56 -0800
-Subject: [PATCH 12/36] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 MoE prefill on
+Subject: [PATCH 12/41] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 MoE prefill on
  MMB (RDNA4), short conv state read in place, relative-bias table in one
  launch, bias index filled in place, 64-column FA tile for the indexed bias,
  MoE GEMV rows-per-block packing, depth mix read without a copy, NVFP4 MoE
@@ -191,16 +191,16 @@ LLAMA_INKLING_LEVEL_ORDER=0 turns it off.
  ggml/src/ggml-cuda/mmvq.cu               |  21 +-
  ggml/src/ggml-cuda/mmvq.cuh              |   4 +
  src/llama-kv-cache.cpp                   |  77 ++-
- src/models/inkling2.cpp                  |  23 +-
- 18 files changed, 2192 insertions(+), 120 deletions(-)
+ src/models/inkling2.cpp                  |  19 +
+ 18 files changed, 2189 insertions(+), 119 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cu
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cuh
 
 diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
-index 2fc8fa6ae2..ee597ea9f5 100644
+index 6b532c3b94..a631a4a4dc 100644
 --- a/ggml/src/ggml-cuda/fattn-common.cuh
 +++ b/ggml/src/ggml-cuda/fattn-common.cuh
-@@ -1523,7 +1523,11 @@ void launch_fattn(
+@@ -1527,7 +1527,11 @@ void launch_fattn(
      // decode/verify split P to the value the unfolded ncols2=2 tile kernel chooses, so the fold's KV
      // summation grouping stays the one the delivery's tile path already had.  Every ordinary launch keeps
      // force_split = false, and `if constexpr` compiles the override (and its argument) out.
@@ -213,7 +213,7 @@ index 2fc8fa6ae2..ee597ea9f5 100644
  ) {
      constexpr int ncols = ncols1 * ncols2;
  
-@@ -2102,6 +2106,9 @@ void launch_fattn(
+@@ -2106,6 +2110,9 @@ void launch_fattn(
          }
      }
  #endif // GGML_USE_HIP
@@ -224,7 +224,7 @@ index 2fc8fa6ae2..ee597ea9f5 100644
      int parallel_blocks = max_blocks_per_sm;
  
 diff --git a/ggml/src/ggml-cuda/fattn-tile.cuh b/ggml/src/ggml-cuda/fattn-tile.cuh
-index b624c03c99..24ff2a3300 100644
+index e2996edbee..1fa45dfef3 100644
 --- a/ggml/src/ggml-cuda/fattn-tile.cuh
 +++ b/ggml/src/ggml-cuda/fattn-tile.cuh
 @@ -879,12 +879,68 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
@@ -508,7 +508,7 @@ index b624c03c99..24ff2a3300 100644
          }
      }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 8dc82d8e8f..3b434ee680 100644
+index fd9dd6c8a5..8c6fa23961 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -44,6 +44,7 @@
@@ -2503,7 +2503,7 @@ index cb0961b89d..5b73f03374 100644
  // wip/slab-transient-absorption (step 2b-2): release THIS context's activation cache and producer-slot
  // buffers at the END of a compute.  They are per-graph anyway (`ggml_cuda_mmb_begin_graph` frees the cache
 diff --git a/ggml/src/ggml-cuda/mmid.cu b/ggml/src/ggml-cuda/mmid.cu
-index 46d7bfc68e..c7db04e66d 100644
+index a354f03854..9361ce4121 100644
 --- a/ggml/src/ggml-cuda/mmid.cu
 +++ b/ggml/src/ggml-cuda/mmid.cu
 @@ -426,6 +426,90 @@ static __global__ void __launch_bounds__(1024) mm_ids_helper_512_10(
@@ -2699,7 +2699,7 @@ index 7d035f1ae2..ac7537bc41 100644
 +        const int64_t stride_channel_dst2 = 0, const int64_t stride_col_dst2 = 0,
 +        const bool wide = false); // wide: RDNA4 multi-warp helper (mm_ids_helper_wide), same outputs; dst == nullptr only
 diff --git a/ggml/src/ggml-cuda/mmvq-moe.cu b/ggml/src/ggml-cuda/mmvq-moe.cu
-index c04e965d9e..964143c6e9 100644
+index 09d98f1df3..8ddf1bbcf2 100644
 --- a/ggml/src/ggml-cuda/mmvq-moe.cu
 +++ b/ggml/src/ggml-cuda/mmvq-moe.cu
 @@ -8,6 +8,7 @@
@@ -3016,10 +3016,10 @@ index c04e965d9e..964143c6e9 100644
          if constexpr (type == GGML_TYPE_IQ4_NL && !CFUSE) {
              if (pf4nl) {
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index a0a8264be6..94f3720cf7 100644
+index 0baf0966e4..777c341826 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -2403,19 +2403,25 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -2444,19 +2444,25 @@ void ggml_cuda_mul_mat_vec_q(
          }
      }
  
@@ -3049,7 +3049,7 @@ index a0a8264be6..94f3720cf7 100644
              GGML_ASSERT(ctx.mwr_fold_ids != nullptr);
              fusion_local.red_ids        = (const int32_t *) ctx.mwr_fold_ids->data;
              fusion_local.red_ids_stride = (uint32_t) (ctx.mwr_fold_ids->nb[0] / sizeof(int32_t));
-@@ -3649,6 +3655,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3690,6 +3696,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
  
  // MoE down fold: ffn_moe_weighted = moe_down * topk_weights.  Fold the MUL into the matmul epilogue
  // via the x_scale_channel_dst path.  Returns 1 when fused.  GGML_CUDA_DISABLE_MOE_DOWN_FOLD=1 off.
@@ -3176,17 +3176,10 @@ index 471e2d698c..6ac4e46408 100644
  
  void llama_kv_cache::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
 diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index f89bd75c90..2f83a45c10 100644
+index 972bdbc1c1..a4b2412514 100644
 --- a/src/models/inkling2.cpp
 +++ b/src/models/inkling2.cpp
-@@ -323,15 +323,36 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
-     if (layer.attn_res_query) {
-         ggml_tensor * mixed = mix(blocks, cur, layer.attn_res_query);
-         for (int j = 0; j < 3; ++j) {
--            inputs[j] = ggml_reshape_2d(ctx0, ggml_cont(ctx0, ggml_view_3d(ctx0, mixed, 1, n_embd, n_tokens, mixed->nb[1], mixed->nb[2], (is_swa ? 0 : j)*mixed->nb[0])), n_embd, n_tokens);
-+            // one query: its column is the whole tensor, so no copy (as the FFN mix)
-+            inputs[j] = mixed->ne[0] == 1 ? ggml_reshape_2d(ctx0, mixed, n_embd, n_tokens) :
-+                ggml_reshape_2d(ctx0, ggml_cont(ctx0, ggml_view_3d(ctx0, mixed, 1, n_embd, n_tokens, mixed->nb[1], mixed->nb[2], (is_swa ? 0 : j)*mixed->nb[0])), n_embd, n_tokens);
+@@ -340,11 +340,30 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
          }
      }
  

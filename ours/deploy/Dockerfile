@@ -7,9 +7,9 @@
 # a newer release when the branch has been synced.  The build stops if the patched source is not the tree recorded
 # in the README.  GGML_NATIVE=ON tunes the CPU code for the machine that builds the image.
 FROM rocm/dev-ubuntu-24.04:10.2.0-full AS build
-ARG UPSTREAM=c4b6890f8ae6051f1e6be32637de1319fc58fb61
-ARG RELEASE=v20-c4b6890f8-r578
-ARG TREE=3a5911b85c67
+ARG UPSTREAM=6a72ead8115d17ffe8d37bd32d49cd1135548f96
+ARG RELEASE=v20-6a72ead81-r586
+ARG TREE=8e527475af45
 ARG AMDGPU_TARGETS=gfx1201
 ARG JOBS=
 RUN apt-get update && apt-get install -y --no-install-recommends git cmake libssl-dev ca-certificates \

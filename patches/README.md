@@ -54,6 +54,66 @@ tree equals `release.json.tree` on the strict path.  `beta/` is empty at r420 (t
 `archive/work/prefill-decode-arms/artifact-r382/` and is never applied — its campaign is
 `wip/prefill-decode-arms-v2/`; the Qwen4 candidate was promoted to `0301`).
 
+### 261221.019 amendment (r586, PR #573 patch 0002 only, register @zhq445078388): Windows MoE heat-map persistence (`0012`)
+
+**What it carries.**  `ggml/src/ggml-cuda/moe-expert-cache.cu` (block `0012`): the persisted MoE expert heat map now loads and saves on Windows.  The `_WIN32` fences around the `mht1` records, `heat_map_save_locked`, `heat_map_load_locked` and `heat_map_open_locked` are removed; `heat_file_readonly` / `heat_file_write_atomic` keep the POSIX staged write (`tmp` -> `fsync` -> `rename`) and add the Win32 atomic contract (`GetFileAttributesA`; `CreateFileA` -> `WriteFile` -> `FlushFileBuffers` -> `MoveFileExA(MOVEFILE_REPLACE_EXISTING + MOVEFILE_WRITE_THROUGH)`); `heat_map_open_locked` handles Windows path separators and exposes `MOE_EXPERT_HEATMAP_WIN32` (default `1`) and the explicit `MOE_EXPERT_HEATMAP_DIR` path.  Windows has no cache-directory fallback when the model directory is unwritable.  **Not taken:** the PR's `parse_env` hunk flipping the Windows `MOE_EXPERT_SEED` default from `eager` to `lazy`; the default stays `eager` on every platform (the maintainer's decision: opting into the heat map includes eager seeding; disable the heat map or set `MOE_EXPERT_SEED=lazy`/`auto` explicitly).  Patch 0001 of PR #573 (L1 marginal-mass sizing and decode/MTP dedup) is NOT in this delivery and remains for separate resubmission.
+
+**Placement.**  Block `0012` only (last toucher of the heat-map save/load/open lines).  No block added or renumbered; closure 3 within ratchet 32; block syntax 63; `check-rung-file-sets.py` 0 unexplained / 0 new.
+
+**Verified.**  Linux gfx1201/ROCm 10.2 (tree `31de09c32e4d041e8395a8c5c64d2e4c9a50531d`): whole-set `all` build rc 0; `validate-set.sh` PASS (strict 21/21, rung 0, closure within ratchet, hub churn 0, credit OK); `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `gate-optional-build.sh` SKIP (0 optional); `build-containers.sh --check-module --force` covers all 11 arches; coherence Qwen3.5-4B Q8_0 1 GPU `111 chars sha=7e6229b260f6`; canonical `gate-prefill-logits.sh` 0.000000 / 100.000 %; `gate-host-pool.sh` 61/61; `gate-moe-residency-repro.sh` PASS (8/8 `86b796d314e3` + controls); Linux heat-map save/load roundtrip (72 entries written, 72 loaded, identical text `47 chars sha=49bf8044ec4b`); `check-windows-portability.sh` and `check-windows-paths.sh` clean; GPU journal clean.  Windows runtime/build arms remain the contributor's (their Windows 11 + R9700 validation is on PR #573).
+
+**Credit:** @zhq445078388 (`yikuaier <445078388@qq.com>`, PR #573 patch 0002) for the Windows heat-map persistence; register row in `CONTRIBUTORS.md`; archived submission under `archive/work/win32-moe-heatmap-persistence-r586/`.
+
+### 261221.017 amendment (r585, PR #572 Windows validation follow-up, register @zhq445078388): Win32 DirectIO reader fixes and warning-free rung stubs (`0000` + `0012`)
+
+**What it carries.**  (1) `tests/CMakeLists.txt` (`0000`): `test-lazy-reader` moves under the existing `if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)` guard (internal-symbol test; `llama_lazy_reader` is not `LLAMA_API`).  (2) `src/llama-lazy-reader.cpp` (`0012`): `win_read_at()` creates a per-call manual-reset event for its `OVERLAPPED` (shared overlapped handles with `hEvent == NULL` race across gather threads), breaks on a near-EOF short read (`got < chunk`), and `read_direct()` on POSIX breaks once `got >= need` or on a short read (`r < req`); `VirtualLock` first raises the process working-set minimum via `GetProcessWorkingSetSize`/`SetProcessWorkingSetSize` (the `llama-mmap.cpp` retry pattern); `win_open()` adds `FILE_FLAG_RANDOM_ACCESS`; an owned Windows `cfg.fd` is stored in `fd_buf` and closed by `close_fds()` with `_close()` (`win_owns_handles` stays false for borrowed `_get_osfhandle` handles).  (3) `tests/test-lazy-reader.cpp` (`0012`): the direct case asserts `fallbacks() == 0` and `unbuffered()` after the near-EOF row (the pre-fix Linux reader silently fell back at row 9999).  (4) The intermediate rung stubs for `common-rdna-dev.cuh`, `fattn-rdna.cuh`, `gated_delta_net_chunked_bf16.cu`, `ggml-cuda-instrument.cuh`, `fattn-tile-gqa6-fold.cuh` and `src/llama-kv-region.cpp` no longer carry a trailing blank line that later blocks remove, so every patch applies with zero `git am` `new blank line at EOF` warnings.
+
+**Placement.**  No block added or renumbered; tip tree unchanged at `dcb0a85849f99618bbb7260b30459cad55c05a2f`, derived tip `287fb4495`.  `check-rung-file-sets` 0 unexplained / 0 new; block closure 3 within ratchet 32; block syntax 63.
+
+**Verified.**  Linux gfx1201/ROCm 10.2: `test-lazy-reader` PASS with the no-fallback assertion; whole-set `all` build rc 0; `validate-set.sh` PASS (strict 21/21, zero `git am` whitespace warnings); `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `gate-optional-build.sh` SKIP (0 optional); `build-containers.sh --check-module --force` covers all 11 arches; coherence 4B Q8_0 `111 chars sha=7e6229b260f6`; `gate-prefill-logits.sh` 0.000000 / 100.000 %; GPU journal clean; gfx1100 (`fingon`) and gfx1151 (`halo`) carrier builds rc 0 + `test-lazy-reader` PASS.  The `_WIN32` branch parses under `-D_WIN32 -U__linux__ -fms-extensions -fdeclspec -fsyntax-only` (rc 0, 0 diagnostics); the contributor's Windows 11 + R9700 arms remain theirs.
+
+**Credit:** @zhq445078388 (`yikuaier <445078388@qq.com>`, PR #572 / r583 Windows validation review) for the five findings; register row in `CONTRIBUTORS.md`.
+
+### 261221.015 amendment (r584, issue #592, @ozrix84): restore RDNA few-row WMMA for the 9..16-column class, fix iSWA derived-mask reuse and dense pair-fusion bypass (`0003` + `0007` + `0012`)
+
+**What it carries.**  (1) Block `0007` restores upstream's RDNA few-row WMMA device code, launchers and quantizer layout in `ggml/src/ggml-cuda/mmq-few.cu` and `quantize.cu`/`quantize.cuh`, with the selector window clamped to **9..16 columns** (`min_ncols = max(9, range.x)`): W=1..8 remains the single MMVQ family (`GREEDY-PURITY.md` invariant 1) and W=16 draft/verify takes `mul_mat_q_few_wmma`.  The retired `GGML_CUDA_MMQ_FEW_WMMA` stays unread.  (2) Block `0003` makes `ggml_cuda_mul_mat_q_pair_try_fuse()` decline when either dense node is claimed by `ggml_cuda_should_use_mmq_few()` (include from `mmq-few.cuh`), so the Q/K/V and ffn gate/up pair fusion no longer bypasses few-row WMMA and falls through to plain MMQ at W=16.  (3) Block `0012` fixes `llm_graph_input_kq_derived::can_reuse()` (`src/llama-graph.cpp/.h`) to resolve iSWA, hybrid-iSWA and DSA-iSWA wrappers through the recorded subcache (MAIN/BASE/SWA), restoring graph reuse on the reporter's iSWA target and DFlash draft (`graphs reused = 1` -> 8/8 short, 150/160 long) with identical greedy text.
+
+**Placement.**  No block added or renumbered.  The line ownership was re-derived on the amended chain with `scripts/recut-chain.py` (`--temp-owner` mapped `src/llama-graph.{cpp,h}` to `0012`, `mmq-few.cu`/`quantize.{cu,cuh}` to `0007`, `mmq.cu` to `0003`); the re-cut tip tree matches the working tree `c66b4121efffc0724ba2bbae68e40d321e570e42`.  Two ownership-reconciliation rows were appended to `FILE-SET-RETIREMENTS.tsv` for the r583 -> r584 transition (`GGML_CUDA_ALLREDUCE` base-unchanged line attribution, `topk-moe.cu` block 0004 shrinkage); final content is unchanged.
+
+**Verified.**  gfx1201/ROCm 10.2: `test-logits-width-probe` PASS worst maxdiff 0 on Glimmer Q4_K_XL P=256 and Qwen3.8-27B Q4_K_M P=512 (flat+boundary, W=1..8); `test-backend-ops test -o MUL_MAT` Q4_K/Q5_K/Q6_K/IQ4_NL 484/484; same-seed greedy text identical to base on Glimmer target plain and `draft-dflash2 n_max 15` (`sha256 14b7cfe8...`, 235 chars) and on Qwen3.8-27B Q4_K_M (`59ae16a5...`); canonical `gate-prefill-logits.sh` 0.000000 / 100.000 %; `gate-spec-purity.sh --no-probe --no-four-axis` PASS (q8_0 and bf16 3-device tensor); `validate-set.sh` PASS (strict 21/21, tree `c66b4121...`, closure within ratchet, hub churn 0); target `llama-bench -p 16` 342.8 -> 362.1 t/s (base 368.3); reporter quick decode 41-52 -> 68 t/s vs base 68.7.  gfx1100 (`fingon`) and gfx1151 (`halo`) remote builds + width-probe/coherence arms recorded in `WORKLOG.md` 261221.015/.016.
+
+**Credit:** @ozrix84 reported issue #592 with the model/drafter pair and `graphs reused = 1` signal; register row in `CONTRIBUTORS.md`.
+
+### 261221.012 amendment (r583, issues #595 + #596, @PavelStoyan0v): RDNA4 head-128 GQA-16 prefill WMMA path and RDNA4 IQ3_S MMVQ LDS grid + dequantize-once (`0004` + `0007` + `0012` + `0014` + `0016`)
+
+**What it carries.**  Issue #595 adds an RDNA4 head-128 GQA-16 WMMA path with `ncols2 = 16` (folds the 16 query heads per KV head into one KV pass) for the four K/V pairs `f16-f16`, `q8_0-q8_0`, `q4_0-q4_0`, `q8_0-q4_0`.  **Fixed from the submission:** it is **prefill-only** (`Q > 8`): the submitted decode/verify arm measured slower than the existing tile/band dispatch on gfx1201 (e.g. q8_0 kv=2048/32768 nb=1: 33.0/100.2 us against 11.3/80.6 us) and its per-width `ncols1` (1/2/4) with query-width-dependent stream-k tile counts broke the `GREEDY-PURITY.md` §36 width-purity contract; decode/verify is therefore untouched.  `GGML_HIP_FA_GQA16_WMMA` is `auto` (default: `q8_0-q8_0` only, where pp512/pp2048 measured ~+0.3-0.4 %, kernel +0.3-0.9 %), `1` forces the other three pairs, `0` disables it.  The generator (`generate_cu_files.py`) now emits the 128/128 `ncols2=16` cases for those four pairs (all three `ncols1` the runtime branches reference), the 12 instance files carry the case, and `fattn.cu` gains the policy helpers, `ncols2_max` arm, `case 16:` dispatch and the prefill gate.  Issue #596 adds the RDNA4 IQ3_S MMVQ fast path in `mmvq-ksplit-body.inc`: cooperatively stage `iq3s_grid[512]` into 2 KiB LDS once per workgroup and hoist `block_iq3_s` unpacking (`qs`, `qh`, `signs`, `scales`, `d`, grid lookups) outside the `ncols_dst` column loop for both primary and fused `gate` matrices.  Arithmetic is unchanged and same-seed greedy text is identical (`163 chars sha=e3cacbbc5036` on Qwen3.8-27B UD-IQ3_S); measured gfx1201 Qwen3.8-27B UD-IQ3_S pp1 +12 %, pp8 +44 % (verify width), pp2048 flat, tg128 +0.7 %.
+
+**Block placement (no new/renumbered block).**  `attention.cpp` + the 12 instance files + generator in `0004`/`0014`; `fusion.cpp` + `fused gate` tests in `0007`; `mmvq-ksplit-body.inc` (IQ3_S fast path) in `0012` (the current last-toucher of the file; the file is created by `0007`); `fattn.cu` dispatch in `0016` (the current last-toucher of every hunk context).  Test coverage: `FLASH_ATTN_EXT` head-128 GQA-16 cases across decode/verify widths and prefill on f16/q8_0/q4_0, plus `MUL_MAT_FUSION` IQ3_S decode/verify-width fused-gate cases; `MUL_MAT`/`MUL_MAT_ID` IQ3_S remain 61/61 and 27/27.
+
+**Evidence and boundary.**  gfx1201/ROCm 10.2: `test-backend-ops` head-128 GQA-16 `FLASH_ATTN_EXT` 24/24 with default and with `GGML_HIP_FA_GQA16_WMMA=1`; IQ3_S `MUL_MAT` 61/61, `MUL_MAT_ID` 27/27, `MUL_MAT_FUSION` 13/13; `validate-set.sh` PASS (strict 21/21, tree `e8b1862381ebce8365e5ed7c783f55545df4c259`, rung 0, closure within ratchet, hub churn 0); canonical prefill-logit unchanged; no RDNA3/RDNA3_5 code path changes (`#if defined(RDNA4)` on the IQ3_S fast path; the GQA-16 dispatch is RDNA4-only).  The reporter's standalone patches are credited in `CONTRIBUTORS.md` (`register`).
+
+### 261221.011 amendment (r582, issue #591, @noctrex): the windowed-run `LLAMA_LOAD_ANON_MLOCK` implication is Linux-only and an unavailable anon staging arm falls back instead of aborting (`0000` + `0014`)
+
+**What it carries.**  `src/llama-model-loader.cpp` (`0000`) adds `llama_load_anon_supported()` (`__linux__`), decides the arm's availability once per `load_all_data()` before the async upload ring is declined, logs one WARN when a requested/explicit arm is unavailable off Linux, and makes a failed `llama_load_anon_alloc()` (mmap/`MAP_FAILED` or non-Linux `nullptr`) log one WARN and fall through to the normal `read_buf` staging buffer in the same tensor iteration instead of throwing `failed to allocate a N-byte anon staging buffer`.  `common/common.cpp` (`0014`) now sets the windowed-run `LLAMA_LOAD_ANON_MLOCK=1` implication only under `__linux__`; an explicit `LLAMA_LOAD_ANON_MLOCK=0/1` keeps its meaning, and off Linux an explicit `1` reaches the loader's warning/fallback.  The Linux windowed non-mapped path is unchanged (the arm runs, the ring is dropped, the same staging path serves).  Also corrects the r421 attribution drift: the loader arm is block `0000` (`src/llama-model-loader.cpp`) and the windowed-run implication is block `0014` (`common/common.cpp`), not block `0012`.
+
+**Why.**  GitHub issue #591 (Windows 11 HIP/ROCm source build, `--kv-window 16384` via `LLAMA_ARG_KV_WINDOW`): the window implication set `LLAMA_LOAD_ANON_MLOCK=1` regardless of host, the arm's allocator is `__linux__`-only and returned `nullptr` on Windows, the ring was declined because the env asked for the arm, and the staged non-mapped branch threw at load.  `LLAMA_LOAD_ANON_MLOCK=0` was the workaround.  Docs rows (`ENVIRONMENT.md` §17.0, `DIAGNOSTIC.md` §17.0) now state the Linux-only scope and the fallback.
+
+**Verified.**  Linux gfx1201/ROCm 10.2: the four windowed non-mapped/pre-fix-path shapes exercised with a temporary availability/alloc failure build (fallback WARN + normal staging + coherent text), then the shipped tree rebuilt; `validate-set.sh` PASS (strict 21/21, tree `9a48ab081d3190fce5a9f6051a01c158b4b87565`, rung 0 unexplained/new, closure within ratchet, hub churn 0); no kernel or arithmetic change, so coherence and prefill-logit unchanged.  Windows compile/run remains the reporter's arm (no Windows runner here); the change's Windows branch is a compile-time `false` availability plus the shared fallback.
+
+**Credit:** @noctrex (George, issue #591: the failure chain, the Linux-only allocator diagnosis and the fallback-to-`read_buf` fix suggestion).
+
+### 261221.008 amendment (r581, load/lazy mode unification; PR #572 credit @zhq445078388): one transport axis (`--load-mode`), one lazy-policy axis (`--lazy-mode off|auto|on`), one capacity axis (`--lazy-size`), one row-granular PLE manager
+
+**What landed.** Replaces the old page-arena `llama_lazy_reader`, the `llama-loader-mlock.cpp` `mlock`/`mlockr` pin path, `LLAMA_LAZY_BUF_MB` and `LLAMA_LAZY_MLOCK_RESERVE_MIB` with one unified row-granular PLE manager (`src/llama-lazy-reader.{h,cpp}`): bounded page-rounded pool (`--lazy-size N` MiB / `LLAMA_LAZY_SIZE_MIB`, 0 = unbounded), `auto` cutoff `--lazy-threshold` (4096 MiB default / `LLAMA_LAZY_THRESHOLD_MIB`), clock-LRU slots + open-addressed index with tombstone reclamation/rehash, persistent I/O workers, dual-priority prefetch, one-chunk lookahead (`llama_model_prefetch_ple` / `llama_context_prefetch_ple`, `LLAMA_PLE_NOPREFETCH`), recoverable I/O/OOM returns instead of aborts, per-row pinning/gather thread ceiling, `--load-mode` as the sole transport authority (`dio` unbuffered; every other mode buffered page-cache reads; unbounded mapped uses the model mapping), fit/cap acceptance resolved once before the fit pass (`plan_budget` / `resolve_cap`), a hard single-marked-table guard with once-per-model accounting, `loader_use_mmap` synced on both mutation paths, Win32 DirectIO open/runtime fallback and short-EOF handling (PR #572 engine + mapping release), qwen4exp/common/server prefetch-history parity, and expanded portable `test-lazy-reader`/`test-llama-archs` coverage.  `--lazy-mode mlock`/`mlockr` are removed outright (invalid values, no shim).
+
+**Narrowed decisions (maintainer-approved).** The design's shared multi-table pool wording is narrowed to a hard single-marked-table guard + once-per-model accounting (qwen4exp marks one table today); `--load-mode auto` in the manager is narrowed to buffered page-cache reads / mapped unbounded (`dio` is the explicit unbuffered arm; the CUDA host-pool module's adaptive ladder is unchanged).
+
+**Block placement.** No new or renumbered block (maintainer-approved Option A): line ownership is re-derived by `scripts/recut-chain.py` into the existing layer blocks — `0012` carries the unified manager/loader/model/API/tests and the qwen4exp/common caller changes land in their owning layers; CLI options/docs in `0017` and the generated docs in `0019` per the last-`arg.cpp` rule; server prefetch in `0016`; GTT sync in `0015`; `FILE-SET-RETIREMENTS.tsv` records the retired `src/llama-loader-mlock.cpp`, `LLAMA_LAZY_MLOCK_RESERVE_MIB`, `LLAMA_LAZY_BUF_MB`, `LLAMA_LAZY_READER_POSIX` and the re-cut ownership rows.
+
+**Verified.** Linux gfx1201/ROCm 10.2 validation in `archive/work/load-lazy-mode-unification/README.md` (all `off`/`auto`/`auto-below`/`on`/bounded/dio/buffered arms on Qwen4 35B-A3B Q8_0 and Qwen3.8 Flash-Next IQ3_XXS, long eviction/prefetch-drop and cap-decline arms: one text hash per model, 0 fallbacks/errors), plus `validate-set.sh`, `check-gen-docs.sh`, `check-windows-portability.sh`, `check-offline-tests.sh`, `gate-ple-advise-once.sh`, the lazy-mode gate, `gate-prefill-logits.sh`, and `check-shlib-symbols.sh` on both configuration shapes.  Windows DirectIO compile/run and the contributor's Windows 11 + R9700 arms remain contributor/hardware-owned and are not claimed as run here.
+
+**Credit:** @zhq445078388 (`yikuaier <445078388@qq.com>`, PR #572) for the Win32 DirectIO engine and mapping release; register row in `CONTRIBUTORS.md`.
+
 ### 261219.028 amendment (r578, contributor PR #574, register @katalystnord): a shared compute pool's child re-reserves when another user shrinks the buffers (`0000`)
 
 **What it carries.**  `ggml/src/ggml-alloc.c`: `ggml_gallocr_needs_realloc()` now also checks that every buffer chunk is at least the allocator's recorded layout size (`ggml_dyn_tallocr_max_size(galloc->buf_tallocs[i], c) > ggml_vbuffer_chunk_size(galloc->buffers[i], c)` forces a re-reserve).  A child of a shared compute-buffer pool (`ggml_gallocr_new_child`) can otherwise keep a valid layout over non-NULL buffers whose chunk shrank when the parent ran the post-prefill `ggml_gallocr_drop_buffers()` and re-reserved a narrower layout for itself; the child then reused offsets past the chunk end and tripped `ggml_backend_tensor_alloc()`'s bounds assert.  No kernel, dispatch, option, environment variable or arithmetic change.
@@ -3119,7 +3179,7 @@ The 261209.009 amendment above has the mechanism and the Windows evidence.
 
 **Knobs** `GGML_CUDA_SLAB*` (arena, chunk, headroom, reserve, the transport fallback), `GGML_CUDA_GRAPH_*` (capture
 keys, the token cap, trace), `GGML_SCHED_STAGE_*`/`GGML_SCHED_PIPELINE_BUFS` (the staging transport's carve, probe,
-depth and keep-up), `GGML_CUDA_ALLREDUCE` (the comm arm), `GGML_CUDA_POOL_*`, `LLAMA_LAZY_MLOCK_RESERVE_MIB`, and
+depth and keep-up), `GGML_CUDA_ALLREDUCE` (the comm arm), `GGML_CUDA_POOL_*`, `LLAMA_LAZY_SIZE_MIB` / `LLAMA_LAZY_THRESHOLD_MIB` (the unified PLE manager, block 0012/0017), and
 the **build-time** options `ggml/src/ggml-hip/CMakeLists.txt` turns into definitions (`GGML_HIP_NO_VMM`,
 `GGML_HIP_GRAPHS`, and since r405 the two RDNA3_0 escapes `GGML_HIP_RDNA3_Q5K_DENSE_VDR2` /
 `GGML_HIP_FA_RDNA3_Q256_REG`, declared by `0000` and consumed by `0003`/`0004`).
@@ -3966,7 +4026,8 @@ RDNA3_5-only default-on policy override; r531 reproduced the unpinned gfx1151 wi
 uniform W=1 extension costs ~25 % decode, and deleted the arm, its quantizer WMMA layouts/helpers and the
 `GGML_CUDA_MMQ_FEW_WMMA` variable (retirement row in `FILE-SET-RETIREMENTS.tsv`).  NVIDIA's non-WMMA few-row path is
 untouched.  Details and the all-arch gate table: 261215.007 amendment above; `DIAGNOSTIC.md` §34.2; `INVARIANTS.md`
-r531.
+r531.  **r584 restores the arm for the 9..16-column class only** (261221.015 amendment; `DIAGNOSTIC.md` §34.3):
+W=1..8 remains the single MMVQ family, the retired env stays unread.
 
 **r442 (contributor PR #438, @briansp2020): a pipeline fill waits on its OWN backend's slot, not on the
 buffer's previous filler.**  This block owns the scheduler's fill helper (`sched_pipe_issue`, where the ring slot
@@ -4463,6 +4524,10 @@ GDN launch produces (`ggml_cuda_gdn_ng_arm` / `_skip`) and accepts the merged qk
 
 ### `0012` — F5 · the model/loader/graph/context seams
 
+**r584 amendment (issue #592):** `llm_graph_input_kq_derived::can_reuse()` resolves the recorded subcache
+(MAIN/BASE/SWA) through iSWA, hybrid-iSWA and DSA-iSWA wrappers, so a derived-mask graph on an iSWA model reuses
+instead of rebuilding; graph reuse/arithmetic only, text identical (261221.015).
+
 **r573 amendment (contributor PR #566, @zhq445078388).** The `stage_upload` / `stage_gather` interface carries `tail_zero` and documents the zeroing contract; `sched_stage_tensor_alloc_size()` sizes packed pipeline entries from the target device buffer type and `stage_upload` receives `tail_zero`; Meta `stage_input` reserves each slice's padded `alloc_bytes` and passes the tail; `stage_upload`'s plain fallback zeroes its tail.
 
 **r571 amendment (issue #571) -- hc declarations leave `ggml.h`; second-path unused locals removed.**  `ggml_hc_mix` / `ggml_hc_combine` and their call-site includes moved to `ggml-hc.h`; the synchronous `decode()` loop drops the unused `layer_inp_read` / `nextn_read` locals.
@@ -4555,7 +4620,7 @@ still assumes it: that is upstream's declaration to fix, tracked as an `upstream
 | 527 | `src/llama-model-loader.cpp` | the loader hook: the host-expert placement, `mlock`, the lazy reader's registration |
 | 350 | `ggml/src/ggml-backend-meta.cpp` | the Meta backend's context-side seams |
 | 62 | `ggml/src/ggml-backend.cpp` | the scheduler's **staged-repoint restore** (r431): the pipeline points a split input's copy tensor into the ring for the pass that consumes it, and puts the pointer back once that compute is enqueued; and the **stage-slot free event's owner** (r442): a consuming split records ITS OWN backend's free event, never the buffer's last filler's |
-| 330+319 | `src/llama-lazy-reader.cpp`, `src/llama-state-pipe.cpp` | the managed lazy reader and the pipelined state save/restore |
+| 330+319 | `src/llama-lazy-reader.cpp`, `src/llama-state-pipe.cpp` | the unified row-granular PLE manager (r581) and the pipelined state save/restore |
 
 … plus 150 smaller edits: the BF16 KV cache type, `llama-cparams.h`, `llama-graph.h`, the `llama-ext` API, the
 `tests/` additions and the four delivery tests.
@@ -4698,6 +4763,10 @@ through exactly the path that shipped before, and an explicit `0`/`1` wins.  Mea
 `--load-mode` reads 24.7 t/s on the staged 63 k arm with one text (`d9abefe5f103`, equal to the pre-arm tree) and
 the copy overlap returns to 86.5 % from 62.7 %.  The **wider** host-allocation policy (owning the pages *and*
 keeping the async upload ring) is `wip/host-memory-unification/` — opened, assessed, **not** activated here.
+The arm itself is block `0000`'s (`src/llama-model-loader.cpp`) and the windowed-run implication is block
+`0014`'s (`common/common.cpp`); this r421 note originally placed both under block `0012` (corrected at r582,
+issue #591).  Since r582 the arm is Linux-only and an unavailable/failed anon staging allocation falls back to
+the normal `read_buf` staging path with one WARN (`patches/README.md` 261221.011).
 
 **r423 — the host PLE gather hints each table page ONCE (contributor PR #427).**  The host-table gather (every arm
 whose 10-27 GiB `per_layer_token_embd` is served from the host mapping, which is the default for qwen4exp here — `-ot
@@ -4706,7 +4775,7 @@ per_layer_token_embd=CPU` is not needed) called `madvise(MADV_WILLNEED)` once pe
 fan-out, i.e. while the GPUs idle between ubatches.  A prompt-sized batch now keeps one bit per page on the model
 (`llama_model_qwen4exp::ple_advised`) and gives each page once; **the marks are forgotten whenever `/proc/vmstat`
 reports file-page reclaim** (`pgsteal_file`, or the `pgsteal_*` sum on an older kernel, plus `page_cache_drop`) since
-the previous batch, or cannot be read — so a box short of RAM keeps the per-row path `wip/ple-residency` measured as
+the previous batch, or cannot be read — so a box short of RAM keeps the per-row path `archive/work/ple-residency` measured as
 load-bearing (removing that loop costs 40 % of prefill / 1 708 -> 1 046 t/s).  Decode steps (fewer than 4096 gathered
 rows) keep the per-row call, and the marks are **Linux-only**: macOS has no reclaim counter, so a mark could never be
 forgotten there and a reclaimed page would be faulted back one row at a time, which is the cost the hint exists to
@@ -4759,7 +4828,7 @@ never mapped (declaration in `ggml-cuda-vmm.h`, block `0001`).  `INVARIANTS.md` 
 **r434 — the memory-fit arithmetic counts what a load makes RESIDENT (issue #435).**  `weights_resident_bytes()` is
 the number every fit check compares against a ceiling: a `TENSOR_READ_LAZY` table the lazy mode really reads row by
 row costs nothing (its pages are the model mapping's reclaimable page cache), the managed reader costs its
-`LLAMA_LAZY_BUF_MB` buffer, and `off`/`mlock`/`mlockr` cost the whole table because they make it resident; an
+`--lazy-size` bounded pool (r581; the old `LLAMA_LAZY_BUF_MB`/`mlock`/`mlockr` wording is historical) and `off` costs the whole table because it makes it resident; an
 in-file MTP/nextn head the load does not ask for is skipped, so it is not charged either.  The mode/size/platform
 gates are shared with `lazy_read::add()` (`whole_gate`), so the plan that decides what stays resident and the load
 that decides what to read row by row cannot drift.  The arch is asked, not the name: gemma3n stores a whole
@@ -4879,6 +4948,8 @@ Record: `DIAGNOSTIC.md` §59, `GREEDY-PURITY.md` §123, `benchmarks/2026-12-18-h
 **r572 amendment (contributor PRs #565 + #569, @zhq445078388, widened to Linux at review).**  (1) `wddm_free()` clamps a discrete GPU's free figure to `Budget - CurrentUsage` and logs `(local-budget clamped)` once (APUs/iGPUs and `GGML_CUDA_WDDM_FREE=0` unchanged).  (2) `optional_alloc_within_free_cap()` takes the incremental request and enforces the slab-inactive free-VRAM floor (`GGML_CUDA_OPTIONAL_ALLOC_MIN_FREE_MIB`, default 768 MiB, auto-raised by `GGML_CUDA_LOW_FREE_MIB + 256` / `GGML_CUDA_MIN_FREE_MIB`; `0` or `OPTIONAL_ALLOC_MAX_FREE_PCT=0` disables) on every HIP build, not only `_WIN32` — Linux dense models, declined slabs and `GGML_CUDA_SLAB=0` are covered; `h2d_scratch` is also under the existing slab-active cap on Linux.
 
 ### `0013` — F5/F6 · the MTP draft family
+
+**r580 amendment (issue #583, @Radu0120) -- the DFlash/DSpark drafter aligns an embedding batch unless it is a pinned M-RoPE image.**  `common/speculative_impl_draft_dflash::process()` skipped `spec_draft_align_cache()` for every embedding batch, on the assumption that only an M-RoPE image reaches it and that such an image pins all of its rows to one position.  A non-M-RoPE vision model (Glimmer 1.5) gives its image rows consecutive positions, so when a reused prompt's first newly ingested batch was that image and the image straddled `n_prompt - n_swa` (or sat across the reuse gap), the stale draft-cache prefix was never dropped and the strict batch check rejected it (`inconsistent sequence positions` -> `failed to process mtmd chunk`, HTTP 500).  The skip predicate (`has_embeddings && n_rows > 1 && first_pos == last_pos`) is now computed once per sequence and used by both the alignment loop and the ingestion loop: every batch that will be ingested is aligned, and only a multi-row pinned M-RoPE image keeps its forward jump.  Gate: `scripts/gate-spec-reuse-window.sh` gained the two vision arms (`vision`/`vision0`).
 
 **r571 amendment (issue #571) -- `test-mtp-draft-vocab` uses the non-deprecated batch API.**  The test now builds with `llama_batch_ext_init` / `llama_batch_ext_set_embd_state` / `llama_process` / `llama_batch_ext_free`.
 *+2106 / −136 · 14 files · absorbed r382 02 (43 %), 13 (31 %)*
@@ -5063,8 +5134,10 @@ indexer — its attention reaches at most `indexer_top_k` entries per step — b
 the attended subset it actually reads.  **Not shipped**, both measured and both rejected (maintainer, 2026-12-04):
 the tensor-split per-child fan-out (exact, and a loss everywhere an AR is active) and a two-span prefill convert
 that read the ring (−0.05 %/−0.1 %, a wash).  A windowed run also **implies `LLAMA_LOAD_ANON_MLOCK=1`** (block
-`0012`): without it a non-mapped `--load-mode` destroys the win (9.4 against 14.3 t/s on the x8 box, the same 0.66
-ratio the x16 box reads), because the loss was the loader's host staging and not the ring.
+`0014`; the loader arm is block `0000`): without it a non-mapped `--load-mode` destroys the win (9.4 against 14.3 t/s on the x8 box, the same 0.66
+ratio the x16 box reads), because the loss was the loader's host staging and not the ring.  The implication is
+Linux-only since r582, and the loader falls back to normal staging with one WARN if the arm is unavailable or its
+anon allocation fails (issue #591).
 
 **r422 (GitHub issue #426, [@GoldenLeafBird](https://github.com/GoldenLeafBird)): the mirror's `mlock` needs `#if defined(__linux__)` AROUND it, not on the `munmap`
 below.**  The pin block sat inside `if (!hostalloc)` with the guard only on the register's failure path, so
