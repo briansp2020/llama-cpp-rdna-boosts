@@ -180,6 +180,15 @@ set(LLAMA_CONTEXT_TEST_SRC
     llama-context/test-util.cpp
 )
 llama_build(${LLAMA_CONTEXT_TEST_SRC})
+llama_build(test-recurrent-state-depth.cpp)
+llama_build(test-logits-width-probe.cpp)
+# QSA derived-visibility multi-sequence purity probe (issue #445): needs a model + text, so the
+# comparison between the derived and the uploaded-mask arm is scripts/gate-qsa-multiseq-purity.sh
+llama_build(test-qsa-multiseq-purity.cpp)
+# multi-sequence gate/beta fusion regression (issue #204): no model needed, skips without a CUDA device
+llama_build_and_test(test-fusion-gate-beta-multiseq.cpp LINK ggml)
+llama_build_and_test(test-fa-causal.cpp LINK ggml LABEL "main behavior backend")
+llama_build_and_test(test-moe-cache-plan.cpp LABEL "main behavior")
 
 if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     # these tests are disabled on Windows because they use internal functions not exported with LLAMA_API (when building with shared libraries)
@@ -192,6 +201,11 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-batch-alloc.cpp  LABEL behavior  LINK llama)
     llama_build_and_test(test-kv-cache.cpp LABEL behavior)
     target_include_directories(test-kv-cache PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    # `--spec-draft-mtp-vocab`: the MTP draft vocabulary subset is PER CONTEXT.  BUILD only, like the other
+    # model-needing tests above: it wants `-m <a qwen35/qwen35moe file with an MTP head>`, so registering it in
+    # ctest would just add a red arm with no model to run on.
+    llama_build(test-mtp-draft-vocab.cpp)
+    target_include_directories(test-mtp-draft-vocab PRIVATE ${PROJECT_SOURCE_DIR}/src)
     llama_build_and_test(test-chat.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     target_include_directories(test-chat PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
     target_link_libraries(test-chat PRIVATE server-context)
@@ -230,6 +244,11 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
 endif()
 
 llama_build(test-llama-archs.cpp)
+if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
+    # internal-symbol test: test-lazy-reader uses llama_lazy_reader/llama_log_internal, which are not
+    # exported with LLAMA_API under a Windows shared build (same rule as the block above).
+    llama_build_and_test(test-lazy-reader.cpp)
+endif()
 if (GGML_CPU AND (NOT WIN32 OR NOT BUILD_SHARED_LIBS))
     llama_build(test-fp8.cpp)
     set(FP8_MODEL_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-models-fp8")
@@ -257,7 +276,7 @@ llama_test(
     test-llama-archs
     NAME test-generate-models
     LABEL "main behavior backend"
-    ARGS -o "${MODEL_DIR}"
+    ARGS -s 1 -o "${MODEL_DIR}"
 )
 set_tests_properties(test-generate-models PROPERTIES
     FIXTURES_SETUP generate-models
@@ -295,6 +314,28 @@ set_tests_properties(test-llama-context PROPERTIES
     ENVIRONMENT "GGML_SCHED_DEBUG_REALLOC=1"
 )
 
+# snapshots for the speculative verify band: n_rs_seq 1..15 through the
+# full rollback range, compared against a sequential reference
+# (the deep n-gram replay depth is swept on request: LLAMA_TEST_RS_DEPTHS=63, see the test)
+llama_test(
+    test-recurrent-state-depth
+    LABEL main
+    ARGS -m "${MODEL_DIR}/qwen35-dense.gguf"
+)
+set_tests_properties(test-recurrent-state-depth PROPERTIES
+    FIXTURES_REQUIRED generate-models
+)
+
+llama_test(
+    test-recurrent-state-depth
+    NAME test-recurrent-state-depth-qwen4exp
+    LABEL main
+    ARGS -m "${MODEL_DIR}/qwen4exp-moe.gguf"
+)
+set_tests_properties(test-recurrent-state-depth-qwen4exp PROPERTIES
+    FIXTURES_REQUIRED generate-models
+)
+
 llama_build(test-fusion.cpp)
 
 llama_build_and_test(test-chat-peg-parser.cpp peg-parser/simple-tokenize.cpp  LABEL behavior)
@@ -315,6 +356,7 @@ llama_test_cmd(python3
 llama_build_and_test(test-json-schema.cpp  LABEL behavior)
 llama_build_and_test(test-chat-auto-parser.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 llama_build_and_test(test-chat-template.cpp  LABEL behavior)
+llama_build_and_test(test-model-scan.cpp     LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 # debug tool for chat template differential analysis (not registered as a test, run it manually)
 llama_build(test-chat-analysis.cpp)
 llama_build_and_test(test-log.cpp  LABEL behavior)
@@ -356,6 +398,9 @@ llama_build_and_test(test-thread-safety.cpp  LABEL "main backend"  ARGS -m "${MO
 set_tests_properties(test-thread-safety PROPERTIES FIXTURES_REQUIRED test-download-model)
 
 llama_build_and_test(test-arg-parser.cpp  LABEL behavior)
+llama_build_and_test(test-preset.cpp  LABEL behavior)
+llama_build_and_test(test-speculative-adaptive.cpp)
+llama_build_and_test(test-spec-type-exclusion.cpp  LABEL behavior)
 llama_build_and_test(test-quantize-target.cpp  LABEL quantize  LINK llama)
 llama_build_and_test(test-model-resolution.cpp  LABEL behavior)
 # the test serves its repos from an httplib server, and the library links it privately
@@ -459,6 +504,8 @@ if (NOT LLAMA_USE_SYSTEM_GGML)
     llama_build_and_test(test-gguf.cpp  LABEL behavior  LINK ggml)
     llama_build_and_test(test-alloc.cpp  LABEL "behavior backend"  LINK ggml)
     llama_build_and_test(test-backend-tensor.cpp LINK ggml)
+    llama_build_and_test(test-backend-meta-plan.cpp LINK ggml)
+    llama_build_and_test(test-sched-nosplit.cpp LINK ggml)
 endif()
 
 llama_build(test-export-graph-ops.cpp)

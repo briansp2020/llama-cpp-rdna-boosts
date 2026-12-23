@@ -155,7 +155,7 @@ int llama_completion(int argc, char ** argv) {
     const llama_vocab * vocab = llama_model_get_vocab(model);
 
     // note: the time for chat template initialization is not negligible:
-    auto chat_templates = common_chat_templates_init(model, params.chat_template);
+    auto chat_templates = common_chat_templates_init(model, params.chat_template, "", "", common_chat_scan_params_from(params));
 
     // start measuring performance timings from here
     llama_perf_context_reset(ctx);
@@ -643,7 +643,13 @@ int llama_completion(int argc, char ** argv) {
                 const bool is_last_batch = (n_consumed >= (int) embd_inp.size());
                 const bool save_now = session_do_save && is_last_batch;
                 session_tokens.insert(session_tokens.end(), embd.begin(), embd.end());
-                if (!common_prompt_batch_decode(ctx, session_tokens, embd.size(), n_past, params.n_batch, path_session, save_now)) {
+                const llama_token * lookahead = nullptr;
+                int n_lookahead = 0;
+                if (n_consumed < (int) embd_inp.size()) {
+                    lookahead = embd_inp.data() + n_consumed;
+                    n_lookahead = std::min<int>((int) (embd_inp.size() - n_consumed), params.n_batch);
+                }
+                if (!common_prompt_batch_decode(ctx, session_tokens, embd.size(), n_past, params.n_batch, path_session, save_now, lookahead, n_lookahead)) {
                     return 1;
                 }
                 n_session_consumed += embd.size();
