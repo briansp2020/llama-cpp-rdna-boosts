@@ -36,7 +36,7 @@ host check are the release's.
  1 file changed, 38 insertions(+), 3 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index f7dc04120b..f34d980682 100644
+index 2991a5526e..c766012406 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1688,7 +1688,7 @@ static void mul_mat_vec_q_switch_fusion_ksplit(

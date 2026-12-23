@@ -1,22 +1,22 @@
-# ours: our production stack on top of the current rdna-boosts release (r604)
+# ours: our production stack on top of the current rdna-boosts release (r611)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v20-6a72ead81-r604`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `6a72ead81` + the
+**Base:** `v20-6a72ead81-r611`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `6a72ead81` + the
 release). The patches apply to that release, not to the files beside `ours/` on this branch: a GitHub sync can move
 those to a newer release, and the release tags are not copied to forks.
 
 ```
 git clone -b ours https://github.com/briansp2020/llama-cpp-rdna-boosts ours-branch
-git clone -b v20-6a72ead81-r604 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
+git clone -b v20-6a72ead81-r611 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout 6a72ead81
-bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r604 release
+bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r611 release
 git am ../ours-branch/ours/*.patch                               # 24 patches (0001-0024)
-git rev-parse HEAD^{tree}                                        # 5c21608695dd...
+git rev-parse HEAD^{tree}                                        # 29f5ce535074...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
@@ -67,7 +67,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `5c21608695dd`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `29f5ce535074`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -140,7 +140,7 @@ results for several engines on R9700 cards with its own runner.
 | | what | switch (off) |
 |---|---|---|
 | 0001 | **everything outside `moe-expert-cache.cu` (scheduler, server, MoE / GDN / shared-expert fusions, dedup, slab allocator, the KV lending hooks, the checkpoint pool, the RDNA2 rows-abreast K loop)**<br>Our strided-upload fallback uses the release's host stream (`ggml_cuda_host_stream()`) | per feature; `GGML_CUDA_MOE_ROWS_ABREAST=0` |
-| 0002 | **qwen4exp: gate copy before attention on prefill-sized graphs**<br>The gate copy runs before attention on prefill-sized graphs, so the full Q projection is freed before the attention (-192 MiB at the `-ub 4096` prefill peak). | `LLAMA_GATE_EARLY=0` |
+| 0002 | **qwen4exp: gate copy before attention on prefill-sized graphs**<br>The gate copy runs before attention on prefill-sized graphs, so the full Q projection is freed before the attention (-192 MiB at the `-ub 4096` prefill peak).<br>- r611: inert. Since r605 the release reads the gate as a strided view of the Q projection (upstream `79513e8fb`, no gate copy), so moving the view earlier frees nothing; the 256K needle prompt still fits (6,358). To be dropped at the next rebase | `LLAMA_GATE_EARLY=0` |
 | 0003 | **decode fusions and mmvq on the Qwen / hyperconnection graph**<br>- the dual-output mmvq fusion skips weights that live in a compute buffer<br>- decode MoE gate+up+GLU fusion also when the GLU output overlaps only the unfilled weight copy<br>- the Q8_1 copy of a layer's input is carried across the routed-MoE graph split, so the routed experts do not quantize it again; bit-identical<br>- mmvq: the dense gate/up + GLU fusion at the verify width (2-8 tokens, RDNA4), the launch also publishing the down projection's Q8_1 input; the shared expert's 3 launches per layer become 1; bit-identical<br>- mmvq-moe (RDNA4): rows per block 8 (8-10 K-blocks) or 4 (11-15) where 2-row blocks leave the last pass partly idle; the Q5_0 MoE down at K 320 goes 48 -> 34 us at 4 tokens; output changes at rounding level (KLD ~0)<br>- hyperconn: hc_combine_norm also writes the Q8_1 MMQ activation of its dense consumer, so that matmul skips its own quantize (prefill, 64+ tokens); 31.5k prefill +1.9 %, 259.6k needle +1.4 %; bit-identical | `GGML_CUDA_FUSION_CHECK_LEAVES=0`; `GGML_MOE_FUSE_COPY_ALIAS=0`; `GGML_CUDA_Q8_1_CARRY=0`; `GGML_CUDA_DENSE_GLU_VERIFY=0`; `GGML_CUDA_MOE_RPB_K=0`; `GGML_CUDA_HC_CN_MMQ_Q8=0` |
 | 0004 | **scheduler and meta device: overlap under `-sm tensor` and layer pipelining**<br>- layer split with pipeline parallelism overlaps the devices on ROCm: host inputs go through a pinned per-(backend, copy) ring uploaded on the split's stream; opt-in `LLAMA_KV_N_PAD_PREFILL_POW2=1`<br>- multi-device: `alloc_splits` does not drain before re-pointing a graph when no buffer grows; with `-sm tensor` it drains right after the re-point instead (2K-8K prefill +7-9 %, 34K without its slow mode, decode unchanged), with `-sm layer` not at all (the devices overlap ubatches)<br>- `-sm tensor`: graph inputs in pinned memory (the meta device's first child host buffer type), uploaded asynchronously per device; host compute buffers kept across the drop<br>- meta: the split-input copy of a split host weight is sized at the largest device slice, not the whole tensor<br>- `-sm tensor` ubatch overlap: asynchronous graph-input views, asynchronous CPU-split output upload, deferred input wait<br>- meta (tensor split): cheaper split-state misses -- lean source states, states derived between the allocation and compute lookups (the walk pruned per buffer is the release's, PR #466); agent-turn prompt time -10 %, outputs identical<br>- layer split, pipeline staging: a stage buffer's free event is recorded on the consumer's own backend and a fill waits on its own backend's event. After a refused fill on one GPU the release recorded the other GPU's event ("invalid resource handle" at the first long prompt, `-sm layer` with host experts); `-sm tensor` never pipelines. Offered as rdna-boosts PR #438 | `GGML_SCHED_INPUT_STAGE=0`; `GGML_SCHED_DEFER_ALLOC_SYNC=0` (upstream drain), `=1` (no drain), `=2` (drain after the re-point); `LLAMA_META_HOST_BUFT=0`, `GGML_SCHED_ASYNC_USER_INPUT=0`, `GGML_GALLOC_DROP_HOST=1`; `GGML_META_SLICE_ALLOC=0`; `GGML_SCHED_ASYNC_INPUT_VIEWS=0`, `GGML_SCHED_ASYNC_CPU_OUT=0`, `LLAMA_DEFER_INPUT_WAIT=0`; `GGML_META_SS_LEAN=0`, `GGML_META_SS_DERIVE=0` |
 | 0005 | **server / llama: checkpoint and state copies**<br>- server: when the last prompt chunk is the checkpoint tail and has the verify width (draft n_max + 1), all its rows are outputs, so the first verify reuses the tail's graph (agent-style 2K extensions -3.4 % time)<br>- llama-batch: ubatch data blocks that no ubatch references any more are reused instead of freshly allocated (capped at 256 MiB, `LLAMA_UBATCH_REUSE_MIB`), so the MTP draft no longer zero-fills and page-faults ~100 MiB of state rows after every long prompt; server-thread page faults -92 %, 4.2k-token request -20..27 ms; output unchanged<br>- checkpoint and state copies: a checkpoint's state copy is queued before the next batch and finished after it, so the host-side copy overlaps GPU work (agent turns -11..-12 ms); a state copy larger than the pinned stage (`LLAMA_STATE_ASYNC_MAX_MIB`, 256) runs the batched copy in rounds of the stage size instead of tensor by tensor through pageable memory (350 MiB prompt-cache save 52-68 -> 20-37 ms, its load -26..-32 ms); a fresh large prompt-cache buffer (64 MiB or more) gets n/16 of extra capacity, so the next saves of a growing conversation reuse it (120-130K-token agent-turn saves 0.33-0.37 s -> 0.12-0.13 s). Same bytes<br>- the release stages state per device; the queued checkpoint copy used the single-region stage that replaced, so the copy is not queued until it is ported to the per-device stage | `LLAMA_CKPT_TAIL_OUTPUTS=0`; `LLAMA_UBATCH_REUSE=0`; `LLAMA_CKPT_ASYNC=0`, `LLAMA_STATE_ASYNC_ROUNDS=0`, `LLAMA_SERVER_CACHE_SLACK=0` |
@@ -247,7 +247,24 @@ History, measured on our builds while these patches were ours: Unsloth `NemoChon
 
 `-sm layer` without MTP decodes 70 t/s at depth 0. The table was measured on r578 + 36; the folds added in r586 + 41 (the former 0034-0041) gave about 8 % more decode and 14 % more MTP decode at depth 0 (`-sm tensor` 95 -> 103 t/s, `-sm tensor` + MTP n-max 3 131-134 -> 151-152 t/s), not re-measured with `bench/llbench.py`. With MTP (and MTP + `ngram-mod`) the greedy text equals the text without it in each split mode. `-sm tensor` against `-sm layer`: full-logit KLD 0.0015, same top token 98.2 % (wikitext, 4 x 2048), the size of the release-vs-upstream difference on this model; `-ts 5,6` gives the same. A slot saved under one split mode restores under the other (byte-identical re-save). With `ngram-mod` and no model drafter (rollback window 0) every draft takes the server's checkpoint path, which is not exact for NemoChonk in either split mode.
 
-## Validation (r604 + 24, 2026-12-23)
+## Validation (r611 + 24, 2026-12-23)
+
+- Rebased from r604 onto r611 (same upstream `6a72ead81`). All 24 patches carry over with their numbers. Two
+  conflicts, both kept from each side: the release's sparse-tile flash attention (r608) and 0001's Q8_0 `c_perm`
+  V-tile load, and the release's MoE host-lane guards (r611, PR #612) and 0007's tier hooks (the tier still answers
+  `moe_cache_table_serves`, now next to the release's `fill_failed` check). The release's no-split collapse is inert
+  under `-sm tensor`. 0002 is inert since the release's r605 gate view (see its row).
+- Production model (Qwen3.8-Flash-Next UD-IQ4_XS, 2x R9700 `-sm tensor`, the production compose file): the same
+  output as r604 + 24. Greedy `d7a351727c4d`, the 4.4K prompt set `48c8dc8d1949`, mid prefill `1997f40e8a3c`, depth
+  texts `8bb1a8df2fa9` / `1eef80d2cd8b`, 256K needle 6,358 (259,620-token prompt, 4,034 t/s prefill); 0 faults.
+  Qwen4-35B-A3B (Q4_K_M): short / MTP `883dd2a237df`, long / long MTP `8474808ebf1b`.
+- Validation suites (7-model comparison against the stock r611 release, one-GPU production configuration, `-sm layer`
+  and `-sm tensor`, Inkling-2-Mini): PASS, 0 problems, 0 warnings.
+- No stress run, no new KLD run (the production hashes are unchanged).
+- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
+  from a fresh clone) is tree `29f5ce535074`.
+
+### r604 + 24 (2026-12-23)
 
 - Rebased from r586 onto r604 (same upstream `6a72ead81`). The release took 17 of our 41 patches: the NemoChonk series
   0029-0039 (r591, from our rdna-boosts PR #601), 0016, 0019, 0023 and 0024 (r594-r603), and 0040 / 0041 (r601 / r603,

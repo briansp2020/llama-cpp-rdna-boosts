@@ -322,7 +322,7 @@ index 9d85d10e7a..0d539306bf 100644
  
      LLAMA_API size_t llama_state_seq_get_size_ext(
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index af39ceb0b2..1b04b25b98 100644
+index 19c302ab14..23e274a8f3 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -14,6 +14,7 @@
@@ -333,7 +333,7 @@ index af39ceb0b2..1b04b25b98 100644
  #include "llama-kv-cache-iswa.h"
  #include "llama-mmap.h"
  #include "llama-model.h"
-@@ -8935,6 +8936,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
+@@ -8989,6 +8990,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
      return ctx->get_memory();
  }
  
@@ -369,7 +369,7 @@ index af39ceb0b2..1b04b25b98 100644
      ctx->synchronize();
  
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 9943b905cd..d272117c70 100644
+index d958dbdf9c..3b77f0cdb2 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -811,6 +811,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
@@ -413,7 +413,7 @@ index 9943b905cd..d272117c70 100644
  
      return res;
  }
-@@ -4587,6 +4593,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
+@@ -4588,6 +4594,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
  
          inp->n_conv = std::max(n_conv_r, n_conv_p);
          inp->n_pend = cparams.n_rs_seq + 1;
@@ -422,7 +422,7 @@ index 9943b905cd..d272117c70 100644
  
          inp->rep_cols = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->n_conv, n_seqs);
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 43a5560bb7..e2ae4f498f 100644
+index 7dbc0b3cc9..bd8eb2e55e 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
 @@ -372,6 +372,7 @@ public:

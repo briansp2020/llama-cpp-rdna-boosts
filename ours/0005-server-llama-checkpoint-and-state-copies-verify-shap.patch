@@ -254,10 +254,10 @@ index a9f6a37014..e79fdd548f 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index edfafa54ff..af39ceb0b2 100644
+index b82e222143..19c302ab14 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1491,6 +1491,7 @@ llama_context::llama_context(
+@@ -1492,6 +1492,7 @@ llama_context::llama_context(
  }
  
  llama_context::~llama_context() {
@@ -265,7 +265,7 @@ index edfafa54ff..af39ceb0b2 100644
      // give the Meta view-slot pair back: the pair belongs to the BUFFER, so a later context may reuse it
      meta_slot_pairs().release(meta_slot_pair);
      meta_slot_pair = -1;
-@@ -6002,6 +6003,57 @@ static bool llama_state_async_enabled(size_t total) {
+@@ -6056,6 +6057,57 @@ static bool llama_state_async_enabled(size_t total) {
      return total <= max_bytes || llama_state_banded_enabled();
  }
  
@@ -323,7 +323,7 @@ index edfafa54ff..af39ceb0b2 100644
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
  // pinned regions and the device copies back to back, so a 112.6 MiB recurrent checkpoint paid ~5.3 ms of
  // memcpy plus ~6.4 ms of device copies per restore (and 5.7 + 6.3 per save) serially.  The pieces are cut into
-@@ -6792,6 +6844,25 @@ public:
+@@ -6846,6 +6898,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -349,7 +349,7 @@ index edfafa54ff..af39ceb0b2 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -7107,6 +7178,25 @@ public:
+@@ -7161,6 +7232,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -375,7 +375,7 @@ index edfafa54ff..af39ceb0b2 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -9121,6 +9211,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+@@ -9175,6 +9265,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
      return ctx->state_seq_set_data(seq_id, src, size, flags);
  }
  

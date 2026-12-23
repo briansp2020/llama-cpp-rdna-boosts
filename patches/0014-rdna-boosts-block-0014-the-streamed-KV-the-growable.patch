@@ -1,4 +1,4 @@
-From ba22ffc87fda22b9e41485f23c6fd9d6947b0dcc Mon Sep 17 00:00:00 2001
+From 4b8dba2d648ca108d0eb1389d402d0d33147869f Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:54 -0600
 Subject: [PATCH 14/20] rdna-boosts: block 0014: the streamed KV: the growable
@@ -3722,7 +3722,7 @@ index a960c0b12..191ab7e57 100644
      return K->type != V->type && !ggml_cuda_fattn_tile_kv_mixed_ok(K, V);
  }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 2d8dc46b5..7aea612a1 100644
+index 830c92fc6..bf443fc3c 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -4,6 +4,11 @@
@@ -6930,7 +6930,7 @@ index 2d8dc46b5..7aea612a1 100644
  
  static void * ggml_backend_cuda_comm_init(ggml_backend_t * backends, size_t n_backends) {
      for (size_t i = 0; i < n_backends; i++) {
-@@ -6795,6 +9759,7 @@ static bool ggml_backend_cuda_device_supports_buft(ggml_backend_dev_t dev, ggml_
+@@ -6796,6 +9760,7 @@ static bool ggml_backend_cuda_device_supports_buft(ggml_backend_dev_t dev, ggml_
          // this device's split and `MUL_MAT_ID` reads it in place.  Not a host buft on purpose: a host buft would
          // make the table a scheduler INPUT and re-upload the expert bank on every ubatch.
          (ggml_backend_buft_is_cuda_gtt_store(buft) && buft->device == dev) ||
@@ -6938,7 +6938,7 @@ index 2d8dc46b5..7aea612a1 100644
  }
  
  static int64_t get_op_batch_size(const ggml_tensor * op) {
-@@ -6812,6 +9777,15 @@ static int64_t get_op_batch_size(const ggml_tensor * op) {
+@@ -6813,6 +9778,15 @@ static int64_t get_op_batch_size(const ggml_tensor * op) {
      }
  }
  
@@ -6954,7 +6954,7 @@ index 2d8dc46b5..7aea612a1 100644
  static bool ggml_backend_buft_is_cuda_host_expert(ggml_backend_buffer_type_t buft) {
      // r307: the pageable model mapping behind the pool (`ROCm_HostMap`) is the second half of the tier.  It is
      // recognised by its name because `ggml_backend_buft_is_cuda_host()` above is the PINNED type's identity, and
-@@ -7833,8 +10807,84 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -7834,8 +10808,84 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
      GGML_UNUSED(reg);
  }
  
@@ -7656,7 +7656,7 @@ index 222eba4fc..1c3957385 100644
 +                                               : "the pinned host master (ROCm_Host)");
  }
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 55db33c1d..71e1e48ab 100644
+index c2fb9fec0..56917ce06 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -15,6 +15,7 @@
@@ -7667,7 +7667,7 @@ index 55db33c1d..71e1e48ab 100644
  #include "llama-memory-hybrid.h"
  #include "llama-memory-hybrid-iswa.h"
  #include "llama-memory-recurrent.h"
-@@ -3836,6 +3837,18 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3837,6 +3838,18 @@ ggml_tensor * llm_graph_context::build_attn(
          // `data` pointers are the stable per-layer keys `launch_fattn` resolves.  `kv_stage_active()` is false on
          // every cache that is not windowed, so a default run does not even reach the resolver; a provider that
          // cannot stage exports no proc address and the hook is null.
@@ -8995,7 +8995,7 @@ index f862021c0..3a5f7c48f 100644
          vram = 0;
          ram  = 0;
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index bb9a8526e..8d4406a77 100644
+index b8d51a65d..fda99f1d1 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -90,6 +90,7 @@ static int64_t qsa_env_tokens(const char * name) {
@@ -9068,7 +9068,7 @@ index bb9a8526e..8d4406a77 100644
  
      // PLE n-gram hash embeddings; if the key group is absent every field stays zero
      hparams.is_ple_impl.reset();
-@@ -1644,6 +1635,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+@@ -1645,6 +1636,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
      // call per target chunk, as the reference does.  Otherwise it stays a plain KV cache.
      llm_graph_input_attn_kv * inp_attn = nullptr;
      const llama_memory_hybrid_idx_context * mctx_hyb = nullptr;
@@ -9076,7 +9076,7 @@ index bb9a8526e..8d4406a77 100644
          auto * inp_hyb = build_inp_mem_hybrid();
          const auto * m = static_cast<const llama_memory_hybrid_idx_context *>(inp_hyb->mctx);
          if (m->get_idx() != nullptr) {
-@@ -1657,6 +1649,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+@@ -1658,6 +1650,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
                  if (t) { ggml_build_forward_expand(gf, ggml_scale(ctx0, ggml_cast(ctx0, t, GGML_TYPE_F32), 0.0f)); }
              }
          }

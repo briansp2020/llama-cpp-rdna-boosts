@@ -22,10 +22,10 @@ Depth 0 is unchanged.
  2 files changed, 51 insertions(+), 6 deletions(-)
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 71e1e48ab5..9943b905cd 100644
+index 56917ce06d..d958dbdf9c 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -4686,6 +4686,18 @@ void llm_graph_context::build_conv_state_store(
+@@ -4687,6 +4687,18 @@ void llm_graph_context::build_conv_state_store(
          return;
      }
  
@@ -44,7 +44,7 @@ index 71e1e48ab5..9943b905cd 100644
      // [TAG_RECURRENT_ROLLBACK_SPLITS]
      // this logic assumes that the last (n_rs_seq + 1) tokens of a sequence in a batch are inside
      //   the same ubatch, which `split_equal()` guarantees via its n_keep_tail argument
-@@ -4693,12 +4705,33 @@ void llm_graph_context::build_conv_state_store(
+@@ -4694,12 +4706,33 @@ void llm_graph_context::build_conv_state_store(
      const int64_t K  = (int64_t) cparams.n_rs_seq + 1;
      const int64_t Kw = std::min(n, K);
  
@@ -85,10 +85,10 @@ index 71e1e48ab5..9943b905cd 100644
      ggml_tensor * slot_order = ggml_view_1d(ctx0, s_slot_rev, Kw, ggml_row_size(GGML_TYPE_I32, K - Kw));
  
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 4f99af95b6..43a5560bb7 100644
+index 52db74accb..7dbc0b3cc9 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -1260,6 +1260,18 @@ struct llm_graph_context {
+@@ -1262,6 +1262,18 @@ struct llm_graph_context {
  
      ggml_backend_t backend_cpu; // TODO: needed by build_attn_mha, figure out a way to remove?
  
