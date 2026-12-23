@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 20:41:03 +0000
-Subject: [PATCH 05/41] server / llama: checkpoint and state copies --
+Subject: [PATCH 05/24] server / llama: checkpoint and state copies --
  verify-shape checkpoint tail, ubatch data block reuse, copies queued before
  the next batch and in rounds
 
@@ -61,10 +61,10 @@ prompts, agent turns with checkpoint-restore branches); agent turns -11..-12 ms 
  10 files changed, 301 insertions(+), 19 deletions(-)
 
 diff --git a/common/common.cpp b/common/common.cpp
-index 9a0eab8b0d..f72d01d9ec 100644
+index 1d09205f20..22fa137fac 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -3663,7 +3663,8 @@ void common_prompt_checkpoint::update_pos(
+@@ -3720,7 +3720,8 @@ void common_prompt_checkpoint::update_pos(
  void common_prompt_checkpoint::update_tgt(
          llama_context * ctx,
          llama_seq_id seq_id,
@@ -74,7 +74,7 @@ index 9a0eab8b0d..f72d01d9ec 100644
      if (ctx == nullptr) {
          return;
      }
-@@ -3674,7 +3675,8 @@ void common_prompt_checkpoint::update_tgt(
+@@ -3731,7 +3732,8 @@ void common_prompt_checkpoint::update_tgt(
          data_tgt.resize(ckpt_size);
      }
  
@@ -85,10 +85,10 @@ index 9a0eab8b0d..f72d01d9ec 100644
          GGML_ABORT("checkpoint size mismatch: expected %zu, got %zu\n", ckpt_size, n);
      }
 diff --git a/common/common.h b/common/common.h
-index b3ed590be0..6c431ca4ae 100644
+index 6d12f435a7..0db80224f8 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -1619,10 +1619,12 @@ struct common_prompt_checkpoint {
+@@ -1627,10 +1627,12 @@ struct common_prompt_checkpoint {
              llama_pos pos_min,
              llama_pos pos_max);
  
@@ -103,10 +103,10 @@ index b3ed590be0..6c431ca4ae 100644
      void update_dft(
              llama_context * ctx,
 diff --git a/include/llama.h b/include/llama.h
-index 710d945f46..54f9f4a876 100644
+index 57eb7bb7b2..9d85d10e7a 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -1119,6 +1119,23 @@ extern "C" {
+@@ -1121,6 +1121,23 @@ extern "C" {
                      llama_seq_id   dest_seq_id,
             llama_state_seq_flags   flags);
  
@@ -254,10 +254,10 @@ index a9f6a37014..e79fdd548f 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 2acedcb55d..bca501dc7a 100644
+index edfafa54ff..af39ceb0b2 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1420,6 +1420,7 @@ llama_context::llama_context(
+@@ -1491,6 +1491,7 @@ llama_context::llama_context(
  }
  
  llama_context::~llama_context() {
@@ -265,7 +265,7 @@ index 2acedcb55d..bca501dc7a 100644
      // give the Meta view-slot pair back: the pair belongs to the BUFFER, so a later context may reuse it
      meta_slot_pairs().release(meta_slot_pair);
      meta_slot_pair = -1;
-@@ -5931,6 +5932,57 @@ static bool llama_state_async_enabled(size_t total) {
+@@ -6002,6 +6003,57 @@ static bool llama_state_async_enabled(size_t total) {
      return total <= max_bytes || llama_state_banded_enabled();
  }
  
@@ -323,7 +323,7 @@ index 2acedcb55d..bca501dc7a 100644
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
  // pinned regions and the device copies back to back, so a 112.6 MiB recurrent checkpoint paid ~5.3 ms of
  // memcpy plus ~6.4 ms of device copies per restore (and 5.7 + 6.3 per save) serially.  The pieces are cut into
-@@ -6721,6 +6773,25 @@ public:
+@@ -6792,6 +6844,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -349,7 +349,7 @@ index 2acedcb55d..bca501dc7a 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -7036,6 +7107,25 @@ public:
+@@ -7107,6 +7178,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -375,7 +375,7 @@ index 2acedcb55d..bca501dc7a 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -9045,6 +9135,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
+@@ -9121,6 +9211,22 @@ size_t llama_state_seq_set_data_ext(llama_context * ctx, const uint8_t * src, si
      return ctx->state_seq_set_data(seq_id, src, size, flags);
  }
  
@@ -442,7 +442,7 @@ index 8baf33e227..668914c279 100644
  // ONE region on the output device's own pinned host type when the output is not a split (`-sm layer`, one GPU) --
  // i.e. the single region r96 introduced is region 0 of this set, served by the same code, and there is no second
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index f6f907dd40..8a7f43a686 100644
+index dab2f29112..3cb4c4ac68 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -1533,6 +1533,22 @@ private:
@@ -493,7 +493,7 @@ index f6f907dd40..8a7f43a686 100644
  #ifdef DEBUG_TIMINGS
          static int64_t t_prev = 0;
          int64_t t_start = ggml_time_us();
-@@ -6122,6 +6147,23 @@ private:
+@@ -6127,6 +6152,23 @@ private:
                          // extract the logits only for the last token
                          batch.set_output(batch.size() - 1, true);
  
@@ -517,7 +517,7 @@ index f6f907dd40..8a7f43a686 100644
                          // and at the answer of each packed question
                          for (const int32_t pos : slot.task->decision.label_pos) {
                              batch.set_output(batch.size() - slot.task->n_tokens() + pos, true);
-@@ -6463,7 +6505,12 @@ private:
+@@ -6468,7 +6510,12 @@ private:
          // note: the sync is done here too, so that the wait is also covered by the yield
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {

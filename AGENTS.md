@@ -334,6 +334,31 @@ when the full set is ~1136 t/s, +36 %).
 - Before any benchmark, use the full feature set. If you write `FOO=1 <bench>`, ask why the default is
   not already `1`.
 
+### Default-on numeric policy (MANDATORY)
+
+Every default-on mechanism whose arithmetic moves prefill logits is classified and recorded in
+`scripts/numeric-defaults.tsv` (checked by `scripts/check-numeric-policy.py`, `validate-set.sh` check 14):
+the exact command, gate mode, base PPL, control PPL, mean KLD, same-top-p, hard-vs-reported and any
+exception decision live in that register row, never only in a prose summary.
+
+- **exact** — reproduces its chain bit for bit (0.000000 mean KLD / 100.000 % same-top-p, or the recorded
+  base-artifact floor): may be default ON with a kill-switch and the gate evidence.
+- **family-switch** — same real-number arithmetic, different reduction/kernel family: default ON only with the
+  `GREEDY-PURITY.md` §46 record (a confident point, a same-kernel ubatch control, numeric base and control PPL,
+  no PPL/top-p regression) in the register row.
+- **numeric exception** — a mechanism with its own arithmetic: it may NOT be default ON while its recorded
+  reaching point exceeds 0.005 mean KLD or falls below 98.0 % same-top-p, regardless of `--allow-control-pass`;
+  only an explicit maintainer exception named in the row's decision record can override that.
+- **opt-in** — any lossy/approximate arm over the limits, or one lossy by construction, ships default OFF behind
+  its opt-in switch with a cost-record gate (`GGML_CUDA_MMB_FP8`/`_I8` are the template).
+
+A BF16/WMMA rounding path is an approximate numeric arm on every architecture unless it is bit-identical: it is
+never default ON on one arch while opt-in on another without a recorded exception.  The r568 pinned-mode BF16
+dense default and the r557–r559 exact gfx11 dense/routed paths are bit-identical (`exact`), not exceptions; the
+r604 RDNA3/3.5 `hc_gate_mix` default is the exact `IQ4_NL`/`Q8_0` INT8-WMMA path while the BF16 weight class
+stays opt-in `LLAMA_HC_GATEMIX=2` on every arch.  An upstream-relative KLD table (e.g. discussion #600) is not a
+release gate: the gate is the recorded-base point.
+
 ## WIP and promotion rules (MANDATORY)
 
 Everything under `wip/` and `archive/work/` (including loose patches/diffs and experiment trees) is
@@ -626,7 +651,7 @@ tier runs what); this table is the quick answer for a change in flight.
 | a packed `qsa3` pack kernel (`qsa3_pack_{keys,values}_{f16,bf16,q8_0}_kernel`), or the packed input the model hands the qsa3 attention | `test-backend-ops -o FLASH_ATTN_QSA`: the cases attach the NATURAL `[D, n_head_kv, n_kv, 1]` K/V view for F16/BF16/Q8_0 so each pack kernel is reached (a `BF16 -> F32 -> F16` graph cast reaches the F16 pack only); 33/33, with `GGML_CUDA_QSA3=0` reading 25/25 as the non-vacuity check |
 | the delivery set itself (**a changed patch artifact**: a regenerated or edited `patches/*.patch`, `rdna-boosts-all.patch`, a re-cut `release.json`, a re-cut `optional/*/*.patch`) | `scripts/validate-set.sh` |
 | the per-context cuBLAS residency: `cublas_handle()`'s workspace size, `GGML_CUDA_CUBLAS_WS_MIB`, `GGML_CUDA_ROCBLAS_DEVMEM_MIB`, the `ROCBLAS_DEVICE_MEMORY_SIZE` export in `ggml_cuda_init()`, or a new allocation on the path to the first GEMM of a context | `scripts/gate-cublas-residency.sh` (gate 66): the DEFAULT arm's `-lv 4` census must read `workspace 8.0 MiB` / `rocBLAS device memory 8 MiB` per context, the pre-r496 CONTROL arm must cost `>= 40 MiB` more (non-vacuity), the kill-switch arm must report `0.0`/`0` and take at least the control's bytes, one greedy text across all three arms, and the cublas-heavy vision encode within 5 % -- **plus a halo arm**, because an APU's GTT path must be unmoved (its slab census reads `slab=0 mapped=0.0 outside_max=0.0` in every arm and its context-exit `free` moves by exactly the saving).  A residency change is also a NUMERICS question, not only a memory one: a workspace size can select a different Tensile/split-K kernel, so a `gate-prefill-logits.sh` point that REACHES the library is owed (`INVARIANTS.md` r496) |
-| a recut that changes a hub header (`ggml.h`, `ggml-backend.h`, `llama.h`, `common.cuh`, `mm.cuh`, ...) | `scripts/check-hub-header-churn.py` (validate-set check 13): a comment/whitespace-only change FAILS; move delivery-only declarations to a narrow header included only by their call sites instead (`INVARIANTS.md` r571) |
+| a recut that changes a hub header (`ggml.h`, `ggml-backend.h`, `llama.h`, `common.cuh`, `fattn-mma-f16.cuh`, `common/common.h`, `mm.cuh`, ...) | `scripts/check-hub-header-churn.py` (validate-set check 13): a comment/whitespace-only change FAILS; move delivery-only declarations to a narrow header included only by their call sites instead (`INVARIANTS.md` r571, r593) |
 | only a file a check READS, with no patch artifact changed (`patches/README.md`, `CONTRIBUTORS.md`) | `scripts/check-credit.sh` (the set run is **not** owed: nothing it hashes or applies moved) |
 | only `patches/FILE-SET-RETIREMENTS.tsv` | `scripts/check-rung-file-sets.py` on a clone that carries the previous release (the set run is not owed) |
 | **this repo's own records and reference docs only** (`WORKLOG.md`, `archive/worklog/`, `TODO.md`, `INVARIANTS.md`, `GREEDY-PURITY.md`, `ENVIRONMENT.md`, `DIAGNOSTIC.md`, `benchmarks/`, `archive/docs/`, `archive/work/`, `wip/` prose, `README.md`, `CONTAINERS.md`, `NOTICE`) | **none** — no patch is touched and nothing is built, so neither the coherence gate nor `scripts/validate-set.sh` is owed (the exemption and its boundary are stated in *Verify* above).  `patches/README.md` and `CONTRIBUTORS.md` are **not** docs but owe only `scripts/check-credit.sh`, and `release.json`, `scripts/`, `optional/`, `beta/`, `prompts/`, `utilities/`, `third_party/` and `.github/` are **not** docs |

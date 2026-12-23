@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 08:58:12 -0800
-Subject: [PATCH 08/41] ggml-cuda: one-token GLU -> Q8_1 with the exact
+Subject: [PATCH 08/24] ggml-cuda: one-token GLU -> Q8_1 with the exact
  quantize_q8_1 bytes on RDNA3_0 / RDNA4
 
 The three gemma4 decode fusions this patch carried as rdna-boosts PR #402 (the attention-tail norm hub, the V
@@ -61,10 +61,10 @@ own publish does since r537 (#513).
  7 files changed, 172 insertions(+), 14 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 4ab95e3b48..1fa5e5e914 100644
+index a23f4f7ac7..6fcabcf662 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -4917,6 +4917,32 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+@@ -5208,6 +5208,32 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
              // the launch (the matmul reading the GLU, found as ggml_cuda_glu_q8_1_mark finds it).  Unscaled pairs only.
              const ggml_tensor * glu_q8_mm = nullptr;
              bool dense_verify = false;
@@ -97,7 +97,7 @@ index 4ab95e3b48..1fa5e5e914 100644
              if (ids == nullptr && !copy_alias && !scaled_pair && ggml_cuda_dense_glu_verify_on() &&
                      GGML_CUDA_CC_IS_RDNA4(ggml_cuda_info().devices[cuda_ctx->device].cc) &&
                      up->ne[1] >= 2 && up->ne[1] <= 8 && up->ne[2] == 1 && up->ne[3] == 1 &&
-@@ -5124,6 +5150,12 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -5525,6 +5551,12 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      }
      if (ggml_cuda_cache_blocks_fusion(cuda_ctx, cgraph, i)) {
          cuda_ctx->mwr_fold_experts = nullptr;
@@ -110,7 +110,7 @@ index 4ab95e3b48..1fa5e5e914 100644
          return 0;
      }
      // MoE down + weighted reduction fold (owned by moe-weighted-reduction.cu): arms the down MUL_MAT_ID, fuses no node
-@@ -5526,6 +5558,66 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -5998,6 +6030,66 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return scale;
      };
  
@@ -178,7 +178,7 @@ index 4ab95e3b48..1fa5e5e914 100644
      if (const int n_pair = ggml_cuda_gate_up_pair_try_fuse(cuda_ctx, cgraph, i)) {
          return n_pair;
 diff --git a/ggml/src/ggml-cuda/mm.cuh b/ggml/src/ggml-cuda/mm.cuh
-index 57bec5900c..28217b38a3 100644
+index 08b7300b86..d5b001a95c 100644
 --- a/ggml/src/ggml-cuda/mm.cuh
 +++ b/ggml/src/ggml-cuda/mm.cuh
 @@ -11,6 +11,8 @@ struct ggml_cuda_mm_fusion_args_host {
@@ -200,10 +200,10 @@ index 57bec5900c..28217b38a3 100644
      uint32_t glu_q8_stride_token = 0;
      // the shared-expert lane's GLU output (shared_dst) as Q8_1 for the shared down projection (nullptr = off); its
 diff --git a/ggml/src/ggml-cuda/mmvq-ksplit-body.inc b/ggml/src/ggml-cuda/mmvq-ksplit-body.inc
-index fa35cd0c18..4db59a012e 100644
+index 74be603959..b42a5e3847 100644
 --- a/ggml/src/ggml-cuda/mmvq-ksplit-body.inc
 +++ b/ggml/src/ggml-cuda/mmvq-ksplit-body.inc
-@@ -439,7 +439,7 @@
+@@ -451,7 +451,7 @@
      // it adds its row count to its 32-row group's counter, and the block completing the group quantizes the group for
      // every token exactly as unary_gated_q8_1_op_kernel does (one warp, lane = element, the same max / sum reductions,
      // amax / 127 and roundf), then resets the counter.  The F32 values are re-read from dst (written above, fenced).
@@ -212,7 +212,7 @@ index fa35cd0c18..4db59a012e 100644
          if (fusion.glu_q8 != nullptr && ids == nullptr && warp_size == 32 && rows_per_cuda_block <= QK8_1) {
              const int rv = (int) min((uint32_t) rows_per_cuda_block, stride_col_dst - (uint32_t) row0);
              const int g  = row0 / QK8_1;
-@@ -456,15 +456,16 @@
+@@ -468,15 +468,16 @@
                  for (int j = 0; j < ncols_dst; ++j) {
                      const float v = __builtin_nontemporal_load(&dst_rows[j*stride_col_dst + g*QK8_1 + threadIdx.x]);
                      float amax = fabsf(v);
@@ -233,7 +233,7 @@ index fa35cd0c18..4db59a012e 100644
                  }
                  if (threadIdx.x == 0) {
 diff --git a/ggml/src/ggml-cuda/mmvq-moe.cu b/ggml/src/ggml-cuda/mmvq-moe.cu
-index 890be4cd2a..09d98f1df3 100644
+index 85d31425c0..78605d1782 100644
 --- a/ggml/src/ggml-cuda/mmvq-moe.cu
 +++ b/ggml/src/ggml-cuda/mmvq-moe.cu
 @@ -188,7 +188,7 @@ template <ggml_type type> struct moe_pfiq_ok { static constexpr bool v = type ==
@@ -261,7 +261,7 @@ index 890be4cd2a..09d98f1df3 100644
                          y->ds = make_half2(d, sum);
                          *cnt = 0;
                      }
-@@ -974,6 +981,12 @@ void mul_mat_vec_q_moe_launch(
+@@ -987,6 +994,12 @@ void mul_mat_vec_q_moe_launch(
                  kern = mul_mat_vec_q_moe<type, RPB, CFUSE, true, 0, true>;
              }
          }
@@ -275,10 +275,10 @@ index 890be4cd2a..09d98f1df3 100644
              static const int pfiq_u = getenv("GGML_CUDA_MOE_PFIQ_U") ? atoi(getenv("GGML_CUDA_MOE_PFIQ_U")) : 2;
              if (pfiq_u == 2) { kern = dedup ? mul_mat_vec_q_moe<type, RPB, CFUSE, false, 2, true> : mul_mat_vec_q_moe<type, RPB, CFUSE, false, 2>; }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 723d698d7f..629ad1048f 100644
+index 9b46b6b276..07e9d3ff2a 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1249,7 +1249,7 @@ static __device__ __forceinline__ float mmvq_gdn_epi(const float v, const int se
+@@ -1251,7 +1251,7 @@ static __device__ __forceinline__ float mmvq_gdn_epi(const float v, const int se
      return v;
  }
  
@@ -287,7 +287,7 @@ index 723d698d7f..629ad1048f 100644
  static __device__ __forceinline__ void mul_mat_vec_q_ksplit_body(
          const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion, float * dst_ptr,
          const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t stride_row_x, const uint32_t stride_col_y,
-@@ -1260,7 +1260,7 @@ static __device__ __forceinline__ void mul_mat_vec_q_ksplit_body(
+@@ -1262,7 +1262,7 @@ static __device__ __forceinline__ void mul_mat_vec_q_ksplit_body(
  #include "mmvq-ksplit-body.inc"
  }
  
@@ -296,7 +296,7 @@ index 723d698d7f..629ad1048f 100644
  __launch_bounds__(calc_nwarps_weight(type, ncols_dst, get_device_table_id(), long_k, small_m)*ggml_cuda_get_physical_warp_size(), 1)
  static __global__ void mul_mat_vec_q_ksplit(
          const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion, float * dst_ptr,
-@@ -1332,6 +1332,14 @@ static bool mmvq_has_fusion(const ggml_cuda_mm_fusion_args_device & fusion) {
+@@ -1434,6 +1434,14 @@ static bool mmvq_has_fusion(const ggml_cuda_mm_fusion_args_device & fusion) {
  // epilogue) at the verify width (2-8 tokens, RDNA4), which was 1-token only; the launch also publishes the GLU output's Q8_1
  // blocks for the down projection (the shared expert ran gate ksplit, up ksplit and
  // unary_gated_q8_1 as three launches per layer).  GGML_CUDA_FUSE_Q8_1_VERIFY=0 also turns it off.
@@ -311,7 +311,7 @@ index 723d698d7f..629ad1048f 100644
  bool ggml_cuda_dense_glu_verify_on() {
      static const bool v = !getenv("GGML_CUDA_DENSE_GLU_VERIFY") || atoi(getenv("GGML_CUDA_DENSE_GLU_VERIFY")) != 0;
      return v;
-@@ -1394,6 +1402,15 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1499,6 +1507,15 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
          }
          if (has_fusion) {
              const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
@@ -327,7 +327,7 @@ index 723d698d7f..629ad1048f 100644
              ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit<type, c_ncols_dst, true, small_k, halve_iters, rows_per_block, long_k, small_m>, launch_params,
                   vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
                   channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
-@@ -2192,6 +2209,7 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -2391,6 +2408,7 @@ void ggml_cuda_mul_mat_vec_q(
                  fusion_local.glu_q8 = (block_q8_1 *) q8;
                  fusion_local.glu_q8_cnt = ctx.moe_glu_q8_counters();
                  fusion_local.glu_q8_stride_channel = (uint32_t) (ne0_padded/QK8_1);
@@ -335,13 +335,13 @@ index 723d698d7f..629ad1048f 100644
                  fusion_local.glu_q8_stride_token   = (uint32_t) (dst->ne[1]*ne0_padded/QK8_1);
              }
              // the shared-expert lane too (its counters after the routed lanes'): the shared down projection then skips
-@@ -4040,9 +4058,13 @@ int ggml_cuda_match_shared_expert_try_fuse(ggml_backend_cuda_context & ctx, cons
- // GLU -> Q8_1 for a MUL_MAT_ID consumer: the conditions under which ggml_cuda_mul_mat_id hands it to the MoE MMVQ path
- // (which quantizes src1 through the Q8_1 cache).  src1->ne[1] is the expert count here, not the batch, so the dense
+@@ -4404,9 +4422,13 @@ int ggml_cuda_match_shared_expert_try_fuse(ggml_backend_cuda_context & ctx, cons
+ // a MUL_MAT_ID consumer of an RDNA4 Q8_1 producer: the conditions under which ggml_cuda_mul_mat_id hands it to the MoE MMVQ
+ // path (which quantizes src1 through the Q8_1 cache).  src1->ne[1] is the expert count here, not the batch, so the dense
  // MMVQ band check does not apply.
 +// RDNA3_0 too (GGML_CUDA_GLU_Q8_1_MOE_RDNA3=0: off): there the GLU launcher writes the blocks exactly as quantize_q8_1
 +// does (ds = d, d * integer sum; unary_gated_q8_1_op_kernel<.., exact_ds = true>), so the expert matmuls read the same bytes.
- static bool ggml_cuda_glu_q8_1_mmid_ok(const ggml_tensor * mm) {
+ bool ggml_cuda_glu_q8_1_mmid_ok(const ggml_tensor * mm) {
 +    static const bool rdna3 = [] { const char * e = getenv("GGML_CUDA_GLU_Q8_1_MOE_RDNA3"); return e == nullptr || atoi(e) != 0; }();
      const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
 -    return GGML_CUDA_CC_IS_RDNA4(cc) && mm->src[1]->type == GGML_TYPE_F32 && mm->type == GGML_TYPE_F32 &&
@@ -351,22 +351,22 @@ index 723d698d7f..629ad1048f 100644
  }
  
 diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
-index 9bc8b08261..d2f7962684 100644
+index 17d26b06a0..f168490597 100644
 --- a/ggml/src/ggml-cuda/mmvq.cuh
 +++ b/ggml/src/ggml-cuda/mmvq.cuh
-@@ -103,6 +103,7 @@ void ggml_cuda_mul_mat_id_weighted_rdna3_5(
- // scale_arm: the caller's only fusion is the weight-scale fold (fusion.x_scale), which the MMVQ epilogue applies itself
- bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool verify_band = false, const bool scale_arm = false);
+@@ -106,6 +106,7 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool
+ // a MUL_MAT_ID whose src1 the MoE MMVQ path quantizes through the Q8_1 cache (src1->ne[1] = the expert count)
+ bool ggml_cuda_glu_q8_1_mmid_ok(const ggml_tensor * mm);
  bool ggml_cuda_dense_glu_verify_on();
 +bool ggml_cuda_dense_glu_q8_1tok_on(int cc);
  
- int ggml_cuda_mul_mat_id_weighted_down_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
- 
+ // the shexp-down co-launch request (mmvq.cu; armed by ggml_cuda_router_shexp_down_try_fuse)
+ void ggml_cuda_router_shexp_arm(const ggml_tensor * down, const ggml_cuda_router_topk_launch * L);
 diff --git a/ggml/src/ggml-cuda/unary.cu b/ggml/src/ggml-cuda/unary.cu
-index 0ad91a6264..ecbfe12e2c 100644
+index e8259f39ac..e61ddc7255 100644
 --- a/ggml/src/ggml-cuda/unary.cu
 +++ b/ggml/src/ggml-cuda/unary.cu
-@@ -553,7 +553,8 @@ static __global__ void unary_gated_op_kernel(const T * x, const T * g, T * dst,
+@@ -554,7 +554,8 @@ static __global__ void unary_gated_op_kernel(const T * x, const T * g, T * dst,
  // per-graph quantize arena instead of the F32 output. Each warp covers 32
  // consecutive flat elements (one Q8_1 block), matching quantize_row_q8_1_cuda
  // bit-for-bit; k must be a multiple of QK8_1 so the last block is complete.
@@ -376,7 +376,7 @@ index 0ad91a6264..ecbfe12e2c 100644
  static __global__ void unary_gated_q8_1_op_kernel(const T * x, const T * g, block_q8_1 * y,
          const int64_t k, const int64_t n, const int64_t o0, const int64_t o1,
          const int64_t row_len, T * dst_f32) {
-@@ -567,7 +568,11 @@ static __global__ void unary_gated_q8_1_op_kernel(const T * x, const T * g, bloc
+@@ -568,7 +569,11 @@ static __global__ void unary_gated_q8_1_op_kernel(const T * x, const T * g, bloc
      const int64_t j0 = (i / n) * o0 + (i % n);
      const int64_t j1 = o0 == o1 ? j0 : (i / n) * o1 + (i % n);
  
@@ -389,7 +389,7 @@ index 0ad91a6264..ecbfe12e2c 100644
      if (dst_f32 != nullptr) {
          dst_f32[i] = (T)v; // GLU -> Q8_1: the F32 output is written too
      }
-@@ -583,6 +588,18 @@ static __global__ void unary_gated_q8_1_op_kernel(const T * x, const T * g, bloc
+@@ -584,6 +589,18 @@ static __global__ void unary_gated_q8_1_op_kernel(const T * x, const T * g, bloc
      const int64_t blocks_per_row = (GGML_PAD(row_len, MATRIX_ROW_PADDING)) / QK8_1;
      const int64_t ib = (i / row_len) * blocks_per_row + (i % row_len) / QK8_1;
  
@@ -408,7 +408,7 @@ index 0ad91a6264..ecbfe12e2c 100644
      float amax = fabsf(v);
      amax = warp_reduce_max<32>(amax);
  
-@@ -820,9 +837,17 @@ void ggml_cuda_op_unary_gated(ggml_backend_cuda_context & ctx, ggml_tensor * dst
+@@ -821,9 +838,17 @@ void ggml_cuda_op_unary_gated(ggml_backend_cuda_context & ctx, ggml_tensor * dst
                  const int64_t k = ggml_nelements(dst);
                  const int64_t num_blocks = (k + CUDA_GLU_BLOCK_SIZE - 1) / CUDA_GLU_BLOCK_SIZE;
                  const ggml_cuda_kernel_launch_params lp = ggml_cuda_kernel_launch_params((dim3)num_blocks, CUDA_GLU_BLOCK_SIZE, 0, stream);

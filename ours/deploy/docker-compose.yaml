@@ -46,9 +46,9 @@ services:
       - HIP_VISIBLE_DEVICES=0,1
       # HIP: two hardware queues per device (removes a slow first-request load mode)
       - GPU_MAX_HW_QUEUES=2
-      # MTP draft head: grouped h norm (0033); Flash-Next accepts more drafts with it
+      # MTP draft head: grouped h norm; Flash-Next accepts more drafts with it
       - LLAMA_MTP_HNORM_GROUPED=1
-      - GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1     # shared-expert down co-launched with the router + topk launch (0032)
+      - GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1     # shared-expert down co-launched with the router + topk launch (release default since r603)
       - GGML_CUDA_MOE_KQ_I8_IQ=0               # release INT8 routed IQ prefill off: whole-table fill instead of 0007's in-place read (-8 % prefill here)
       - GGML_CUDA_MMB_Q80_I8=0                 # release INT8 dense Q8_0 prefill off: slower than 0011's MMQ at -ub 4096 (-3 %)
       # memory: slab headroom + work band (FINDINGS 829/833, 776, 967-970: do not lower the headroom), pool cache cap, compute margin
@@ -64,6 +64,9 @@ services:
       - GGML_MOE_TIER_SPARES=8                 # (FINDINGS 696)
       - MOE_EXPERT_CACHE_SIZE_AT_PRIME=0       # default 1
       - MOE_HOST_POOL_TRANSPORT=map            # pin the host-read transport (FINDINGS 912)
+      - MOE_PREFILL_ZERO_COPY_L1=0             # release r599 L1 zero-copy prefill off: the mmap tier keeps its in-place prefill (0007, FINDINGS 1552)
+      - LLAMA_SPEC_HYBRID_ARBITER=0            # release r600 hybrid n-gram arbiter off (LLAMA_SPEC_NGRAM_GATE=1 also stands it down, 0021)
+      - MOE_EXPERT_CACHE_SIZING=0              # release r604 per-layer arena sizing off: prefill prefetch staging 2x220 -> 2x413 MiB/GPU, the 259K needle runs out of VRAM (FINDINGS 1554)
       - LLAMA_TP_FFN_EVEN=1                    # even FFN / shared-expert tensor split (320 / 320): opt-in since Stew r338 (our PR #342), FINDINGS 1042
       - GGML_MOE_KV_LEND=1                     # lend idle KV rows past the context in use (FINDINGS 924)
       - GGML_MOE_KV_SEG=1                      # ... as an expert-cache tier below the arena (FINDINGS 932-936, 943)
@@ -92,7 +95,7 @@ services:
       - LLAMA_MTP_SPARSE=0
       - LLAMA_MTP_INGEST_TAIL=4096
       - LLAMA_SPEC_BATCH_BUDGET=6              # draft cap with several generating slots (FINDINGS 758)
-      - LLAMA_SPEC_NGRAM_GATE=1                # ngram-mod n-max 7 drafts only while they beat MTP for the request (0025)
+      - LLAMA_SPEC_NGRAM_GATE=1                # ngram-mod n-max 7 drafts only while they beat MTP for the request (0021)
       - LLAMA_SERVER_LAZY_IDLE_SLOTS=0         # lazy idle slots cost decode -5 % and made greedy text load-dependent (finding 554)
       - LLAMA_SERVER_PREFILL_DUTY=32           # user 2026-11-23: up to 31 decode-only steps between prefill steps; decoding slot ~1.6x faster during a concurrent long prompt, its TTFT +20 % (finding 1084)
       - LLAMA_SERVER_CACHE_HUGEPAGE=0          # 4 KiB pages for prompt-cache save buffers: THP madvise direct compaction stalled 120-130K saves 2-11 s on this 59 GB box; 4 KiB = steady 0.33-0.37 s (finding 1146)

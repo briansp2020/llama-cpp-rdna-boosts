@@ -1,4 +1,4 @@
-From 1761a48b53cc288a17558cf15a8211804e2750ee Mon Sep 17 00:00:00 2001
+From a5121cfd8fa94a48034e346ad8b11d9fe80fca75 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:47 -0600
 Subject: [PATCH 06/20] rdna-boosts: block 0006: the MoE family: MMB quantized
@@ -229,25 +229,30 @@ shared-expert gate divergence at the MMB floor crossing (0.020393 KLD -> 0.00000
  ggml/src/ggml-cuda/hyperconn.cu               |    2 +
  ggml/src/ggml-cuda/mm.cuh                     |    4 +
  ggml/src/ggml-cuda/mmb.cu                     | 8283 +++++++++++++++++
- ggml/src/ggml-cuda/mmb.cuh                    |   28 +
- ggml/src/ggml-cuda/mmq-moe-kq-f16.cu          | 4878 ++++++++++
+ ggml/src/ggml-cuda/mmb.cuh                    |   38 +-
+ ggml/src/ggml-cuda/mmq-config.cuh             |    7 +
+ ggml/src/ggml-cuda/mmq-moe-kq-f16.cu          | 4960 ++++++++++
  ggml/src/ggml-cuda/mmq-moe-kq-f16.cuh         |   28 +
- ggml/src/ggml-cuda/mmq-moe-kq.cu              |  394 +
- ggml/src/ggml-cuda/mmq-moe-kq.cuh             |   38 +
+ ggml/src/ggml-cuda/mmq-moe-kq.cu              |  398 +
+ ggml/src/ggml-cuda/mmq-moe-kq.cuh             |   40 +
  ggml/src/ggml-cuda/mmq.cu                     |   19 +
  ggml/src/ggml-cuda/mmq.cuh                    |   37 +-
  ggml/src/ggml-cuda/mmvf.cu                    |    3 +
- ggml/src/ggml-cuda/mmvq-moe.cu                |  537 ++
+ ggml/src/ggml-cuda/mmvq-moe.cu                |  548 ++
  ggml/src/ggml-cuda/mmvq-moe.cuh               |   14 +
+ ggml/src/ggml-cuda/mmvq.cu                    |    9 +
+ ggml/src/ggml-cuda/mmvq.cuh                   |    2 +
+ ggml/src/ggml-cuda/moe-expert-cache.h         |   23 +
  ggml/src/ggml-cuda/moe-weighted-reduction.cu  |  430 +-
  ggml/src/ggml-cuda/moe-weighted-reduction.cuh |    3 +
  ggml/src/ggml-cuda/quantize-types.cuh         |    5 +
  ggml/src/ggml-cuda/topk-moe.cu                |  419 +-
  ggml/src/ggml-cuda/topk-moe.cuh               |   14 +
+ ggml/src/ggml-cuda/unary.cu                   |   56 +
  ggml/src/ggml-moe-weighted-reduction.h        |  158 +
  tests/test-backend-ops/fusion.cpp             |    8 +
  tests/test-backend-ops/gemm.cpp               |   24 +
- 24 files changed, 15276 insertions(+), 79 deletions(-)
+ 29 files changed, 15481 insertions(+), 80 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/mmq-moe-kq-f16.cu
  create mode 100644 ggml/src/ggml-cuda/mmq-moe-kq-f16.cuh
  create mode 100644 ggml/src/ggml-cuda/mmq-moe-kq.cu
@@ -256,10 +261,10 @@ shared-expert gate divergence at the MMB floor crossing (0.020393 KLD -> 0.00000
  create mode 100644 ggml/src/ggml-moe-weighted-reduction.h
 
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index 8a08d32a4..c60e59374 100644
+index a36a8a416..05ca2e4c3 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -4,6 +4,7 @@
+@@ -5,6 +5,7 @@
  #include "ggml-backend-impl.h"
  #include "ggml-alloc.h"
  #include "ggml-cpp.h"
@@ -267,7 +272,7 @@ index 8a08d32a4..c60e59374 100644
  
  #include <algorithm>
  #include <cassert>
-@@ -173,9 +174,11 @@ static ggml_backend_event_t ggml_backend_meta_device_event_new(ggml_backend_dev_
+@@ -174,9 +175,11 @@ static ggml_backend_event_t ggml_backend_meta_device_event_new(ggml_backend_dev_
      for (ggml_backend_dev_t simple_dev : meta_dev_ctx->simple_devs) {
          ggml_backend_event_t simple_ev = ggml_backend_event_new(simple_dev);
          if (simple_ev == nullptr) {
@@ -279,7 +284,7 @@ index 8a08d32a4..c60e59374 100644
          ev_ctx->simple_events.push_back(simple_ev);
      }
      return new ggml_backend_event{dev, ev_ctx};
-@@ -272,8 +275,15 @@ static bool ggml_backend_meta_device_supports_buft(ggml_backend_dev_t dev, ggml_
+@@ -273,8 +276,15 @@ static bool ggml_backend_meta_device_supports_buft(ggml_backend_dev_t dev, ggml_
      return true;
  }
  
@@ -295,7 +300,7 @@ index 8a08d32a4..c60e59374 100644
  
  static size_t ggml_backend_meta_device_slab_stage_region(ggml_backend_dev_t dev) {
      // the LARGEST child region: the context only asks "is anything carved?" (to decide a layout drop), and any
-@@ -551,6 +561,9 @@ static size_t ggml_backend_meta_buffer_type_get_compute_margin_pct(ggml_backend_
+@@ -552,6 +562,9 @@ static size_t ggml_backend_meta_buffer_type_get_compute_margin_pct(ggml_backend_
      return margin_pct == SIZE_MAX ? 0 : margin_pct;
  }
  
@@ -306,10 +311,10 @@ index 8a08d32a4..c60e59374 100644
          if (c == 0) {
              return 0;
 diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
-index 2f9a60dde..465dc3939 100644
+index 4ea35da23..47fc2c018 100644
 --- a/ggml/src/ggml-cuda/common-context.cuh
 +++ b/ggml/src/ggml-cuda/common-context.cuh
-@@ -528,6 +528,9 @@ struct ggml_backend_cuda_context {
+@@ -529,6 +529,9 @@ struct ggml_backend_cuda_context {
      // the down matmul's own weight scale (ggml_get_src_scale(dst, 0)): the graph applies it as a post-pass over the
      // output the fold consumes in-register, so the fold applies it itself (issue #408).  per_expert indexes it through
      // mwr_fold_ids; the per-channel x per-expert form is refused at ARM time.
@@ -319,7 +324,7 @@ index 2f9a60dde..465dc3939 100644
      int                 mwr_fold_idx     = -1;
      const ggml_cgraph * mwr_fold_graph   = nullptr;
      // The fold's two family decisions, taken by the layer that OWNS the reduction (ggml_cuda_mwr_exact()/_debug(), in
-@@ -592,6 +595,7 @@ struct ggml_backend_cuda_context {
+@@ -593,6 +596,7 @@ struct ggml_backend_cuda_context {
      // pair: [5] taken, [6] declined (type, shape, expert count, a fusion, not RDNA4), [7] taken as the fused
      // {gate, up, SwiGLU} triple (GGML_CUDA_MOE_KQ_F16_GLU=0 turns that fusion off; the counter proves it ran, because
      // a bit-identical fusion is invisible to a text arm).  Host-side calls: a replayed graph adds nothing.
@@ -394,7 +399,7 @@ index 958ba7936..29d7a7ef8 100644
  }
  bool ggml_cuda_hc_combine_norm_identify(const ggml_cgraph * cgraph, const int i, ggml_cuda_hc_combine_norm_args & args) {
 diff --git a/ggml/src/ggml-cuda/mm.cuh b/ggml/src/ggml-cuda/mm.cuh
-index c1d0704ae..ebb1dbc26 100644
+index ea921c137..0d22aecca 100644
 --- a/ggml/src/ggml-cuda/mm.cuh
 +++ b/ggml/src/ggml-cuda/mm.cuh
 @@ -79,6 +79,10 @@ struct ggml_cuda_mm_fusion_args_device {
@@ -8762,19 +8767,32 @@ index f1c640939..1d028f299 100644
 +#endif
  }
 diff --git a/ggml/src/ggml-cuda/mmb.cuh b/ggml/src/ggml-cuda/mmb.cuh
-index 6ae5b0b45..99c5ff2d0 100644
+index 6ae5b0b45..98a62ce36 100644
 --- a/ggml/src/ggml-cuda/mmb.cuh
 +++ b/ggml/src/ggml-cuda/mmb.cuh
-@@ -1,3 +1,8 @@
+@@ -1,9 +1,20 @@
 +#pragma once
 +#include "common-context.cuh"
 +#include "common.cuh"
 +// MMB: dequant-to-BF16 WMMA GEMM path for IQ4_NL weights on gfx1151 (RDNA3.5). Env-gated: LLAMA_MMB=1, LLAMA_MMB_MIN_T (default 512).
 +bool ggml_cuda_mmb_supported_mm  (const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int device = -1, bool capturing = false);
  bool ggml_cuda_mmb_supported_mmid(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst);
++// Weight/arch/shape subset of ggml_cuda_mmb_supported_mmid used by the MoE expert cache before
++// skipping L1 arena D2D copies during prefill staging (guarantees gfx1100/gfx1151 non-exact quant
++// types and disabled-MMB configs always receive full staged copies).
++bool ggml_cuda_mmb_routed_weight_ok(int device, ggml_type wtype, int64_t K, int64_t E,
++                                    const void * arena_ptr = nullptr, size_t expert_stride = 0);
  // MMB takes this dense GEMM and reads its activation via the bf16 activation cache (so the
  // activation's F32 output is optional).
-@@ -12,7 +17,18 @@ void ggml_cuda_mmb_begin_graph();
+ bool ggml_cuda_mmb_reads_bf16_act(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst);
+ void ggml_cuda_mul_mat_mmb   (ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+-void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst);
++void ggml_cuda_mul_mat_id_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
++                              const void * l1_arena = nullptr, const int32_t * l1_prs = nullptr, int l1_slots = 0);
+ void ggml_cuda_mmb_begin_graph();
+ // wip/slab-transient-absorption (step 2b-2): release THIS context's activation cache and producer-slot
+ // buffers at the END of a compute.  They are per-graph anyway (`ggml_cuda_mmb_begin_graph` frees the cache
+@@ -12,7 +23,18 @@ void ggml_cuda_mmb_begin_graph();
  // prefill -> decode drop, i.e. between graphs).  The shadow weights (raw cudaMalloc) are NOT touched.
  void ggml_cuda_mmb_yield_caches(const ggml_backend_cuda_context * ctx);
  // producers that can emit a BF16 copy of an F32 output register it here; returns the BF16 buffer to fill (n elements)
@@ -8793,7 +8811,7 @@ index 6ae5b0b45..99c5ff2d0 100644
  void ggml_cuda_mmb_set_active_ctx(const ggml_backend_cuda_context * ctx);
  // per-context mark lifecycle: call optimize_begin(key) at the start of graph_optimize (it clears the
  // marks when a new graph starts) and compute_done() at the end of graph_compute
-@@ -24,6 +40,9 @@ bool ggml_cuda_mmb_is_bf16_only(const ggml_tensor * t);
+@@ -24,6 +46,9 @@ bool ggml_cuda_mmb_is_bf16_only(const ggml_tensor * t);
  // "also emit a BF16 copy" mark (the F32 output stays valid); set by the graph optimizer for MMB
  // dense GEMM activations, honoured by the fused rms_norm+mul, fused sigmoid+mul and dsv4_hc_pre.
  void ggml_cuda_mmb_mark_bf16_copy(const ggml_tensor * t);
@@ -8803,12 +8821,14 @@ index 6ae5b0b45..99c5ff2d0 100644
  bool ggml_cuda_mmb_active();
  // A fusion that stands down for MMB must ask ggml_cuda_mmb_supported_mm()/_supported_mmid() (the top
  // of this header), i.e. the same predicate the dispatch uses -- never a weight-type-only test (TODO
-@@ -32,4 +51,13 @@ bool ggml_cuda_mmb_active();
+@@ -32,4 +57,15 @@ bool ggml_cuda_mmb_active();
  bool ggml_cuda_mmb_down16();
  bool ggml_cuda_mmb_res16();
  bool ggml_cuda_mmb_blk16();
 +bool ggml_cuda_mmb_supported_glu(const ggml_tensor * gw, const ggml_tensor * uw, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * glu);
-+void ggml_cuda_mul_mat_id_mmb_glu(ggml_backend_cuda_context & ctx, const ggml_tensor * gw, const ggml_tensor * uw, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * glu);
++void ggml_cuda_mul_mat_id_mmb_glu(ggml_backend_cuda_context & ctx, const ggml_tensor * gw, const ggml_tensor * uw, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * glu,
++                                  const void * l1_arena_g = nullptr, const int32_t * l1_prs_g = nullptr, int l1_slots_g = 0,
++                                  const void * l1_arena_u = nullptr, const int32_t * l1_prs_u = nullptr, int l1_slots_u = 0);
 +bool ggml_cuda_mmb_supported_dense_glu(const ggml_tensor * gw, const ggml_tensor * uw, const ggml_tensor * src1, const ggml_tensor * glu, int device = -1, bool capturing = false);
 +void ggml_cuda_mul_mat_mmb_dense_glu(ggml_backend_cuda_context & ctx, const ggml_tensor * gw, const ggml_tensor * uw, const ggml_tensor * src1, ggml_tensor * glu);
 +void ggml_cuda_mmb_fp8_invalidate_buffer(ggml_backend_buffer_t buffer, int device, const void * base, size_t size);
@@ -8817,12 +8837,37 @@ index 6ae5b0b45..99c5ff2d0 100644
 +void ggml_cuda_mmb_fp8_log_census(int device);
 +void ggml_cuda_mmb_shadow_prepare(ggml_backend_cuda_context & ctx, const ggml_tensor * w);
  void ggml_cuda_mmb_release_all();
+diff --git a/ggml/src/ggml-cuda/mmq-config.cuh b/ggml/src/ggml-cuda/mmq-config.cuh
+index 911f397c2..4a2df78a9 100644
+--- a/ggml/src/ggml-cuda/mmq-config.cuh
++++ b/ggml/src/ggml-cuda/mmq-config.cuh
+@@ -4,6 +4,7 @@
+ #include "common-context.cuh"
+ #include "mm.cuh"
+ #include "mmid.cuh"
++#include "moe-expert-cache.h"
+ #include "quantize-types.cuh"
+ 
+ #define MMQ_DP4A_MAX_BATCH_SIZE 64 // Max. batch size to use for dp4a MMQ kernels when FP16 tensor cores are available.
+@@ -357,6 +358,12 @@ struct mmq_args {
+     const char * x_gate = nullptr;
+     ggml_glu_op glu_op = GGML_GLU_OP_COUNT;
+     float glu_limit = 0.0f;
++    // Prefill zero-copy L1 hot experts (`MOE_PREFILL_ZERO_COPY_L1`): optional direct L1 arena
++    // resolution for `x` (and `x_gate` / `fusion.gate`) using 64-bit `size_t` offsets.
++    moe_cache_l1_src l1 = {};
++    moe_cache_l1_src l1_gate = {};
++    const ggml_tensor * l1_src0 = nullptr;
++    const ggml_tensor * l1_gate_src0 = nullptr;
+ };
+ 
+ static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
 diff --git a/ggml/src/ggml-cuda/mmq-moe-kq-f16.cu b/ggml/src/ggml-cuda/mmq-moe-kq-f16.cu
 new file mode 100644
-index 000000000..f4ed13f3f
+index 000000000..7c8ecce76
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/mmq-moe-kq-f16.cu
-@@ -0,0 +1,4878 @@
+@@ -0,0 +1,4960 @@
 +#include "common-context.cuh"
 +#include "common-reduce.cuh"
 +// Routed-expert GEMMs on RDNA4 (MUL_MAT_ID for Q4_K / Q5_K / Q6_K, and the six IQ / Q2_0 layouts), taken over after
@@ -8853,6 +8898,7 @@ index 000000000..f4ed13f3f
 +#if defined(GGML_USE_HIP)
 +
 +#include "mmq.cuh"
++#include "moe-expert-cache.h"
 +
 +// OFF by default: this f16 kernel changes values (weights and activations are rounded to f16 instead of MMQ's
 +// exact per-32 int8 arithmetic) and its exact-fallback A/B exceeds the delivery's prefill-logit limits at the confident
@@ -9040,6 +9086,17 @@ index 000000000..f4ed13f3f
 +
 +// QT 0 Q4_K, 1 Q5_K, 2 Q6_K.  ASRC 1: f16 rows yh[row*K], row = ids_dst[column] / ydiv; 2: f32 rows of src1 read directly and
 +// rounded to f16 when staged (row (token, slot) of ids_dst: token = e / ydiv, slot = (e % ydiv) % yne11).
++static __device__ __forceinline__ const char * mkq_l1_expert_base(
++        const char * x, const moe_cache_l1_src & l1, const int zt, const int64_t stride_channel_bytes) {
++    if (l1.prs != nullptr) {
++        const int32_t slot = l1.prs[zt];
++        if (slot >= 0 && slot < l1.slots) {
++            return l1.arena + (size_t) slot * l1.stride;
++        }
++    }
++    return x + (size_t) zt * (size_t) stride_channel_bytes;
++}
++
 +template <int NW, int NT, int QT, int ASRC>
 +__launch_bounds__(NW*32, 2)
 +static __global__ void mkqf_moe_kernel(
@@ -9047,7 +9104,7 @@ index 000000000..f4ed13f3f
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst, const int nrows_x,
 +        const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst, const int nkb,
 +        const _Float16 * __restrict__ yh, const int ydiv, const float * __restrict__ yf32, const int64_t ys11, const int64_t ys12,
-+        const int yne11) {
++        const int yne11, const moe_cache_l1_src l1) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int I   = NW*NT*16;
 +    constexpr int J   = 32;
@@ -9087,11 +9144,12 @@ index 000000000..f4ed13f3f
 +        }
 +
 +        const int row0 = it*I + wave*NT*16;
++        const char * x_exp = mkq_l1_expert_base(x, l1, zt, stride_channel_x*BS);
 +        const char * xrow[NT];
 +#pragma unroll
 +        for (int n = 0; n < NT; ++n) {
 +            const int row = min(row0 + n*16 + lane % 16, nrows_x - 1);
-+            xrow[n] = x + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++            xrow[n] = x_exp + int64_t(row)*stride_row_x*BS;
 +        }
 +
 +        mkqf_v4i yv[UPT][2];                // ASRC 1: 16 halves of one column
@@ -9347,7 +9405,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x, stride_row_x, stride_channel_x,
-+                     stride_col_dst, nkb, yh, ydiv, yf32, ys11, ys12, yne11);
++                     stride_col_dst, nkb, yh, ydiv, yf32, ys11, ys12, yne11, l1);
 +    NO_DEVICE_CODE;
 +#endif // defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +}
@@ -9361,7 +9419,8 @@ index 000000000..f4ed13f3f
 +        const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst_glu,
 +        const int nrows_x, const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst,
-+        const int nkb, const _Float16 * __restrict__ yh, const int ydiv) {
++        const int nkb, const _Float16 * __restrict__ yh, const int ydiv,
++        const moe_cache_l1_src l1_gate, const moe_cache_l1_src l1_up) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int I   = NW*NT*16;
 +    constexpr int J   = 32;
@@ -9401,12 +9460,14 @@ index 000000000..f4ed13f3f
 +        const int row0 = it*I + wave*NT*16;
 +        const char * xrow_g[NT];
 +        const char * xrow_u[NT];
++        const char * x_exp_g = mkq_l1_expert_base(x_gate, l1_gate, zt, stride_channel_x*BS);
++        const char * x_exp_u = mkq_l1_expert_base(x_up, l1_up, zt, stride_channel_x*BS);
 +#pragma unroll
 +        for (int n = 0; n < NT; ++n) {
 +            const int row = min(row0 + n*16 + lane % 16, nrows_x - 1);
-+            const int64_t off = (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
-+            xrow_g[n] = x_gate + off;
-+            xrow_u[n] = x_up   + off;
++            const int64_t off = int64_t(row)*stride_row_x*BS;
++            xrow_g[n] = x_exp_g + off;
++            xrow_u[n] = x_exp_u + off;
 +        }
 +
 +        mkqf_v4i yv[UPT][2];
@@ -9667,7 +9728,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x_gate, x_up, ids_dst, expert_bounds, descriptors, max_descriptors, dst_glu,
-+                     nrows_x, stride_row_x, stride_channel_x, stride_col_dst, nkb, yh, ydiv);
++                     nrows_x, stride_row_x, stride_channel_x, stride_col_dst, nkb, yh, ydiv, l1_gate, l1_up);
 +    NO_DEVICE_CODE;
 +#endif // defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +}
@@ -9886,7 +9947,7 @@ index 000000000..f4ed13f3f
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst, const int nrows_x,
 +        const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst, const int nkb,
 +        const _Float16 * __restrict__ yh, const int ydiv, const float * __restrict__ yf32, const int64_t ys11, const int64_t ys12,
-+        const int yne11) {
++        const int yne11, const moe_cache_l1_src l1) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int I   = NW*NT*16;
 +    constexpr int J   = 32;
@@ -9957,11 +10018,12 @@ index 000000000..f4ed13f3f
 +        }
 +
 +        const int row0 = it*I + wave*NT*16;
++        const char * x_exp = mkq_l1_expert_base(x, l1, zt, stride_channel_x*BS);
 +        const char * xrow[NT];
 +#pragma unroll
 +        for (int n = 0; n < NT; ++n) {
 +            const int row = min(row0 + n*16 + lane % 16, nrows_x - 1);
-+            xrow[n] = x + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++            xrow[n] = x_exp + int64_t(row)*stride_row_x*BS;
 +        }
 +
 +        mkqf_v4i yv[UPT][2];
@@ -10107,7 +10169,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x, stride_row_x, stride_channel_x,
-+                     stride_col_dst, nkb, yh, ydiv, yf32, ys11, ys12, yne11);
++                     stride_col_dst, nkb, yh, ydiv, yf32, ys11, ys12, yne11, l1);
 +    NO_DEVICE_CODE;
 +#endif
 +}
@@ -10119,7 +10181,8 @@ index 000000000..f4ed13f3f
 +        const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst_glu,
 +        const int nrows_x, const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst,
-+        const int nkb, const _Float16 * __restrict__ yh, const int ydiv) {
++        const int nkb, const _Float16 * __restrict__ yh, const int ydiv,
++        const moe_cache_l1_src l1_gate, const moe_cache_l1_src l1_up) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int I   = NW*NT*16;
 +    constexpr int J   = 32;
@@ -10191,12 +10254,14 @@ index 000000000..f4ed13f3f
 +        const int row0 = it*I + wave*NT*16;
 +        const char * xrow_g[NT];
 +        const char * xrow_u[NT];
++        const char * x_exp_g = mkq_l1_expert_base(x_gate, l1_gate, zt, stride_channel_x*BS);
++        const char * x_exp_u = mkq_l1_expert_base(x_up, l1_up, zt, stride_channel_x*BS);
 +#pragma unroll
 +        for (int n = 0; n < NT; ++n) {
 +            const int row = min(row0 + n*16 + lane % 16, nrows_x - 1);
-+            const int64_t off = (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
-+            xrow_g[n] = x_gate + off;
-+            xrow_u[n] = x_up   + off;
++            const int64_t off = int64_t(row)*stride_row_x*BS;
++            xrow_g[n] = x_exp_g + off;
++            xrow_u[n] = x_exp_u + off;
 +        }
 +
 +        mkqf_v4i yv[UPT][2];
@@ -10346,7 +10411,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x_gate, x_up, ids_dst, expert_bounds, descriptors, max_descriptors, dst_glu,
-+                     nrows_x, stride_row_x, stride_channel_x, stride_col_dst, nkb, yh, ydiv);
++                     nrows_x, stride_row_x, stride_channel_x, stride_col_dst, nkb, yh, ydiv, l1_gate, l1_up);
 +    NO_DEVICE_CODE;
 +#endif
 +}
@@ -10358,7 +10423,7 @@ index 000000000..f4ed13f3f
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst, const int nrows_x,
 +        const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst, const int nkb128,
 +        const _Float16 * __restrict__ yh, const int ydiv, const float * __restrict__ yf32, const int64_t ys11, const int64_t ys12,
-+        const int yne11) {
++        const int yne11, const moe_cache_l1_src l1) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int I   = NW*NT*16;
 +    constexpr int J   = 32;
@@ -10399,11 +10464,12 @@ index 000000000..f4ed13f3f
 +        }
 +
 +        const int row0 = it*I + wave*NT*16;
++        const char * x_exp = mkq_l1_expert_base(x, l1, zt, stride_channel_x*BS);
 +        const char * xrow[NT];
 +#pragma unroll
 +        for (int n = 0; n < NT; ++n) {
 +            const int row = min(row0 + n*16 + lane % 16, nrows_x - 1);
-+            xrow[n] = x + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++            xrow[n] = x_exp + int64_t(row)*stride_row_x*BS;
 +        }
 +
 +        mkqf_v4i yv[2];
@@ -10530,7 +10596,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x, stride_row_x, stride_channel_x,
-+                     stride_col_dst, nkb128, yh, ydiv, yf32, ys11, ys12, yne11);
++                     stride_col_dst, nkb128, yh, ydiv, yf32, ys11, ys12, yne11, l1);
 +    NO_DEVICE_CODE;
 +#endif
 +}
@@ -10542,7 +10608,8 @@ index 000000000..f4ed13f3f
 +        const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst_glu,
 +        const int nrows_x, const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst,
-+        const int nkb128, const _Float16 * __restrict__ yh, const int ydiv) {
++        const int nkb128, const _Float16 * __restrict__ yh, const int ydiv,
++        const moe_cache_l1_src l1_gate, const moe_cache_l1_src l1_up) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int I   = NW*NT*16;
 +    constexpr int J   = 32;
@@ -10585,12 +10652,14 @@ index 000000000..f4ed13f3f
 +        const int row0 = it*I + wave*NT*16;
 +        const char * xrow_g[NT];
 +        const char * xrow_u[NT];
++        const char * x_exp_g = mkq_l1_expert_base(x_gate, l1_gate, zt, stride_channel_x*BS);
++        const char * x_exp_u = mkq_l1_expert_base(x_up, l1_up, zt, stride_channel_x*BS);
 +#pragma unroll
 +        for (int n = 0; n < NT; ++n) {
 +            const int row = min(row0 + n*16 + lane % 16, nrows_x - 1);
-+            const int64_t off = (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
-+            xrow_g[n] = x_gate + off;
-+            xrow_u[n] = x_up   + off;
++            const int64_t off = int64_t(row)*stride_row_x*BS;
++            xrow_g[n] = x_exp_g + off;
++            xrow_u[n] = x_exp_u + off;
 +        }
 +
 +        mkqf_v4i yv[2];
@@ -10717,7 +10786,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x_gate, x_up, ids_dst, expert_bounds, descriptors, max_descriptors, dst_glu,
-+                     nrows_x, stride_row_x, stride_channel_x, stride_col_dst, nkb128, yh, ydiv);
++                     nrows_x, stride_row_x, stride_channel_x, stride_col_dst, nkb128, yh, ydiv, l1_gate, l1_up);
 +    NO_DEVICE_CODE;
 +#endif
 +}
@@ -10729,7 +10798,8 @@ index 000000000..f4ed13f3f
 +        const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst_glu,
 +        const int nrows_x, const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst,
-+        const int nkb, const _Float16 * __restrict__ yh, const int ydiv) {
++        const int nkb, const _Float16 * __restrict__ yh, const int ydiv,
++        const moe_cache_l1_src l1_gate, const moe_cache_l1_src l1_up) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    if (int(blockIdx.y) >= max_descriptors || descriptors[blockIdx.y] == UINT32_MAX) {
 +        return;
@@ -10809,7 +10879,10 @@ index 000000000..f4ed13f3f
 +
 +        const int row0 = it*N_TILE + nslice*16;
 +        const int row  = min(row0 + lane % 16, nrows_x - 1);
-+        const char * xrow = (is_up ? x_up : x_gate) + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++        const char * x_exp = is_up
++            ? mkq_l1_expert_base(x_up, l1_up, zt, stride_channel_x*BS)
++            : mkq_l1_expert_base(x_gate, l1_gate, zt, stride_channel_x*BS);
++        const char * xrow = x_exp + int64_t(row)*stride_row_x*BS;
 +
 +        mkqf_f8 acc[4];
 +#pragma unroll
@@ -10955,7 +11028,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x_gate, x_up, ids_dst, expert_bounds, descriptors, max_descriptors, dst_glu,
-+                     nrows_x, stride_row_x, stride_channel_x, stride_col_dst, nkb, yh, ydiv);
++                     nrows_x, stride_row_x, stride_channel_x, stride_col_dst, nkb, yh, ydiv, l1_gate, l1_up);
 +    NO_DEVICE_CODE;
 +#endif
 +}
@@ -10967,7 +11040,7 @@ index 000000000..f4ed13f3f
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst, const int nrows_x,
 +        const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst, const int nkb128,
 +        const _Float16 * __restrict__ yh, const int ydiv, const float * __restrict__ yf32, const int64_t ys11, const int64_t ys12,
-+        const int yne11) {
++        const int yne11, const moe_cache_l1_src l1) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    if (int(blockIdx.y) >= max_descriptors || descriptors[blockIdx.y] == UINT32_MAX) {
 +        return;
@@ -11019,11 +11092,12 @@ index 000000000..f4ed13f3f
 +        }
 +
 +        const int row0 = it*I + wave*NT*16;
++        const char * x_exp = mkq_l1_expert_base(x, l1, zt, stride_channel_x*BS);
 +        const char * xrow[NT];
 +#pragma unroll
 +        for (int n = 0; n < NT; ++n) {
 +            const int row = min(row0 + n*16 + lane % 16, nrows_x - 1);
-+            xrow[n] = x + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++            xrow[n] = x_exp + int64_t(row)*stride_row_x*BS;
 +        }
 +
 +        mkqf_v4i yv[2][2];
@@ -11190,7 +11264,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x, stride_row_x, stride_channel_x,
-+                     stride_col_dst, nkb128, yh, ydiv, yf32, ys11, ys12, yne11);
++                     stride_col_dst, nkb128, yh, ydiv, yf32, ys11, ys12, yne11, l1);
 +    NO_DEVICE_CODE;
 +#endif
 +}
@@ -11215,6 +11289,8 @@ index 000000000..f4ed13f3f
 +    const float    * yf32;
 +    int64_t          ys11, ys12;         // src1 slot / token strides in floats
 +    int              yne11;              // src1->ne[1]
++    moe_cache_l1_src l1;
++    moe_cache_l1_src l1_up;
 +};
 +
 +template <int QT>
@@ -11227,7 +11303,7 @@ index 000000000..f4ed13f3f
 +        const dim3 grid((a.nrows_x + I - 1) / I, a.descriptor_blocks, 1);
 +        mkqf_moe_glu_kernel<NW, NT, QT><<<grid, block, 0, stream>>>(a.x, a.x_up, a.ids_dst, a.expert_bounds,
 +            a.descriptors, a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst,
-+            a.nkb, a.yh, a.ydiv);
++            a.nkb, a.yh, a.ydiv, a.l1, a.l1_up);
 +        return;
 +    }
 +    constexpr int NT = 2;
@@ -11236,11 +11312,11 @@ index 000000000..f4ed13f3f
 +    if (a.yh != nullptr) {
 +        mkqf_moe_kernel<NW, NT, QT, 1><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst, a.nkb,
-+            a.yh, a.ydiv, nullptr, 0, 0, 1);
++            a.yh, a.ydiv, nullptr, 0, 0, 1, a.l1);
 +    } else {
 +        mkqf_moe_kernel<NW, NT, QT, 2><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst, a.nkb,
-+            nullptr, a.ydiv, a.yf32, a.ys11, a.ys12, a.yne11);
++            nullptr, a.ydiv, a.yf32, a.ys11, a.ys12, a.yne11, a.l1);
 +    }
 +}
 +
@@ -11267,7 +11343,7 @@ index 000000000..f4ed13f3f
 +            const dim3 grid((a.nrows_x + N_TILE - 1) / N_TILE, a.descriptor_blocks, 1);
 +            mkqf_iq256_glu_j64_kernel<QT><<<grid, block, 0, stream>>>(a.x, a.x_up, a.ids_dst, a.expert_bounds,
 +                a.descriptors, a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst,
-+                a.nkb, a.yh, a.ydiv);
++                a.nkb, a.yh, a.ydiv, a.l1, a.l1_up);
 +            return;
 +        }
 +        constexpr int NT = 1;
@@ -11275,7 +11351,7 @@ index 000000000..f4ed13f3f
 +        const dim3 grid((a.nrows_x + I - 1) / I, a.descriptor_blocks, 1);
 +        mkqf_iq256_glu_kernel<NW, NT, QT><<<grid, block, 0, stream>>>(a.x, a.x_up, a.ids_dst, a.expert_bounds,
 +            a.descriptors, a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst,
-+            a.nkb, a.yh, a.ydiv);
++            a.nkb, a.yh, a.ydiv, a.l1, a.l1_up);
 +        return;
 +    }
 +    constexpr int NT = 2;
@@ -11284,11 +11360,11 @@ index 000000000..f4ed13f3f
 +    if (a.yh != nullptr) {
 +        mkqf_iq256_kernel<NW, NT, QT, 1><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst, a.nkb,
-+            a.yh, a.ydiv, nullptr, 0, 0, 1);
++            a.yh, a.ydiv, nullptr, 0, 0, 1, a.l1);
 +    } else {
 +        mkqf_iq256_kernel<NW, NT, QT, 2><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst, a.nkb,
-+            nullptr, a.ydiv, a.yf32, a.ys11, a.ys12, a.yne11);
++            nullptr, a.ydiv, a.yf32, a.ys11, a.ys12, a.yne11, a.l1);
 +    }
 +}
 +
@@ -11302,7 +11378,7 @@ index 000000000..f4ed13f3f
 +        const dim3 grid((a.nrows_x + I - 1) / I, a.descriptor_blocks, 1);
 +        mkqf_iq128_glu_kernel<NW, NT, QT><<<grid, block, 0, stream>>>(a.x, a.x_up, a.ids_dst, a.expert_bounds,
 +            a.descriptors, a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst,
-+            a.nkb, a.yh, a.ydiv);
++            a.nkb, a.yh, a.ydiv, a.l1, a.l1_up);
 +        return;
 +    }
 +    if (use_j64) {
@@ -11311,13 +11387,13 @@ index 000000000..f4ed13f3f
 +            const dim3 grid((a.nrows_x + I - 1) / I, a.descriptor_blocks, 1);
 +            mkqf_iq128_j64_kernel<QT, 2, 1><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +                a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst, a.nkb,
-+                a.yh, a.ydiv, nullptr, 0, 0, 1);
++                a.yh, a.ydiv, nullptr, 0, 0, 1, a.l1);
 +        } else {
 +            constexpr int I = NW*16;
 +            const dim3 grid((a.nrows_x + I - 1) / I, a.descriptor_blocks, 1);
 +            mkqf_iq128_j64_kernel<QT, 1, 2><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +                a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst, a.nkb,
-+                nullptr, a.ydiv, a.yf32, a.ys11, a.ys12, a.yne11);
++                nullptr, a.ydiv, a.yf32, a.ys11, a.ys12, a.yne11, a.l1);
 +        }
 +        return;
 +    }
@@ -11327,11 +11403,11 @@ index 000000000..f4ed13f3f
 +    if (a.yh != nullptr) {
 +        mkqf_iq128_kernel<NW, NT, QT, 1><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst, a.nkb,
-+            a.yh, a.ydiv, nullptr, 0, 0, 1);
++            a.yh, a.ydiv, nullptr, 0, 0, 1, a.l1);
 +    } else {
 +        mkqf_iq128_kernel<NW, NT, QT, 2><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst, a.nkb,
-+            nullptr, a.ydiv, a.yf32, a.ys11, a.ys12, a.yne11);
++            nullptr, a.ydiv, a.yf32, a.ys11, a.ys12, a.yne11, a.l1);
 +    }
 +}
 +
@@ -11572,6 +11648,8 @@ index 000000000..f4ed13f3f
 +    int ydiv;
 +    const int8_t * yq;
 +    const float * yd;
++    moe_cache_l1_src l1;
++    moe_cache_l1_src l1_up;
 +};
 +
 +// Exact-integer IQ256 (IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS) non-GLU routed-expert INT8-WMMA kernel.
@@ -11582,7 +11660,7 @@ index 000000000..f4ed13f3f
 +        const char * __restrict__ x, const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst, const int nrows_x,
 +        const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst, const int nkb,
-+        const int8_t * __restrict__ yq, const float * __restrict__ yd, const int ydiv) {
++        const int8_t * __restrict__ yq, const float * __restrict__ yd, const int ydiv, const moe_cache_l1_src l1) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int NW    = 8;
 +    constexpr int I     = NW*16; // 128 rows/WG
@@ -11667,7 +11745,8 @@ index 000000000..f4ed13f3f
 +        __syncthreads();
 +
 +        const int row  = min(it*I + wave*16 + l16, nrows_x - 1);
-+        const char * xrow = x + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++        const char * x_exp = mkq_l1_expert_base(x, l1, zt, stride_channel_x*BS);
++        const char * xrow = x_exp + int64_t(row)*stride_row_x*BS;
 +
 +        mkqf_f8 acc[NTJ];
 +#pragma unroll
@@ -11800,7 +11879,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x,
-+        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, yd, ydiv);
++        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, yd, ydiv, l1);
 +#endif
 +}
 +
@@ -11812,7 +11891,8 @@ index 000000000..f4ed13f3f
 +        const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst, const int nrows_x,
 +        const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst, const int nkb,
-+        const int8_t * __restrict__ yq, const float * __restrict__ yd, const int ydiv) {
++        const int8_t * __restrict__ yq, const float * __restrict__ yd, const int ydiv,
++        const moe_cache_l1_src l1_gate, const moe_cache_l1_src l1_up) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int NW     = 8;
 +    constexpr int N_TILE = 64;
@@ -11903,7 +11983,10 @@ index 000000000..f4ed13f3f
 +
 +        const int row0 = it*N_TILE + nslice*16;
 +        const int row  = min(row0 + l16, nrows_x - 1);
-+        const char * xrow = (is_up ? x_up : x_gate) + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++        const char * x_exp = is_up
++            ? mkq_l1_expert_base(x_up, l1_up, zt, stride_channel_x*BS)
++            : mkq_l1_expert_base(x_gate, l1_gate, zt, stride_channel_x*BS);
++        const char * xrow = x_exp + int64_t(row)*stride_row_x*BS;
 +
 +        mkqf_f8 acc[NTJ];
 +#pragma unroll
@@ -12051,7 +12134,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x_gate, x_up, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x,
-+        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, yd, ydiv);
++        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, yd, ydiv, l1_gate, l1_up);
 +#endif
 +}
 +
@@ -12063,7 +12146,7 @@ index 000000000..f4ed13f3f
 +        const char * __restrict__ x, const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst, const int nrows_x,
 +        const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst, const int nkb,
-+        const int8_t * __restrict__ yq, const float * __restrict__ yd, const int ydiv) {
++        const int8_t * __restrict__ yq, const float * __restrict__ yd, const int ydiv, const moe_cache_l1_src l1) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int NW    = 8;
 +    constexpr int I     = NW*16; // 128 rows/WG
@@ -12122,7 +12205,8 @@ index 000000000..f4ed13f3f
 +        __syncthreads();
 +
 +        const int row = min(it*I + wave*16 + l16, nrows_x - 1);
-+        const char * xrow = x + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++        const char * x_exp = mkq_l1_expert_base(x, l1, zt, stride_channel_x*BS);
++        const char * xrow = x_exp + int64_t(row)*stride_row_x*BS;
 +
 +        mkqf_f8 acc[NTJ];
 +#pragma unroll
@@ -12224,7 +12308,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x,
-+        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, yd, ydiv);
++        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, yd, ydiv, l1);
 +#endif
 +}
 +
@@ -12236,7 +12320,8 @@ index 000000000..f4ed13f3f
 +        const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst, const int nrows_x,
 +        const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst, const int nkb,
-+        const int8_t * __restrict__ yq, const float * __restrict__ yd, const int ydiv) {
++        const int8_t * __restrict__ yq, const float * __restrict__ yd, const int ydiv,
++        const moe_cache_l1_src l1_gate, const moe_cache_l1_src l1_up) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int NW     = 8;
 +    constexpr int N_TILE = 64;
@@ -12301,7 +12386,10 @@ index 000000000..f4ed13f3f
 +
 +        const int row0 = it*N_TILE + nslice*16;
 +        const int row  = min(row0 + l16, nrows_x - 1);
-+        const char * xrow = (is_up ? x_up : x_gate) + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++        const char * x_exp = is_up
++            ? mkq_l1_expert_base(x_up, l1_up, zt, stride_channel_x*BS)
++            : mkq_l1_expert_base(x_gate, l1_gate, zt, stride_channel_x*BS);
++        const char * xrow = x_exp + int64_t(row)*stride_row_x*BS;
 +
 +        mkqf_f8 acc[NTJ];
 +#pragma unroll
@@ -12418,7 +12506,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x_gate, x_up, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x,
-+        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, yd, ydiv);
++        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, yd, ydiv, l1_gate, l1_up);
 +#endif
 +}
 +
@@ -12430,11 +12518,11 @@ index 000000000..f4ed13f3f
 +        if (use_j64) {
 +            mkqi_iq256_glu_kernel<QT, 64><<<grid, block, 0, stream>>>(a.x, a.x_up, a.ids_dst, a.expert_bounds,
 +                a.descriptors, a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x,
-+                a.stride_col_dst, a.nkb, a.yq, a.yd, a.ydiv);
++                a.stride_col_dst, a.nkb, a.yq, a.yd, a.ydiv, a.l1, a.l1_up);
 +        } else {
 +            mkqi_iq256_glu_kernel<QT, 32><<<grid, block, 0, stream>>>(a.x, a.x_up, a.ids_dst, a.expert_bounds,
 +                a.descriptors, a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x,
-+                a.stride_col_dst, a.nkb, a.yq, a.yd, a.ydiv);
++                a.stride_col_dst, a.nkb, a.yq, a.yd, a.ydiv, a.l1, a.l1_up);
 +        }
 +        return;
 +    }
@@ -12442,11 +12530,11 @@ index 000000000..f4ed13f3f
 +    if (use_j64) {
 +        mkqi_iq256_kernel<QT, 64><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst,
-+            a.nkb, a.yq, a.yd, a.ydiv);
++            a.nkb, a.yq, a.yd, a.ydiv, a.l1);
 +    } else {
 +        mkqi_iq256_kernel<QT, 32><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst,
-+            a.nkb, a.yq, a.yd, a.ydiv);
++            a.nkb, a.yq, a.yd, a.ydiv, a.l1);
 +    }
 +}
 +
@@ -12458,11 +12546,11 @@ index 000000000..f4ed13f3f
 +        if (use_j64) {
 +            mkqi_iq128_glu_kernel<QT, 64><<<grid, block, 0, stream>>>(a.x, a.x_up, a.ids_dst, a.expert_bounds,
 +                a.descriptors, a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x,
-+                a.stride_col_dst, a.nkb, a.yq, a.yd, a.ydiv);
++                a.stride_col_dst, a.nkb, a.yq, a.yd, a.ydiv, a.l1, a.l1_up);
 +        } else {
 +            mkqi_iq128_glu_kernel<QT, 32><<<grid, block, 0, stream>>>(a.x, a.x_up, a.ids_dst, a.expert_bounds,
 +                a.descriptors, a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x,
-+                a.stride_col_dst, a.nkb, a.yq, a.yd, a.ydiv);
++                a.stride_col_dst, a.nkb, a.yq, a.yd, a.ydiv, a.l1, a.l1_up);
 +        }
 +        return;
 +    }
@@ -12470,11 +12558,11 @@ index 000000000..f4ed13f3f
 +    if (use_j64) {
 +        mkqi_iq128_kernel<QT, 64><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst,
-+            a.nkb, a.yq, a.yd, a.ydiv);
++            a.nkb, a.yq, a.yd, a.ydiv, a.l1);
 +    } else {
 +        mkqi_iq128_kernel<QT, 32><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst,
-+            a.nkb, a.yq, a.yd, a.ydiv);
++            a.nkb, a.yq, a.yd, a.ydiv, a.l1);
 +    }
 +}
 +
@@ -12488,6 +12576,29 @@ index 000000000..f4ed13f3f
 +        case GGML_TYPE_Q2_0:    mkqi_launch_iq128<8>(a, use_j64, stream); break;
 +        default: GGML_ABORT("unsupported type in mkqi_dispatch_launch");
 +    }
++}
++
++static size_t mkqf_walign(const ggml_type t);
++
++static moe_cache_l1_src mkqf_resolve_prefill_l1(const ggml_tensor * w, int device, cudaStream_t stream) {
++    moe_cache_l1_src res = {};
++    if (w == nullptr || !moe_cache_has_prefill_l1_staged()) {
++        return res;
++    }
++    const void * arena_v = nullptr;
++    if (!moe_cache_get_prefill_l1(w, device, &arena_v, &res.prs, &res.slots, &res.stride)) {
++        moe_cache_materialize_prefill_l1(w->data, device, stream);
++        return moe_cache_l1_src{};
++    }
++    res.arena = (const char *) arena_v;
++    const size_t wa = mkqf_walign(w->type);
++    if (res.arena == nullptr || res.slots <= 0 ||
++            ((uintptr_t) res.arena & (wa - 1u)) != 0u ||
++            (res.stride & (wa - 1u)) != 0u) {
++        moe_cache_materialize_prefill_l1(w->data, device, stream);
++        return moe_cache_l1_src{};
++    }
++    return res;
 +}
 +
 +static bool mkqi_mul_mat_id(ggml_backend_cuda_context & ctx, const ggml_tensor * const * src0s, ggml_tensor * const * dsts, const int n,
@@ -12551,6 +12662,8 @@ index 000000000..f4ed13f3f
 +        a.ydiv = int(n_expert_used);
 +        a.yq = yq.get();
 +        a.yd = yd.get();
++        a.l1    = mkqf_resolve_prefill_l1(wg, ctx.device, stream);
++        a.l1_up = mkqf_resolve_prefill_l1(wu, ctx.device, stream);
 +        mkqi_dispatch_launch(wg->type, a, use_j64, stream);
 +        return true;
 +    }
@@ -12576,6 +12689,7 @@ index 000000000..f4ed13f3f
 +        a.ydiv = per_token ? int(n_expert_used) : 1;
 +        a.yq = yq.get();
 +        a.yd = yd.get();
++        a.l1 = mkqf_resolve_prefill_l1(w, ctx.device, stream);
 +        mkqi_dispatch_launch(w->type, a, use_j64, stream);
 +    }
 +    return true;
@@ -12780,6 +12894,8 @@ index 000000000..f4ed13f3f
 +    int ydiv;
 +    const int8_t * yq;
 +    const void * ysc;
++    moe_cache_l1_src l1;
++    moe_cache_l1_src l1_up;
 +};
 +
 +template <int QT, int J>
@@ -12788,7 +12904,7 @@ index 000000000..f4ed13f3f
 +        const char * __restrict__ x, const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst, const int nrows_x,
 +        const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst, const int nkb,
-+        const int8_t * __restrict__ yq, const void * __restrict__ ysc, const int ydiv) {
++        const int8_t * __restrict__ yq, const void * __restrict__ ysc, const int ydiv, const moe_cache_l1_src l1) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int NW    = 8;
 +    constexpr int I     = NW*16;
@@ -12842,7 +12958,8 @@ index 000000000..f4ed13f3f
 +        __syncthreads();
 +
 +        const int row = min(it*I + wave*16 + l16, nrows_x - 1);
-+        const char * xrow = x + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++        const char * x_exp = mkq_l1_expert_base(x, l1, zt, stride_channel_x*BS);
++        const char * xrow = x_exp + int64_t(row)*stride_row_x*BS;
 +
 +        mkqf_f8 acc[NTJ];
 +#pragma unroll
@@ -13009,7 +13126,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x,
-+        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, ysc, ydiv);
++        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, ysc, ydiv, l1);
 +#endif
 +}
 +
@@ -13020,7 +13137,8 @@ index 000000000..f4ed13f3f
 +        const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
 +        const uint32_t * __restrict__ descriptors, const int max_descriptors, float * __restrict__ dst, const int nrows_x,
 +        const int stride_row_x, const int64_t stride_channel_x, const int stride_col_dst, const int nkb,
-+        const int8_t * __restrict__ yq, const void * __restrict__ ysc, const int ydiv) {
++        const int8_t * __restrict__ yq, const void * __restrict__ ysc, const int ydiv,
++        const moe_cache_l1_src l1_gate, const moe_cache_l1_src l1_up) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int NW     = 16;
 +    constexpr int N_TILE = 128;
@@ -13080,7 +13198,10 @@ index 000000000..f4ed13f3f
 +
 +        const int row0 = it*N_TILE + nslice*16;
 +        const int row  = min(row0 + l16, nrows_x - 1);
-+        const char * xrow = (is_up ? x_up : x_gate) + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
++        const char * x_exp = is_up
++            ? mkq_l1_expert_base(x_up, l1_up, zt, stride_channel_x*BS)
++            : mkq_l1_expert_base(x_gate, l1_gate, zt, stride_channel_x*BS);
++        const char * xrow = x_exp + int64_t(row)*stride_row_x*BS;
 +
 +        mkqf_f8 acc[NTJ];
 +#pragma unroll
@@ -13262,7 +13383,7 @@ index 000000000..f4ed13f3f
 +    }
 +#else
 +    GGML_UNUSED_VARS(x_gate, x_up, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x,
-+        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, ysc, ydiv);
++        stride_row_x, stride_channel_x, stride_col_dst, nkb, yq, ysc, ydiv, l1_gate, l1_up);
 +#endif
 +}
 +
@@ -13273,7 +13394,7 @@ index 000000000..f4ed13f3f
 +        const dim3 grid((a.nrows_x + 127) / 128, a.descriptor_blocks, 1);
 +        mkqk_glu_kernel<QT, 32><<<grid, block, 0, stream>>>(a.x, a.x_up, a.ids_dst, a.expert_bounds,
 +            a.descriptors, a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x,
-+            a.stride_col_dst, a.nkb, a.yq, a.ysc, a.ydiv);
++            a.stride_col_dst, a.nkb, a.yq, a.ysc, a.ydiv, a.l1, a.l1_up);
 +        return;
 +    }
 +    const dim3 block(32, 8, 1);
@@ -13281,11 +13402,11 @@ index 000000000..f4ed13f3f
 +    if (use_j64) {
 +        mkqk_kernel<QT, 64><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst,
-+            a.nkb, a.yq, a.ysc, a.ydiv);
++            a.nkb, a.yq, a.ysc, a.ydiv, a.l1);
 +    } else {
 +        mkqk_kernel<QT, 32><<<grid, block, 0, stream>>>(a.x, a.ids_dst, a.expert_bounds, a.descriptors,
 +            a.max_descriptors, a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.stride_col_dst,
-+            a.nkb, a.yq, a.ysc, a.ydiv);
++            a.nkb, a.yq, a.ysc, a.ydiv, a.l1);
 +    }
 +}
 +
@@ -13372,6 +13493,8 @@ index 000000000..f4ed13f3f
 +        a.ydiv = int(n_expert_used);
 +        a.yq = yq.get();
 +        a.ysc = ysc;
++        a.l1    = mkqf_resolve_prefill_l1(wg, ctx.device, stream);
++        a.l1_up = mkqf_resolve_prefill_l1(wu, ctx.device, stream);
 +        mkqk_dispatch_launch(wg->type, a, use_j64, stream);
 +        return true;
 +    }
@@ -13396,6 +13519,7 @@ index 000000000..f4ed13f3f
 +        a.ydiv = per_token ? int(n_expert_used) : 1;
 +        a.yq = yq.get();
 +        a.ysc = ysc;
++        a.l1 = mkqf_resolve_prefill_l1(w, ctx.device, stream);
 +        mkqk_dispatch_launch(w->type, a, use_j64, stream);
 +    }
 +    return true;
@@ -13612,6 +13736,8 @@ index 000000000..f4ed13f3f
 +        a.nkb = int(ne10 / k_step);
 +        a.ydiv = int(n_expert_used);
 +        a.yh = yh.get();
++        a.l1    = mkqf_resolve_prefill_l1(wg, ctx.device, stream);
++        a.l1_up = mkqf_resolve_prefill_l1(wu, ctx.device, stream);
 +        mkqf_dispatch_launch(wg->type, a, use_j64, stream);
 +        return true;
 +    }
@@ -13643,6 +13769,7 @@ index 000000000..f4ed13f3f
 +            a.ys12 = int64_t(src1->nb[2] / sizeof(float));
 +            a.yne11 = int(ne11);
 +        }
++        a.l1 = mkqf_resolve_prefill_l1(w, ctx.device, stream);
 +        mkqf_dispatch_launch(w->type, a, use_j64, stream);
 +    }
 +    return true;
@@ -13737,10 +13864,10 @@ index 000000000..e0aff8c59
 +        cudaStream_t stream, ggml_tensor * glu_dst = nullptr);
 diff --git a/ggml/src/ggml-cuda/mmq-moe-kq.cu b/ggml/src/ggml-cuda/mmq-moe-kq.cu
 new file mode 100644
-index 000000000..0bda55fa0
+index 000000000..a0dbf8317
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/mmq-moe-kq.cu
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,398 @@
 +#include "common-context.cuh"
 +// Routed-expert k-quant GEMM in int8: the Q4_K / Q5_K expert matrices of a MUL_MAT_ID batch, in place of the routed MMQ compact
 +// kernel (mul_mat_q_routed_compact, J = 32), with the same values: the arithmetic of load_tiles_q4_K / q5_K and
@@ -13821,7 +13948,7 @@ index 000000000..0bda55fa0
 +        const char * __restrict__ x, const int * __restrict__ y, const int32_t * __restrict__ ids_dst,
 +        const int32_t * __restrict__ expert_bounds, const uint32_t * __restrict__ descriptors, const int max_descriptors,
 +        float * __restrict__ dst, const int nrows_x, const int stride_row_x, const int64_t stride_channel_x,
-+        const int ncols_y, const int stride_col_dst, const int nkb) {
++        const int ncols_y, const int stride_col_dst, const int nkb, const moe_cache_l1_src l1) {
 +#if defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +    constexpr int J  = 32;
 +    constexpr int I  = NW*NT*16;
@@ -13869,14 +13996,18 @@ index 000000000..0bda55fa0
 +
 +        const int * yb = y + (col_low + jt*J)*SZ;
 +        const int row0 = it*I + wave*NT*16;
++        const int32_t l1_slot = l1.prs != nullptr ? l1.prs[zt] : -1;
++        const char * x_exp = (l1_slot >= 0 && l1_slot < l1.slots)
++            ? (l1.arena + (size_t) l1_slot * l1.stride)
++            : (x + (size_t) zt * (size_t) stride_channel_x * (size_t) BS);
 +        const char * xrow[NT];   // qs (and qh): row lane % 16
 +        const char * srow[NT];   // scales: row 8*(lane/16) + lane % 8
 +#pragma unroll
 +        for (int n = 0; n < NT; ++n) {
 +            const int row  = min(row0 + n*16 + lane % 16, nrows_x - 1);
 +            const int rows = min(row0 + n*16 + 8*(lane / 16) + lane % 8, nrows_x - 1);
-+            xrow[n] = x + (zt*stride_channel_x + int64_t(row)*stride_row_x)*BS;
-+            srow[n] = x + (zt*stride_channel_x + int64_t(rows)*stride_row_x)*BS;
++            xrow[n] = x_exp + int64_t(row)*stride_row_x*BS;
++            srow[n] = x_exp + int64_t(rows)*stride_row_x*BS;
 +        }
 +        const int ksc = (lane % 16) / 8;
 +
@@ -14027,7 +14158,7 @@ index 000000000..0bda55fa0
 +    }
 +#else
 +    GGML_UNUSED_VARS(x, y, ids_dst, expert_bounds, descriptors, max_descriptors, dst, nrows_x, stride_row_x, stride_channel_x,
-+                     ncols_y, stride_col_dst, nkb);
++                     ncols_y, stride_col_dst, nkb, l1);
 +    NO_DEVICE_CODE;
 +#endif // defined(AMD_WMMA_AVAILABLE) && defined(RDNA4)
 +}
@@ -14039,7 +14170,7 @@ index 000000000..0bda55fa0
 +    const dim3 grid((a.nrows_x + I - 1) / I, a.descriptor_blocks, 1);
 +    const dim3 block(32, NW, 1);
 +    mkq_moe_q45k_kernel<NW, NT, QT><<<grid, block, 0, stream>>>(a.x, a.y, a.ids_dst, a.expert_bounds, a.descriptors, a.max_descriptors,
-+        a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.ncols_y, a.stride_col_dst, a.nkb);
++        a.dst, a.nrows_x, a.stride_row_x, a.stride_channel_x, a.ncols_y, a.stride_col_dst, a.nkb, a.l1);
 +}
 +
 +// Q6_K is NOT handled here: a Q6_K variant of this kernel (16 waves x 16 rows, and 8 x 2 as well) measured 2.27-2.37x SLOWER
@@ -14137,10 +14268,10 @@ index 000000000..0bda55fa0
 +#endif // defined(GGML_USE_HIP)
 diff --git a/ggml/src/ggml-cuda/mmq-moe-kq.cuh b/ggml/src/ggml-cuda/mmq-moe-kq.cuh
 new file mode 100644
-index 000000000..d0675208d
+index 000000000..dc1d034e4
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/mmq-moe-kq.cuh
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,40 @@
 +#pragma once
 +#include "common-context.cuh"
 +
@@ -14153,6 +14284,7 @@ index 000000000..d0675208d
 +// GGML_CUDA_MOE_KQ_F16=1, in its opt-in f16 path); this kernel remains the fallback for the shapes that path declines.
 +
 +#include "common.cuh"
++#include "moe-expert-cache.h"
 +
 +int ggml_cuda_moe_kq_mode();
 +
@@ -14174,6 +14306,7 @@ index 000000000..d0675208d
 +    int64_t          n_dst;          // dst elements (for the check)
 +    int              qtype;          // 0 Q4_K, 1 Q5_K, 2 Q6_K
 +    int              n_experts;      // entries of expert_bounds minus one (for the check)
++    moe_cache_l1_src l1;             // optional prefill zero-copy L1 arena source
 +};
 +
 +// false: type not handled (the caller keeps the MMQ kernel)
@@ -14317,7 +14450,7 @@ index b3a8965c6..5451c324c 100644
      }
  
 diff --git a/ggml/src/ggml-cuda/mmvf.cu b/ggml/src/ggml-cuda/mmvf.cu
-index bfea0af10..83cd5c91a 100644
+index c7d2c862e..bd48c77af 100644
 --- a/ggml/src/ggml-cuda/mmvf.cu
 +++ b/ggml/src/ggml-cuda/mmvf.cu
 @@ -8,6 +8,8 @@
@@ -14329,7 +14462,7 @@ index bfea0af10..83cd5c91a 100644
  #include "convert.cuh"
  #include "fwht.cuh"
  
-@@ -1712,6 +1714,7 @@ int ggml_cuda_shexp_gate_sigmoid_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -1703,6 +1705,7 @@ int ggml_cuda_shexp_gate_sigmoid_try_fuse(ggml_backend_cuda_context & ctx, const
      const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
      const int64_t nt    = y->ne[1];
      if (w->ne[1] != 1 || w->ne[2] != 1 || w->ne[3] != 1 || w->view_src || !ggml_is_contiguous(w) ||
@@ -14338,10 +14471,10 @@ index bfea0af10..83cd5c91a 100644
              gate->type != GGML_TYPE_F32 || !ggml_is_contiguous(gate) || gate->ne[0] != 1 || gate->ne[1] != nt ||
              mul->ne[1] != nt || add->ne[0] > INT_MAX ||
 diff --git a/ggml/src/ggml-cuda/mmvq-moe.cu b/ggml/src/ggml-cuda/mmvq-moe.cu
-index 18a8df381..ae22640b9 100644
+index 18a8df381..35b664ba9 100644
 --- a/ggml/src/ggml-cuda/mmvq-moe.cu
 +++ b/ggml/src/ggml-cuda/mmvq-moe.cu
-@@ -1 +1,538 @@
+@@ -1 +1,549 @@
 +#include "common-context.cuh"
 +#include "common-fastdiv.cuh"
 +#include "common-launch.cuh"
@@ -14802,8 +14935,19 @@ index 18a8df381..ae22640b9 100644
 +    }
 +    // The down + weighted reduction fold costs one counter atomic per block: 8 rows per block quarters them.  Bit-identical
 +    // under the same rule as above, or when n_groups <= 2 (even rows per block keep each row's group assignment).
++    // RDNA4: 4 rows per block where 8 would leave fewer than 32 blocks per multiprocessor (HIP counts WGPs, 32 on an R9700):
++    // NemoChonk-Nano's MXFP4 down (768 rows x 10 experts, 64 K-blocks) goes from 960 to 1920 blocks.
++    // GGML_CUDA_MOE_RED_RPB=2/4/8 forces a value (0: the rule without the RDNA4 step).
 +    if (fusion.red_dst != nullptr && rpb == 2 && n_groups > 0 && (blocks_per_row_x % n_groups == 0 || n_groups <= 2)) {
-+        rpb = 8;
++        static const int red_rpb = [] { const char * e = getenv("GGML_CUDA_MOE_RED_RPB"); return e ? atoi(e) : -1; }();
++        if (red_rpb == 2 || red_rpb == 4 || red_rpb == 8) {
++            rpb = red_rpb;
++        } else if (red_rpb != 0 && GGML_CUDA_CC_IS_RDNA4(ggml_cuda_info().devices[dev].cc) &&
++                ((int64_t) nrows_x + 7) / 8 * nch < 32 * (int64_t) ggml_cuda_info().devices[dev].nsm) {
++            rpb = 4;
++        } else {
++            rpb = 8;
++        }
 +    }
 +    const int64_t nblocks_rows = (nrows_x + rpb - 1) / rpb;
 +    // Upstream's fused shared-expert lane is the last blockIdx.y column.
@@ -14900,6 +15044,73 @@ index 000000000..b0ecf24c7
 +        const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
 +        const uint32_t ncols_dst, const uint32_t ids_stride,
 +        const int warp_size, const int nchannels_dst, cudaStream_t stream);
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index ff3c5951b..e65c3f436 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -4076,6 +4076,15 @@ int ggml_cuda_match_shared_expert_try_fuse(ggml_backend_cuda_context & ctx, cons
+     return 5;
+ }
+ 
++// a MUL_MAT_ID consumer of an RDNA4 Q8_1 producer: the conditions under which ggml_cuda_mul_mat_id hands it to the MoE MMVQ
++// path (which quantizes src1 through the Q8_1 cache).  src1->ne[1] is the expert count here, not the batch, so the dense
++// MMVQ band check does not apply.
++bool ggml_cuda_glu_q8_1_mmid_ok(const ggml_tensor * mm) {
++    const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
++    return GGML_CUDA_CC_IS_RDNA4(cc) && mm->src[1]->type == GGML_TYPE_F32 && mm->type == GGML_TYPE_F32 &&
++           mm->ne[2] <= get_mmvq_mmid_max_batch(mm->src[0]->type, cc);
++}
++
+ // GLU -> Q8_1: mark an F32 GLU whose consumer is a verify-band mmvq matmul so the GLU launcher also
+ // writes the matmul's Q8_1 blocks into the quantize cache.  GGML_CUDA_FUSE_GLU_Q8_1=0 turns it off.
+ // Always runs (it clears the marking on the context).
+diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
+index 7146f284c..0b92b5939 100644
+--- a/ggml/src/ggml-cuda/mmvq.cuh
++++ b/ggml/src/ggml-cuda/mmvq.cuh
+@@ -59,6 +59,8 @@ void ggml_cuda_mul_mat_id_weighted_rdna3_5(
+ 
+ // scale_arm: the caller's only fusion is the weight-scale fold (fusion.x_scale), which the MMVQ epilogue applies itself
+ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool verify_band = false, const bool scale_arm = false);
++// a MUL_MAT_ID whose src1 the MoE MMVQ path quantizes through the Q8_1 cache (src1->ne[1] = the expert count)
++bool ggml_cuda_glu_q8_1_mmid_ok(const ggml_tensor * mm);
+ 
+ int ggml_cuda_mul_mat_id_weighted_down_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+ 
+diff --git a/ggml/src/ggml-cuda/moe-expert-cache.h b/ggml/src/ggml-cuda/moe-expert-cache.h
+index 1cbd2383d..2abefb485 100644
+--- a/ggml/src/ggml-cuda/moe-expert-cache.h
++++ b/ggml/src/ggml-cuda/moe-expert-cache.h
+@@ -145,6 +145,29 @@ bool moe_cache_source_pageable(const void * p);
+ // call for every host-to-device upload.
+ bool moe_cache_upload_pageable(void * dst, const void * src_host, size_t size, void * stream, int device);
+ 
++// Prefill zero-copy L1 hot experts (`MOE_PREFILL_ZERO_COPY_L1=1`, default on, 0 disables).
++// When prefill staging (`moe_cache_stage_used_table`, `moe_cache_stage_table`, or `moe_cache_gather_host`)
++// stages an eligible table whose L1 arena holds hot experts, it skips the VRAM-to-VRAM D2D copies of those
++// L1-resident experts into `dst` and registers `(device, dst)` with the immutable L1 arena + per-expert slot
++// map (`prs_dev`: >= 0 arena slot, < 0 read from staged `dst`).
++// `moe_cache_has_prefill_l1_staged()` is a lock-free atomic fast-path check (zero mutex overhead when
++// inactive).  `moe_cache_get_prefill_l1()` resolves `(arena, prs_dev, prs_slots, expert_stride)` for
++// MMQ and MMB routed GEMM / GLU consumers.  `moe_cache_materialize_prefill_l1()` fills any skipped L1 slots
++// into `dst` on `stream` before an unsupported consumer or D2D drain reads `dst`, guaranteeing 0 possibility
++// of uninitialized reads on fallback paths or other architectures.
++struct moe_cache_l1_src {
++    const char *    arena;
++    const int32_t * prs;
++    int             slots;
++    size_t          stride;
++};
++bool moe_cache_has_prefill_l1_staged();
++bool moe_cache_get_prefill_l1(const struct ggml_tensor * weight_cpy, int device,
++                              const void ** arena_out, const int32_t ** prs_dev_out,
++                              int * prs_slots_out, size_t * expert_stride_out,
++                              bool count_hit = true);
++void moe_cache_materialize_prefill_l1(const void * weight_data, int device, void * stream);
++
+ // Fill a whole-table staging copy from the expert-cache arena (the
+ // immutable prefill residency snapshot) + the pinned host master, instead of re-uploading every expert
+ // over PCIe.  `host_src`/`offset` identify a registered table; `width`/`stride_src`/`n_copies` are the
 diff --git a/ggml/src/ggml-cuda/moe-weighted-reduction.cu b/ggml/src/ggml-cuda/moe-weighted-reduction.cu
 index 1826f02bb..093c1d5c6 100644
 --- a/ggml/src/ggml-cuda/moe-weighted-reduction.cu
@@ -16005,6 +16216,70 @@ index d5acbd2a2..48d1b082b 100644
                                    const ggml_tensor *             denom,   // CLAMP, or SCALE(sum + bias)
 +                                  const ggml_tensor *             scale,
 +                                  const ggml_cuda_topk_moe_args & args);
+diff --git a/ggml/src/ggml-cuda/unary.cu b/ggml/src/ggml-cuda/unary.cu
+index 170d5c88e..1da7dfba1 100644
+--- a/ggml/src/ggml-cuda/unary.cu
++++ b/ggml/src/ggml-cuda/unary.cu
+@@ -1335,3 +1335,59 @@ int ggml_cuda_scale_unary_try_fuse(ggml_backend_cuda_context & ctx, const ggml_c
+     }
+     return 0;
+ }
++// FFN activation build_relu_clamp + LLM_FFN_RELU_SQR (SCALE -> TANH -> SCALE -> RELU -> SQR) feeding a decode matmul
++// (ggml_cuda_ffn_act_q8_1_try_fuse): softcap_f32's expression, then op_relu_sqr's, stored F32 and quantized to Q8_1 as
++// quantize_q8_1 does (one warp = one 32-block; k is a multiple of 512, so whole blocks and no row padding).
++// y == nullptr: the Q8_1 copy was already written.
++static __global__ void ffn_act_q8_1_kernel(const float * x, const float scale, const float softcap, float * dst,
++        block_q8_1 * y, const int64_t k) {
++    ggml_cuda_pdl_lc();
++    const int64_t i = (int64_t) blockDim.x*blockIdx.x + threadIdx.x;
++    if (i >= k) {
++        return;
++    }
++    ggml_cuda_pdl_sync();
++    const float v = tanhf(scale * x[i]) * softcap;
++    const float r = fmaxf(v, 0.0f);
++    float xi = r * r;
++    // quantize_q8_1 reads the value back from memory: keep it out of any later contraction
++    asm volatile("" : "+v"(xi));
++    dst[i] = xi;
++    if (y == nullptr) {
++        return;
++    }
++    float amax = fabsf(xi);
++    amax = warp_reduce_max<QK8_1>(amax);
++    const float  d = amax / 127.0f;
++    const int8_t q = amax == 0.0f ? 0 : roundf(xi / d);
++    const int sum = warp_reduce_sum<QK8_1, true>((int) q);
++    const int64_t ib  = i / QK8_1;
++    const int     iqs = (int) (i % QK8_1);
++    y[ib].qs[iqs] = q;
++    if (iqs > 0) {
++        return;
++    }
++    y[ib].ds = make_half2(d, d * sum);
++}
++
++void ggml_cuda_ffn_act_q8_1(ggml_backend_cuda_context & ctx, const ggml_tensor * x, const float scale, const float softcap,
++        ggml_tensor * dst, const ggml_tensor * mm) {
++    bool cached = false;
++    block_q8_1 * y = (block_q8_1 *) ggml_cuda_mm_q8_1_entry(ctx, mm, cached);
++    const int64_t k = ggml_nelements(dst);
++    GGML_ASSERT(k % MATRIX_ROW_PADDING == 0 && mm->src[1]->ne[0] % MATRIX_ROW_PADDING == 0 && ggml_nelements(mm->src[1]) == k);
++    // Stale-source guard (see q8_1_src_range_ok): abort loudly instead of faulting on a reallocated compute buffer.
++    if (!ctx.q8_1_src_range_ok(x, x->data)) {
++        GGML_ABORT("fatal error");
++    }
++    static std::atomic<long long> n_mm{0}, n_mmid{0};
++    static const bool log = getenv("GGML_CUDA_GDN_EPI_LOG") != nullptr;
++    if (log && (mm->op == GGML_OP_MUL_MAT_ID ? n_mmid : n_mm).fetch_add(1) == 0) {
++        fprintf(stderr, "ffn_act_q8_1: %s rows %lld x %lld\n", mm->op == GGML_OP_MUL_MAT_ID ? "MUL_MAT_ID" : "MUL_MAT",
++                (long long) (k / mm->src[1]->ne[0]), (long long) mm->src[1]->ne[0]);
++    }
++    const ggml_cuda_kernel_launch_params lp((dim3) (k / 256), (dim3) 256, 0, ctx.stream());
++    ggml_cuda_kernel_launch(ffn_act_q8_1_kernel, lp, (const float *) x->data, scale, softcap, (float *) dst->data,
++        cached ? nullptr : y, k);
++}
++
 diff --git a/ggml/src/ggml-moe-weighted-reduction.h b/ggml/src/ggml-moe-weighted-reduction.h
 new file mode 100644
 index 000000000..688841d72
@@ -16189,10 +16464,10 @@ index f85a580d3..70c12f199 100644
      test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_Q4_K,   GGML_GLU_OP_SWIGLU,        17, 81920, 256, false, 1, 1, false, false, true, false, { 1, 1 }));
      test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_Q5_K,   GGML_GLU_OP_GEGLU,        150, 40960, 256, false, 1, 1, false, false, true, false, { 1, 1 }));
 diff --git a/tests/test-backend-ops/gemm.cpp b/tests/test-backend-ops/gemm.cpp
-index 095e9d34e..073481a22 100644
+index a950f54ac..e8323ad3d 100644
 --- a/tests/test-backend-ops/gemm.cpp
 +++ b/tests/test-backend-ops/gemm.cpp
-@@ -1261,18 +1261,31 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
+@@ -1292,18 +1292,31 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
      test_cases.emplace_back(new test_mul_mat(GGML_TYPE_IQ4_NL, GGML_TYPE_F32, 1024, 1024, 64, {1, 1}, {1, 1}));
      // The larger grid also reaches the 128x128 tile on gfx1100 (nsm*2 = 96), so both gfx11
      // geometries are exercised at the default min_t on every validated arch.
@@ -16224,7 +16499,7 @@ index 095e9d34e..073481a22 100644
  
      // few src1 rows (speculative verify): odd m, a single K block, long K, every tile width, broadcast batches
      for (int64_t n : {2, 3, 5, 8, 9, 13, 16}) {
-@@ -1422,6 +1435,8 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
+@@ -1453,6 +1466,8 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
      }
      test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F8_E4M3, GGML_TYPE_F32, 8, 2, false, 72, 16, 2304));
      test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F8_E4M3, GGML_TYPE_F32, 4, 4, false, 72, 16, 2304, 80, false, false, 2));
@@ -16233,7 +16508,7 @@ index 095e9d34e..073481a22 100644
      for (ggml_type t : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K}) {
          test_cases.emplace_back(new test_mul_mat_id(t, GGML_TYPE_F32, 256, 8, false,  512, 512, 2048));
          test_cases.emplace_back(new test_mul_mat_id(t, GGML_TYPE_F32, 256, 8, true,   512, 512, 2048));
-@@ -1951,6 +1966,15 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
+@@ -1982,6 +1997,15 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
      // r558 (A7): routed exact INT8-WMMA IQ4_NL / IQ4_XS -- prefill widths that reach the MMB routed
      // predicate (T >= min_t), skipped slots, both descriptor tile classes (big: 16 experts/4 used ->
      // ~128 rows per expert; small: 512 experts/10 used -> ~10 rows), and the fused gate+up+SwiGLU lane.

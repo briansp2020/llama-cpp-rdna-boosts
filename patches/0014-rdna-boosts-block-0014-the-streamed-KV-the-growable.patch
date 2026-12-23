@@ -1,4 +1,4 @@
-From e1edeaf032382022ec2b3aed63c7e89dd02ad41d Mon Sep 17 00:00:00 2001
+From ba22ffc87fda22b9e41485f23c6fd9d6947b0dcc Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:54 -0600
 Subject: [PATCH 14/20] rdna-boosts: block 0014: the streamed KV: the growable
@@ -51,20 +51,22 @@ r553 (contributor PR #554, @katalystnord, register in CONTRIBUTORS.md): glue hun
 r572 (contributor PR #565, @zhq445078388, register in CONTRIBUTORS.md): --fit MoE slab-headroom and Step 4 monotonicity.  margin() reserves the slab headroom floor on every non-refused discrete device when any host experts exist (arena bytes stay scoped to devices with host_bytes > 0); a MoE fit that overflows experts to host after a pinned-context over-budget Step 2 raises discrete margins to the slab headroom floor before sizing targets; and Step 4 acceptance (false-position plus the extra-layer probes) checks fits_up_to() over jd <= id so fitting a later device cannot push an earlier one past target.
 ---
  common/CMakeLists.txt                         |    2 +
- common/common.cpp                             |  531 ++-
- common/common.h                               |  168 +-
+ common/common.cpp                             |  588 ++-
+ common/common.h                               |  176 +-
  common/fit.cpp                                | 1180 ++++++-
  common/fit.h                                  |    7 +
  common/sampling.cpp                           |  432 ++-
+ common/speculative.cpp                        |  371 +-
  .../speculative-simple/speculative-simple.cpp |    8 +-
  ggml/cmake/common.cmake                       |    1 +
  ggml/src/ggml-cuda/common-context.cuh         |   30 +
  ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh   |    3 +
  ggml/src/ggml-cuda/fattn-vec.cuh              |    2 +
  ggml/src/ggml-cuda/fattn.cu                   |   52 +-
- ggml/src/ggml-cuda/ggml-cuda.cu               | 2945 ++++++++++++++++-
+ ggml/src/ggml-cuda/ggml-cuda.cu               | 3138 ++++++++++++++++-
  ggml/src/ggml-cuda/kv-pool.cu                 |    5 +
  .../template-instances/generate_cu_files.py   |   50 +-
+ ggml/src/ggml-hip/CMakeLists.txt              |   10 +
  ggml/src/ggml.c                               |    2 +
  src/llama-expert-gtt.cpp                      |   51 +
  src/llama-expert-tier.cpp                     |  367 ++
@@ -84,7 +86,7 @@ r572 (contributor PR #565, @zhq445078388, register in CONTRIBUTORS.md): --fit Mo
  tests/test-recurrent-state-depth.cpp          |    1 +
  tests/test-spec-type-exclusion.cpp            |   46 +
  tests/test-speculative-adaptive.cpp           |  235 ++
- 34 files changed, 6931 insertions(+), 125 deletions(-)
+ 36 files changed, 7569 insertions(+), 126 deletions(-)
 
 diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
 index 592758d21..10624bf53 100644
@@ -100,7 +102,7 @@ index 592758d21..10624bf53 100644
      fit.h
      file-lock.cpp
 diff --git a/common/common.cpp b/common/common.cpp
-index 44f077945..7077afeeb 100644
+index 44f077945..c453b65e7 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
 @@ -7,6 +7,7 @@
@@ -293,7 +295,7 @@ index 44f077945..7077afeeb 100644
  }
  
  void common_moe_cache_fit(common_params & params) {
-@@ -1705,17 +1866,19 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
+@@ -1705,19 +1866,22 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
      COM_TRC("%s", "fitting params to device memory ...\n");
      COM_TRC("%s", "(for bugs during this step try to reproduce them with -fit off, or provide --verbose logs if the bug only occurs with -fit on)\n");
  
@@ -316,8 +318,11 @@ index 44f077945..7077afeeb 100644
 +        cparams_dft.mtp_draft_vocab = params.speculative.draft.mtp_vocab;
      }
      cparams_dft.n_rs_seq = 0;
++    cparams_dft.n_rs_seq_replay = 0; // the n-gram replay depth is the target's alone
  
-@@ -1725,6 +1888,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
+     const common_fit_extra_model extra = {
+         /*.paths_model    =*/ params_dft.model.get_paths(),
+@@ -1725,6 +1889,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
          /*.cparams        =*/ &cparams_dft,
          /*.shares_model   =*/ !has_draft, // an MTP context runs on the weights of the main model
          /*.shares_compute =*/ params.speculative.draft.ctx_paired,
@@ -325,7 +330,7 @@ index 44f077945..7077afeeb 100644
      };
  
      common_fit_params(params.model.get_paths(), &mparams, &cparams,
-@@ -1736,7 +1900,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
+@@ -1736,7 +1901,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
          params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
  }
  
@@ -334,7 +339,7 @@ index 44f077945..7077afeeb 100644
      pimpl(new impl{}) {
      common_moe_cache_fit(params);
  
-@@ -1853,7 +2017,153 @@ common_init_result::common_init_result(common_params & params, bool model_only)
+@@ -1853,7 +2018,153 @@ common_init_result::common_init_result(common_params & params, bool model_only)
          cparams.n_samplers = pimpl->samplers_seq_config.size();
      }
  
@@ -488,7 +493,7 @@ index 44f077945..7077afeeb 100644
      if (lctx == NULL) {
          COM_ERR("failed to create context with model '%s'\n", params.model.path.c_str());
          return;
-@@ -1861,6 +2171,27 @@ common_init_result::common_init_result(common_params & params, bool model_only)
+@@ -1861,6 +2172,27 @@ common_init_result::common_init_result(common_params & params, bool model_only)
  
      pimpl->context.reset(lctx);
  
@@ -516,7 +521,7 @@ index 44f077945..7077afeeb 100644
  
      set_process_priority(params.cpuparams.priority);
  
-@@ -1870,7 +2201,13 @@ common_init_result::common_init_result(common_params & params, bool model_only)
+@@ -1870,7 +2202,13 @@ common_init_result::common_init_result(common_params & params, bool model_only)
  llama_model * common_init_result::model() {
      return pimpl->model.get();
  }
@@ -530,7 +535,7 @@ index 44f077945..7077afeeb 100644
  }
  
  llama_context * common_init_result::context() {
-@@ -1902,8 +2239,144 @@ static void common_batch_set_zero_state(common_batch & batch, const llama_model
+@@ -1902,8 +2240,159 @@ static void common_batch_set_zero_state(common_batch & batch, const llama_model
      }
  }
  
@@ -567,6 +572,20 @@ index 44f077945..7077afeeb 100644
 +    //    batch outside 2..n_rs_seq + 1 is simply not a rollback target.  This bound is hard, which
 +    //    is why the clamp stays at 15.  (test-recurrent-state-depth, the deterministic rollback
 +    //    sweep, is green for n_rs_seq 1..15 on qwen35 / dsv4 / kimi-k3 / qwen4exp.)
++    //
++    //    The clamp is for the MODEL drafters only.  The n-gram drafters (ngram-v2 63, ngram-mod 64)
++    //    are not clamped, and their long drafts roll back through the server's host checkpoint of
++    //    the recurrent state whenever a draft is longer than n_rs_seq.  LLAMA_NGRAM_V2_REPLAY=1
++    //    (opt-in, default off; port of rdna-lab D169, see common_ngram_replay_depth) asks for a
++    //    separate, deeper replay rollback as long as the longest enabled n-gram draft, through
++    //    `llama_context_params::n_rs_seq_replay`: the model drafter keeps its own depth (MTP 3,
++    //    DFlash2 7, at most 15 here), the target's n_rs_seq becomes the n-gram depth, and a partial
++    //    accept of a long n-gram draft is a device seq_rm.  Granted only for an arch that rolls back
++    //    by replay, with -np 1 and n_ubatch >= depth + 2 (llama_context says why when it is not).
++    //    Nothing in the replay op bounds the depth (the gdn kernels loop over the pending tokens; a
++    //    keep ubatch, 2..n_rs_seq + 1 rows, always takes the sequential kernel); the decode-band
++    //    fusions gated at 16 or 128 rows only fall back to the unfused nodes above that.  The deep
++    //    sweep: LLAMA_TEST_RS_DEPTHS=63 test-recurrent-state-depth (see that test).
 +    //
 +    // 2. greedy purity - kernel-family switches at 8 rows.  A verify wider than 8 rows changes
 +    //    kernel family in more than one place: the HIP FA chooser switches from the tile kernel
@@ -638,7 +657,8 @@ index 44f077945..7077afeeb 100644
 +            LOG_WRN("%s", "8 rows the flash-attention and matmul kernels reduce in a different order than a\n");
 +            LOG_WRN("%s", "single-token decode, so the output may drift non-deterministically on a near-tie.  It\n");
 +            LOG_WRN("%s", "stays valid and coherent.  Narrow it to the guaranteed band with --spec-ngram-mod-n-max 7\n");
-+            LOG_WRN("%s", "(or the ngram-map family's size_m) if you would rather have the guarantee.\n");
++            LOG_WRN("%s", "(--spec-ngram-v2-n-max 7 for ngram-v2, or the ngram-map family's size_m) if you would rather\n");
++            LOG_WRN("%s", "have the guarantee.\n");
 +        }
 +    }
 +
@@ -677,7 +697,7 @@ index 44f077945..7077afeeb 100644
  
      llama_model * model = res->model();
      if (model == NULL) {
-@@ -2138,9 +2611,14 @@ void common_memory::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, lla
+@@ -2138,9 +2627,14 @@ void common_memory::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, lla
  }
  
  bool common_memory::seq_park(llama_seq_id seq_id, bool park) const {
@@ -692,7 +712,7 @@ index 44f077945..7077afeeb 100644
  bool common_memory::seq_compact(llama_seq_id seq_id) const {
      if (!ctx_tgt) {
          return false;
-@@ -2181,9 +2659,24 @@ void common_set_adapter_lora(struct llama_context * ctx, std::vector<common_adap
+@@ -2181,9 +2675,24 @@ void common_set_adapter_lora(struct llama_context * ctx, std::vector<common_adap
  // llama-bench, llama-batched-bench, llama-perplexity, ...) passes through AFTER `llama_backend_init()` has
  // registered the backends and BEFORE any model or context exists.  `common_init_from_params()` would not do:
  // the bench tools load the model themselves and never call it.
@@ -717,7 +737,7 @@ index 44f077945..7077afeeb 100644
  
      if (!params.devices.empty()) {
          mparams.devices = params.devices.data();
-@@ -2196,6 +2689,19 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
+@@ -2196,6 +2705,19 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
      mparams.lazy_mode = params.lazy_mode;
      mparams.lazy_size_mib      = params.lazy_size_mib;
      mparams.lazy_threshold_mib = params.lazy_threshold_mib;
@@ -737,7 +757,7 @@ index 44f077945..7077afeeb 100644
      mparams.tensor_split    = params.tensor_split;
      mparams.check_tensors   = params.check_tensors;
      mparams.use_extra_bufts = !params.no_extra_bufts;
-@@ -2219,6 +2725,7 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
+@@ -2219,6 +2741,7 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
      mparams.progress_callback_user_data = params.load_progress_callback_user_data;
      mparams.no_alloc                    = params.no_alloc;
      mparams.load_mtp                    = params.load_mtp || std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
@@ -745,7 +765,61 @@ index 44f077945..7077afeeb 100644
  
      return mparams;
  }
-@@ -2268,6 +2775,16 @@ struct llama_context_params common_context_params_to_llama(const common_params &
+@@ -2236,12 +2759,53 @@ struct llama_model * common_model_load(const std::vector<std::string> & paths, c
+     return llama_model_load_from_splits(c_paths.data(), c_paths.size(), mparams);
+ }
+ 
++// LLAMA_NGRAM_V2_REPLAY=1 (opt-in, off by default; port of rdna-lab D169 v2.2/v2.4, f7013ff7 common/common.cpp
++// 1577-1599): ask the target for a replay rollback as deep as the longest enabled n-gram draft (ngram-v2 63,
++// ngram-mod 64, the ngram-map family's size_m), separate from the model drafter's depth (need_n_rs_seq(): MTP 3,
++// DFlash2 7, clamped to 15).  A partial accept of a long n-gram draft is then a seq_rm that drops the rejected
++// pending tokens on the device (the server's COMMON_CONTEXT_SEQ_RM_TYPE_RS path for drafts <= n_rs_seq) instead of
++// a host checkpoint of the recurrent state saved before every draft and restored after a partial accept, with a
++// second verify of the accepted part.  llama_context raises n_rs_seq to it only for an arch that rolls back by
++// replay (qwen35 = Qwen3.8, qwen35moe, qwen4exp, the KDA family), one sequence, n_ubatch >= depth + 2; any other
++// context ignores it and keeps the host checkpoint.
++// -np 1 only (D169 section 13): with a second busy slot split_equal() can split a long verify across ubatches and
++// the rollback reaches only the last one.  With -np > 1 nothing is asked and a notice says so.
++static uint32_t common_ngram_replay_depth(const common_params & params) {
++    static const bool on = [] {
++        const char * env = getenv("LLAMA_NGRAM_V2_REPLAY");
++        return env != nullptr && atoi(env) != 0;
++    }();
++    if (!on) {
++        return 0;
++    }
++    const int32_t n_max = common_speculative_ngram_n_max(&params.speculative);
++    if (n_max <= 0) {
++        return 0;
++    }
++    static bool logged = false;
++    if (params.n_parallel != 1) {
++        if (!logged) {
++            LOG_WRN("LLAMA_NGRAM_V2_REPLAY=1 ignored: the replay rollback of long n-gram drafts needs a single slot "
++                    "(-np 1, here %d); long drafts keep the host checkpoint of the recurrent state\n", params.n_parallel);
++            logged = true;
++        }
++        return 0;
++    }
++    if (!logged) {
++        LOG_INF("LLAMA_NGRAM_V2_REPLAY=1: asking for a replay rollback of %d tokens for the n-gram drafts "
++                "(model drafter depth %u; archs without replay ignore it)\n", n_max, params.speculative.need_n_rs_seq());
++        logged = true;
++    }
++    return (uint32_t) n_max;
++}
++
+ struct llama_context_params common_context_params_to_llama(const common_params & params) {
+     auto cparams = llama_context_default_params();
+ 
+     cparams.n_ctx             = params.n_ctx;
+     cparams.n_seq_max         = params.n_parallel;
+     cparams.n_rs_seq          = params.speculative.need_n_rs_seq();
++    cparams.n_rs_seq_replay   = common_ngram_replay_depth(params);
+     cparams.n_outputs_max     = std::max(params.n_outputs_max, 0);
+     cparams.n_outputs_max_per_seq = std::max(params.n_outputs_max_per_seq, 0);
+     cparams.n_batch           = params.n_batch;
+@@ -2268,6 +2832,16 @@ struct llama_context_params common_context_params_to_llama(const common_params &
      cparams.op_offload        = !params.no_op_offload;
      cparams.swa_full          = params.swa_full;
      cparams.kv_unified        = params.kv_unified;
@@ -763,7 +837,7 @@ index 44f077945..7077afeeb 100644
      cparams.type_k = params.cache_type_k;
      cparams.type_v = params.cache_type_v;
 diff --git a/common/common.h b/common/common.h
-index 59713ebab..33c66811d 100644
+index 59713ebab..6d5d4ef3f 100644
 --- a/common/common.h
 +++ b/common/common.h
 @@ -21,6 +21,7 @@
@@ -774,7 +848,7 @@ index 59713ebab..33c66811d 100644
  #include <new>
  
  #if defined(__APPLE__)
-@@ -180,20 +181,21 @@ enum common_params_sampling_config : uint64_t {
+@@ -180,20 +181,22 @@ enum common_params_sampling_config : uint64_t {
  };
  
  enum common_speculative_type {
@@ -804,12 +878,13 @@ index 59713ebab..33c66811d 100644
      COMMON_SPECULATIVE_TYPE_NGRAM_MOD,
 -    COMMON_SPECULATIVE_TYPE_NGRAM_CACHE,    // self-speculative decoding with 3-level n-gram cache
 -    COMMON_SPECULATIVE_TYPE_COUNT           // number of types, unknown type
++    COMMON_SPECULATIVE_TYPE_NGRAM_V2,                // exact suffix match over the sequence, drafts up to 63 tokens (port of rdna-lab D169)
 +    COMMON_SPECULATIVE_TYPE_NGRAM_CACHE,             // self-speculative decoding with 3-level n-gram cache
 +    COMMON_SPECULATIVE_TYPE_COUNT                    // number of types, unknown type
  };
  
  // Grammar type enumeration
-@@ -374,9 +376,14 @@ struct common_params_speculative_draft {
+@@ -374,9 +377,14 @@ struct common_params_speculative_draft {
  
      int32_t n_ubatch = 0; // physical batch size of the draft context (0 - use the target's n_ubatch)
      // `--spec-draft-n-cpu-moe N`: see `common_params::n_cpu_moe`
@@ -824,7 +899,7 @@ index 59713ebab..33c66811d 100644
      bool cache_type_k_set = false;
      bool cache_type_v_set = false;
  
-@@ -389,6 +396,7 @@ struct common_params_speculative_draft {
+@@ -389,6 +397,7 @@ struct common_params_speculative_draft {
      // DEFAULT 0 since r247: a window below the depth the request reaches costs decode (measured -9.7 % of
      // MTP decode on a tensor split at 105k tokens), and the default path must not carry a placement
      // decision.  `auto` and `N` are a conscious opt-in; see benchmarks/mtp-draft-window-depth.md.
@@ -832,7 +907,28 @@ index 59713ebab..33c66811d 100644
  
      common_cpu_params cpuparams;
      common_cpu_params cpuparams_batch;
-@@ -436,14 +444,67 @@ struct common_params_speculative {
+@@ -405,6 +414,12 @@ struct common_params_speculative_ngram_mod {
+     int32_t n_min = 48;
+ };
+ 
++// ngram-v2: exact suffix matcher (port of rdna-lab D169, see common_speculative_impl_ngram_v2)
++struct common_params_speculative_ngram_v2 {
++    int32_t n_match = 12; // shortest suffix match (tokens, the sampled one included) that gives a draft
++    int32_t n_max   = 63; // longest draft: with the sampled token a 64-row verify, one matmul tile
++};
++
+ struct common_params_speculative_ngram_map {
+     uint16_t size_n   = 12; // ngram size for lookup
+     uint16_t size_m   = 48; // mgram size for speculative tokens
+@@ -426,6 +441,7 @@ struct common_params_speculative {
+     common_params_speculative_draft draft;
+ 
+     common_params_speculative_ngram_mod ngram_mod;
++    common_params_speculative_ngram_v2  ngram_v2;
+     common_params_speculative_ngram_map ngram_simple;
+     common_params_speculative_ngram_map ngram_map_k;
+     common_params_speculative_ngram_map ngram_map_k4v;
+@@ -436,14 +452,67 @@ struct common_params_speculative {
          return !draft.mparams.empty();
      }
  
@@ -903,7 +999,7 @@ index 59713ebab..33c66811d 100644
                     t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH  ||
                     t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK  ||
                     t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2 ||
-@@ -542,6 +603,19 @@ struct common_params {
+@@ -542,6 +611,19 @@ struct common_params {
      int64_t lazy_threshold_mib = 4096; // --lazy-threshold N: auto lazy-mode cutoff MiB
  
      // how host-resident expert weights (`-ncmoe`/`-cmoe`) are backed when the model is mmap'd
@@ -923,7 +1019,7 @@ index 59713ebab..33c66811d 100644
  
      common_cpu_params cpuparams;
      common_cpu_params cpuparams_batch;
-@@ -630,6 +704,8 @@ struct common_params {
+@@ -630,6 +712,8 @@ struct common_params {
      bool swa_full          = false; // use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
      bool kv_unified        = false; // enable unified KV cache
  
@@ -932,7 +1028,7 @@ index 59713ebab..33c66811d 100644
      bool drop_compute_buffers = true;
  
      bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
-@@ -647,6 +723,16 @@ struct common_params {
+@@ -647,6 +731,16 @@ struct common_params {
  
      ggml_type cache_type_k = GGML_TYPE_F16; // KV cache data type for the K
      ggml_type cache_type_v = GGML_TYPE_F16; // KV cache data type for the V
@@ -949,7 +1045,7 @@ index 59713ebab..33c66811d 100644
  
      size_t moe_cache_size      = 0;     // GPU cache size in bytes for the MoE experts kept in the CPU, split among the GPUs like the layers
      float  moe_cache_cpu_share = 0.0f;  // share of the MoE cache misses computed on the CPU instead of uploaded
-@@ -662,6 +748,11 @@ struct common_params {
+@@ -662,6 +756,11 @@ struct common_params {
          bool cpu_share     = false;
      } moe_cache_fit_keep;
  
@@ -961,7 +1057,7 @@ index 59713ebab..33c66811d 100644
  
      common_conversation_mode conversation_mode = COMMON_CONVERSATION_MODE_AUTO;
  
-@@ -712,6 +803,15 @@ struct common_params {
+@@ -712,6 +811,15 @@ struct common_params {
      int32_t cache_disk_max_size_mib = -1;       // -1 = no limit
      int32_t cache_disk_min_tokens = 1024;          // shorter prompts are not saved to disk
  
@@ -977,7 +1073,7 @@ index 59713ebab..33c66811d 100644
  
      // llama-connect params
      bool        server_connect      = false;
-@@ -996,6 +1096,32 @@ std::string common_get_env(const std::string & name);
+@@ -996,6 +1104,32 @@ std::string common_get_env(const std::string & name);
  void        common_set_env(const std::string & name, const std::string & value);
  
  //
@@ -1010,7 +1106,7 @@ index 59713ebab..33c66811d 100644
  //
  // Filesystem utils
  //
-@@ -1077,12 +1203,20 @@ common_gguf_info common_get_gguf_info(const std::string & fname);
+@@ -1077,12 +1211,20 @@ common_gguf_info common_get_gguf_info(const std::string & fname);
  
  // note: defines the model, context, samplers, ets. lifetimes
  struct common_init_result {
@@ -2936,6 +3032,471 @@ index e9815f769..f29693d65 100644
  
      // Check if a backend sampler has already sampled a token in which case we
      // return that token id directly.
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 11576b044..320f1f992 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -25,6 +25,7 @@
+ #include <map>
+ #include <random>
+ #include <cinttypes>
++#include <unordered_map>
+ 
+ #define SPC_DBG(fmt, ...) LOG_DBG("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
+ #define SPC_TRC(fmt, ...) LOG_TRC("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
+@@ -149,6 +150,7 @@ const std::map<std::string, common_speculative_type> common_speculative_type_fro
+     {"ngram-map-k",        COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K},
+     {"ngram-map-k4v",      COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V},
+     {"ngram-mod",          COMMON_SPECULATIVE_TYPE_NGRAM_MOD},
++    {"ngram-v2",           COMMON_SPECULATIVE_TYPE_NGRAM_V2},
+     {"ngram-cache",        COMMON_SPECULATIVE_TYPE_NGRAM_CACHE}
+ };
+ 
+@@ -3519,6 +3521,348 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
+     }
+ };
+ 
++// ngram-v2 (port of rdna-lab D169 ngram v2, rdna-lab commit f7013ff7, common/speculative.cpp lines 1993-2336,
++// MIT): exact suffix matcher over the tokens of one sequence (its prompt and everything accepted so far).
++// The last n_match tokens, the sampled one included, are looked up in a hash index of every earlier n_match-gram of
++// the sequence. Each candidate is compared token by token, so a hash collision never gives a draft. The longest
++// match among the most recent candidates wins and its continuation is drafted, up to n_max tokens (63 by default:
++// with the sampled token a 64-row verify, the width of one matmul tile; a 65th row costs a whole extra tile). A
++// continuation that runs into the end of the history goes on from the draft itself (repeated lines, table rows).
++// Nothing is shared between sequences and nothing is reset on low acceptance: a match is either exact or absent.
++struct common_speculative_impl_ngram_v2 : public common_speculative_impl {
++    common_params_speculative_ngram_v2 params;
++
++    static constexpr int32_t MAX_CAND  = 64;  // most recent candidates compared per lookup
++    static constexpr int32_t MAX_MATCH = 256; // a match is measured up to this length
++
++    // D169 v2.3: re-anchoring. A copy of the input with local edits (fix the typos, rename, add comments) breaks
++    // at every edit, and the n_match-gram search finds the input again only n_match tokens after it: a Russian
++    // word is 3-5 tokens, so those were 3-5 words drafted by MTP or decoded one by one. After a draft rejected at
++    // a token copied from the input, the next RE_GIVE tokens look for their last RE_K tokens within RE_WIN input
++    // tokens after the rejected one and draft RE_LEN tokens from there (32 rows: with the 3-row MTP verify and the
++    // 64-row draft three graphs, the parked TG graphs of the target). Only the input: a list the model writes
++    // itself (weeks of a plan) repeats with other numbers, and re-anchoring there drafted the wrong ones.
++    // Simulated on S1 Qwen4 (sim24.py): ru_edit 191 -> 273 t/s next to MTP, 142 -> 251 alone, prose unchanged.
++    // LLAMA_NGRAM_V2_REANCHOR=0 disables it
++    static constexpr int32_t RE_K    = 2;
++    static constexpr int32_t RE_WIN  = 16;
++    static constexpr int32_t RE_LEN  = 31;
++    static constexpr int32_t RE_GIVE = 48;
++
++    struct seq_info {
++        llama_tokens h;                              // committed tokens of the sequence
++        std::unordered_map<uint64_t, uint32_t> head; // hash of an n_match-gram -> its latest end position (exclusive)
++        std::vector<uint32_t> prev;                  // prev[e]: previous end position with the same hash, 0 = none
++        int64_t n_prompt  = 0;  // tokens of the input (begin), the only source re-anchoring copies from
++        int64_t last_src  = -1; // source position of the last own draft, -1 = none pending
++        int64_t last_base = 0;  // committed tokens when it was drafted
++        int32_t last_n    = 0;  // its length
++        int64_t ptr       = -1; // input position of the first rejected draft token, -1 = not re-anchoring
++        int64_t rej_at    = 0;  // sequence position of the token the target emitted in its place
++    };
++
++    std::vector<seq_info> sinfos;
++    bool reanchor = true;
++    // D169: LLAMA_NGRAM_V2_TRACE=1 prints how often re-anchoring was armed and how often it drafted
++    bool     re_trace   = false;
++    uint64_t n_re_arm   = 0;  // accept() marked a draft rejected at a token copied from the input
++    uint64_t n_re_try   = 0;  // draft_reanchor ran (the ordinary match found nothing)
++    uint64_t n_re_hit   = 0;  // it found the input again and drafted from there
++    uint64_t n_re_blind = 0;  // the ordinary match found nothing and re-anchoring was not armed
++
++    common_speculative_impl_ngram_v2(
++            const common_params_speculative & params,
++            uint32_t n_seq)
++        : common_speculative_impl(COMMON_SPECULATIVE_TYPE_NGRAM_V2, n_seq, params.ngram_v2.n_max)
++        , params(params.ngram_v2) {
++        this->params.n_match = std::max(1, this->params.n_match);
++        SPC_TRC("adding speculative implementation 'ngram-v2' (n_match=%d, n_max=%d)\n",
++                this->params.n_match, this->params.n_max);
++        sinfos.resize(n_seq);
++        for (auto & s : sinfos) {
++            reset(s);
++        }
++        const char * env = std::getenv("LLAMA_NGRAM_V2_REANCHOR");
++        reanchor = env == nullptr || std::atoi(env) != 0;
++        const char * tr = std::getenv("LLAMA_NGRAM_V2_TRACE");
++        re_trace = tr != nullptr && std::atoi(tr) != 0;
++    }
++
++    ~common_speculative_impl_ngram_v2() override {
++        if (re_trace) {
++            fprintf(stderr, "ngram-v2 re-anchoring: armed %llu, tried %llu, drafted %llu, not armed %llu\n",
++                    (unsigned long long) n_re_arm, (unsigned long long) n_re_try,
++                    (unsigned long long) n_re_hit, (unsigned long long) n_re_blind);
++        }
++    }
++
++    static uint64_t hash(const llama_token * p, int32_t n) {
++        uint64_t h = 0x9E3779B97F4A7C15ULL;
++        for (int32_t i = 0; i < n; ++i) {
++            h = (h ^ (uint32_t) p[i]) * 0xBF58476D1CE4E5B9ULL;
++            h ^= h >> 29;
++        }
++        return h;
++    }
++
++    static void reset(seq_info & s) {
++        s.h.clear();
++        s.head.clear();
++        s.prev.assign(1, 0);
++        s.n_prompt = 0;
++        s.last_src = -1;
++        s.ptr      = -1;
++    }
++
++    void push(seq_info & s, llama_token tok) const {
++        const int32_t m = params.n_match;
++        s.h.push_back(tok);
++        s.prev.push_back(0);
++        const size_t e = s.h.size();
++        if ((int32_t) e < m) {
++            return;
++        }
++        // media chunks appear as LLAMA_TOKEN_NULL in the text tokens: never index or draft them
++        for (size_t i = e - m; i < e; ++i) {
++            if (s.h[i] < 0) {
++                return;
++            }
++        }
++        const uint64_t key = hash(s.h.data() + e - m, m);
++        auto it = s.head.find(key);
++        if (it != s.head.end()) {
++            s.prev[e] = it->second;
++            it->second = (uint32_t) e;
++        } else {
++            s.head.emplace(key, (uint32_t) e);
++        }
++    }
++
++    // bring the index in line with the committed tokens; within a request they only grow, a context shift or a
++    // different prompt rebuilds it (full_check compares everything, otherwise the last 64 shared tokens)
++    void sync(seq_info & s, const llama_tokens & p, bool full_check) const {
++        bool ok = p.size() >= s.h.size();
++        if (ok) {
++            const size_t n_chk = full_check ? s.h.size() : std::min<size_t>(s.h.size(), 64);
++            for (size_t i = s.h.size() - n_chk; i < s.h.size(); ++i) {
++                if (s.h[i] != p[i]) {
++                    ok = false;
++                    break;
++                }
++            }
++        }
++        if (!ok) {
++            reset(s);
++        }
++        if (s.h.empty()) {
++            s.h.reserve(p.size() + 1024);
++            s.prev.reserve(p.size() + 1025);
++            s.head.reserve(p.size());
++        }
++        for (size_t i = s.h.size(); i < p.size(); ++i) {
++            push(s, p[i]);
++        }
++    }
++
++    void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
++        auto & s = sinfos[seq_id];
++        sync(s, prompt, true);
++        s.n_prompt = (int64_t) prompt.size();
++        s.last_src = -1;
++        s.ptr      = -1;
++    }
++
++    void draft_one(llama_seq_id seq_id, common_speculative_draft_params & dp) {
++        auto & s = sinfos[seq_id];
++        auto & result = *dp.result;
++
++        sync(s, *dp.prompt, false);
++        s.last_src = -1;
++
++        if (params.n_max <= 0 || dp.id_last < 0) {
++            return;
++        }
++        const int32_t n_max = dp.n_max > 0 ? std::min(params.n_max, dp.n_max) : params.n_max;
++        const int64_t n     = (int64_t) s.h.size();
++
++        int64_t src = draft_match(s, dp, n_max);
++        if (result.empty() && reanchor) {
++            if (s.ptr >= 0) {
++                ++n_re_try;
++            } else {
++                ++n_re_blind;
++            }
++            src = draft_reanchor(s, dp, n_max);
++            if (src >= 0) {
++                ++n_re_hit;
++            }
++        }
++        if (!result.empty() && src >= 0) {
++            s.last_src  = src;
++            s.last_n    = (int32_t) result.size();
++            s.last_base = n;
++        }
++    }
++
++    // continuation of the longest match of the last n_match tokens; returns its source position, -1 = none
++    int64_t draft_match(seq_info & s, common_speculative_draft_params & dp, int32_t n_max) {
++        auto & result = *dp.result;
++
++        const int32_t m = params.n_match;
++        const int64_t n = (int64_t) s.h.size();
++        if (n + 1 < m) {
++            return -1;
++        }
++
++        // the sequence as the target will see it: committed tokens, the sampled token, then the draft so far
++        auto tok = [&](int64_t i) -> llama_token {
++            return i < n ? s.h[i] : (i == n ? dp.id_last : result[i - n - 1]);
++        };
++
++        llama_tokens q(m);
++        for (int32_t j = 0; j < m; ++j) {
++            q[j] = tok(n + 1 - m + j);
++            if (q[j] < 0) {
++                return -1;
++            }
++        }
++
++        auto it = s.head.find(hash(q.data(), m));
++        if (it == s.head.end()) {
++            return -1;
++        }
++
++        int64_t best_e = -1;
++        int32_t best_l = 0;
++        int32_t n_cand = 0;
++        ties.clear(); // the other candidates as long as the best one
++        for (uint32_t e = it->second; e != 0 && n_cand < MAX_CAND; e = s.prev[e], ++n_cand) {
++            if ((int64_t) e > n) {
++                continue;
++            }
++            bool same = true;
++            for (int32_t j = 0; j < m && same; ++j) {
++                same = s.h[e - m + j] == q[j];
++            }
++            if (!same) {
++                continue; // hash collision
++            }
++            int32_t l = m;
++            while (l < MAX_MATCH && (int64_t) e - l - 1 >= 0 && s.h[e - l - 1] == tok(n - l)) {
++                ++l;
++            }
++            if (l > best_l) {
++                best_l = l;
++                best_e = e;
++                ties.clear();
++            } else if (l == best_l) {
++                ties.push_back(e);
++            }
++        }
++        if (best_e < 0) {
++            return -1;
++        }
++
++        result.clear();
++        for (int32_t i = 0; i < n_max; ++i) {
++            const llama_token t = tok(best_e + i);
++            if (t < 0) {
++                break;
++            }
++            result.push_back(t);
++        }
++
++        // D169 v2.4: equally long matches that continue differently (a numbered list, table rows, code with indices)
++        // make the history ambiguous from their first difference on. The draft stops there: past it, next to MTP,
++        // a 64-row verify bought the few tokens before it (Qwen4, ten numbered lines: 152 t/s, MTP alone 196).
++        // A candidate's continuation that runs into the draft reads the draft itself, as the target would
++        size_t n_keep = result.size();
++        for (const int64_t e : ties) {
++            size_t i = 0;
++            while (i < n_keep && tok(e + (int64_t) i) == result[i]) {
++                ++i;
++            }
++            n_keep = i;
++        }
++        result.resize(n_keep);
++        return best_e;
++    }
++
++    // v2.3: the last RE_K tokens found again within RE_WIN input tokens after the rejected one; returns the source
++    // position of the draft, -1 = none
++    int64_t draft_reanchor(seq_info & s, common_speculative_draft_params & dp, int32_t n_max) {
++        auto & result = *dp.result;
++
++        const int64_t n = (int64_t) s.h.size();
++        if (s.ptr < 0 || n + 1 - s.rej_at > RE_GIVE || n + 1 < RE_K) {
++            return -1;
++        }
++        llama_token tail[RE_K];
++        for (int32_t j = 0; j < RE_K; ++j) {
++            const int64_t i = n + 1 - RE_K + j;
++            tail[j] = i < n ? s.h[i] : dp.id_last;
++            if (tail[j] < 0) {
++                return -1;
++            }
++        }
++        const int64_t hi = std::min<int64_t>(s.ptr + RE_WIN, std::min<int64_t>(s.n_prompt, n));
++        for (int64_t q = s.ptr + RE_K; q <= hi; ++q) {
++            bool same = true;
++            for (int32_t j = 0; j < RE_K && same; ++j) {
++                same = s.h[q - RE_K + j] == tail[j];
++            }
++            if (!same) {
++                continue;
++            }
++            result.clear();
++            const int64_t end = std::min<int64_t>(q + std::min(RE_LEN, n_max), n);
++            for (int64_t i = q; i < end && s.h[i] >= 0; ++i) {
++                result.push_back(s.h[i]);
++            }
++            return result.empty() ? -1 : q;
++        }
++        return -1;
++    }
++
++    std::vector<int64_t> ties;
++
++    bool process(const common_batch & /*batch*/) override {
++        return true;
++    }
++
++    void draft(common_speculative_draft_params_vec & dparams) override {
++        assert(dparams.size() == n_seq);
++
++        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
++            auto & dp = dparams[seq_id];
++            if (!dp.drafting) {
++                continue;
++            }
++
++            draft_one(seq_id, dp);
++        }
++    }
++
++    // v2.3: a draft rejected at a token copied from the input starts re-anchoring at that token
++    void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
++        if (is_other || seq_id < 0 || (size_t) seq_id >= sinfos.size()) {
++            return;
++        }
++        auto & s = sinfos[seq_id];
++        if (s.last_src < 0) {
++            return;
++        }
++        if ((int32_t) n_accepted < s.last_n && s.last_src + n_accepted < s.n_prompt) {
++            s.ptr    = s.last_src + n_accepted;
++            s.rej_at = s.last_base + 1 + n_accepted;
++            ++n_re_arm;
++        } else {
++            s.ptr = -1;
++        }
++        s.last_src = -1;
++    }
++};
++
+ struct common_speculative_impl_ngram_cache : public common_speculative_impl {
+     common_params_speculative_ngram_cache params;
+ 
+@@ -3672,6 +4016,7 @@ static bool spec_type_is_ngram(common_speculative_type type) {
+         case COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE:
+         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K:
+         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V:
++        case COMMON_SPECULATIVE_TYPE_NGRAM_V2:
+         case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:
+         case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:
+             return true;
+@@ -4009,6 +4354,7 @@ std::string common_speculative_type_to_str(common_speculative_type type) {
+         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K:        return "ngram-map-k";
+         case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V:      return "ngram-map-k4v";
+         case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:          return "ngram-mod";
++        case COMMON_SPECULATIVE_TYPE_NGRAM_V2:           return "ngram-v2";
+         case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:        return "ngram-cache";
+         default:                                         return "unknown";
+     }
+@@ -4111,6 +4457,9 @@ int32_t common_speculative_n_max(const common_params_speculative * spec) {
+             case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:
+                 n_max = std::max(n_max, std::max(0, spec->ngram_mod.n_max));
+                 break;
++            case COMMON_SPECULATIVE_TYPE_NGRAM_V2:
++                n_max = std::max(n_max, std::max(0, spec->ngram_v2.n_max));
++                break;
+             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:
+                 n_max = std::max(n_max, (int32_t) 8);
+                 break;
+@@ -4390,6 +4739,7 @@ common_speculative_init_result::common_speculative_init_result(
+     // note: for small models maybe we can set this to the maximum possible draft from all speculative types
+     //       the extra memory for small models is likely negligible?
+     cparams.n_rs_seq  = 0;
++    cparams.n_rs_seq_replay = 0; // the n-gram replay depth is the target's alone
+     cparams.ctx_other = ctx_tgt;
+ 
+     std::string model_path;
+@@ -4507,13 +4857,14 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+         };
+ 
+         // when adding a new type - update here the logic above
+-        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 14);
++        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 15);
+ 
+         // this list here defines the priority of the speculators
+         // the one with highest priority are listed first
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE);
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);
++        add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_V2); // before ngram-mod, as in rdna-lab
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MOD);
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_CACHE);
+ 
+@@ -4626,6 +4977,11 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+                         std::make_unique<common_speculative_impl_ngram_mod>(config.params, n_seq));
+                 break;
+             }
++            case COMMON_SPECULATIVE_TYPE_NGRAM_V2: {
++                impls.push_back(
++                        std::make_unique<common_speculative_impl_ngram_v2>(config.params, n_seq));
++                break;
++            }
+             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE: {
+                 impls.push_back(create_state_ngram_cache(config, n_seq));
+                 break;
+@@ -4648,6 +5004,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+             case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K:
+             case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V:
+             case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:
++            case COMMON_SPECULATIVE_TYPE_NGRAM_V2:
+             case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:
+                 return false;
+             default:
+@@ -5080,6 +5437,9 @@ int32_t common_speculative_ngram_n_max(const common_params_speculative * spec) {
+     if (enabled(COMMON_SPECULATIVE_TYPE_NGRAM_MOD)) {
+         n_max = std::max(n_max, spec->ngram_mod.n_max);
+     }
++    if (enabled(COMMON_SPECULATIVE_TYPE_NGRAM_V2)) {
++        n_max = std::max(n_max, spec->ngram_v2.n_max);
++    }
+     // `ngram-cache` has a fixed 8-token draft and no knob, so it cannot exceed the band.
+     if (enabled(COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE)) {
+         n_max = std::max<int32_t>(n_max, spec->ngram_simple.size_m);
+@@ -5122,6 +5482,15 @@ bool common_speculative_clamp_ngram_n_max(common_params_speculative * spec, int3
+         clamped = true;
+     }
+ 
++    // ngram-v2: `n_max` is the draft length (no floor; a shorter match drafts what it has).
++    if (enabled(COMMON_SPECULATIVE_TYPE_NGRAM_V2) && spec->ngram_v2.n_max > cap) {
++        SPC_WRN("ngram-v2: draft length %d -> %d (MoE expert-cache verify band, see the ngram-mod note). "
++                "Set LLAMA_SPEC_NGRAM_MOD_BAND_CLAMP=0 to keep %d.\n",
++                spec->ngram_v2.n_max, cap, spec->ngram_v2.n_max);
++        spec->ngram_v2.n_max = cap;
++        clamped = true;
++    }
++
+     // The ngram-map family's draft length is `size_m` (uint16_t, 48 by default).
+     const auto clamp_map = [cap, &clamped, &enabled](common_speculative_type type, const char * name,
+                                                      common_params_speculative_ngram_map & m) {
 diff --git a/examples/speculative-simple/speculative-simple.cpp b/examples/speculative-simple/speculative-simple.cpp
 index aea571fa5..8f747a5b3 100644
 --- a/examples/speculative-simple/speculative-simple.cpp
@@ -2982,7 +3543,7 @@ index d7f79f501..ad7f13734 100644
              message(FATAL_ERROR "FlashAttention: no tile instance TU for ${COMBINATION}")
          endif()
 diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
-index de43518d6..9953b4d4d 100644
+index 433045f07..4a644196e 100644
 --- a/ggml/src/ggml-cuda/common-context.cuh
 +++ b/ggml/src/ggml-cuda/common-context.cuh
 @@ -122,11 +122,32 @@ void     ggml_cuda_graph_mem_freed(int device);
@@ -3018,7 +3579,7 @@ index de43518d6..9953b4d4d 100644
      virtual bool set_wide_routing(bool /*on*/) { return true; }
  };
  
-@@ -1660,12 +1681,17 @@ struct ggml_backend_cuda_context {
+@@ -1661,12 +1682,17 @@ struct ggml_backend_cuda_context {
      // `obj` is the host-side wrapper the `del` callback destroys; `dev` is the DEVICE buffer inside it, which is
      // what the pool's LIFO is about (the two are different address spaces -- handing the wrapper to the pool would
      // compare a heap pointer against a device VA and defer every release).
@@ -3036,7 +3597,7 @@ index de43518d6..9953b4d4d 100644
          while (!pool_stack.empty() && pool_stack.back().dead) {
              // A kill only frees the block when it is REALLY the pool's newest allocation.  `pool_stack` holds
              // the cached blocks and cannot see the plain `ggml_cuda_pool_alloc` temporaries of every caller, so
-@@ -1674,6 +1700,9 @@ struct ggml_backend_cuda_context {
+@@ -1675,6 +1701,9 @@ struct ggml_backend_cuda_context {
              // three plain blocks above it, and the clear at ITS exit would then free offset 0 below them -- the
              // r414 class again, measured on gfx1201 as TODO #444's `pool free OUT OF ORDER` abort.  A block that
              // is not the newest stays dead and is drained (top first) by `pool_stack_release_all` at graph end.
@@ -3046,7 +3607,7 @@ index de43518d6..9953b4d4d 100644
              pool_stack.back().del(pool_stack.back().obj);
              pool_stack.pop_back();
          }
-@@ -1779,6 +1808,7 @@ struct ggml_backend_cuda_context {
+@@ -1780,6 +1809,7 @@ struct ggml_backend_cuda_context {
          }
          bf16_src1_cache_clear();
          auto * buf = new ggml_cuda_pool_alloc<nv_bfloat16>(pool(), n);
@@ -3161,10 +3722,22 @@ index a960c0b12..191ab7e57 100644
      return K->type != V->type && !ggml_cuda_fattn_tile_kv_mixed_ok(K, V);
  }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 2d8dc46b5..11688269c 100644
+index 2d8dc46b5..7aea612a1 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -305,6 +305,8 @@ cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device);
+@@ -4,6 +4,11 @@
+ #include "ggml-moe-weighted-reduction.h"
+ #include "ggml-backend-impl.h"
+ 
++#if defined(GGML_USE_HIP) && defined(__linux__)
++#include <hsa/hsa.h>
++#include <hsa/hsa_ext_amd.h>
++#endif
++
+ #include "ggml-cuda/allreduce.cuh"
+ #include "ggml-cuda/common-arch.cuh"
+ #include "ggml-cuda/common-context.cuh"
+@@ -305,6 +310,8 @@ cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device);
  // Skipped while the movable-boundary slab is armed: the slab parks nearly all of the device's free VRAM
  // by design, so a floor read from `cudaMemGetInfo` would refuse every legitimate outside-the-slab
  // allocation on an MoE config.
@@ -3173,7 +3746,7 @@ index 2d8dc46b5..11688269c 100644
      static const long long floor_mib = [] {
          const char * env = getenv("GGML_CUDA_MIN_FREE_MIB");
          return env != nullptr ? atoll(env) : 0;
-@@ -324,6 +326,20 @@ cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device);
+@@ -324,6 +331,20 @@ cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device);
      }
      static bool warned = false;
          warned = true;
@@ -3194,7 +3767,7 @@ index 2d8dc46b5..11688269c 100644
  static void ggml_cuda_low_free_warn(int device, size_t size, size_t free_b, size_t total_b) {
      static const long long low_mib = [] {
          const char * env = getenv("GGML_CUDA_LOW_FREE_MIB");
-@@ -1882,9 +1898,17 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+@@ -1882,9 +1903,17 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
  
  // wip/adaptive-kv-stream-comparison: the stage's pinned transport mirror and its device ring (defined with the
  // KV region, below).
@@ -3212,7 +3785,7 @@ index 2d8dc46b5..11688269c 100644
      bool slab_view = false;
      // The size this view REQUESTED (what bounds its tensor layout) and its base offset in the slab work
      // region; together they form the boundary contribution `ggml_cuda_slab_work_release` removes.
-@@ -1923,6 +1947,10 @@ struct ggml_backend_cuda_buffer_context {
+@@ -1923,6 +1952,10 @@ struct ggml_backend_cuda_buffer_context {
      // wip/adaptive-kv-stream-comparison (DESIGN §2.1/§2.4): the stage's pinned transport mirror -- one
      // `thp`-shaped segment per region tensor, refreshed when the window slides.  Allocated lazily on the
      // first slide, so a non-windowed region pays nothing.  nullptr until then.
@@ -3223,7 +3796,7 @@ index 2d8dc46b5..11688269c 100644
      std::string name;
  
  #ifdef GGML_USE_HIP
-@@ -2014,6 +2042,12 @@ struct ggml_backend_cuda_buffer_context {
+@@ -2014,6 +2047,12 @@ struct ggml_backend_cuda_buffer_context {
          }
  #endif // GGML_USE_HIP
          if (vmm_region != nullptr) {
@@ -3236,7 +3809,7 @@ index 2d8dc46b5..11688269c 100644
              ggml_cuda_vmm_region_free(vmm_region);   // unmaps its units and releases the VA
              vmm_region = nullptr;
              return;
-@@ -3028,6 +3062,7 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer_usage(gg
+@@ -3028,6 +3067,7 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer_usage(gg
          }
      }
  
@@ -3244,7 +3817,7 @@ index 2d8dc46b5..11688269c 100644
  }
  
  static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
-@@ -3055,8 +3090,8 @@ static size_t ggml_backend_cuda_buffer_type_get_alloc_size(ggml_backend_buffer_t
+@@ -3055,8 +3095,8 @@ static size_t ggml_backend_cuda_buffer_type_get_alloc_size(ggml_backend_buffer_t
      return size;
  }
  
@@ -3255,7 +3828,7 @@ index 2d8dc46b5..11688269c 100644
      /* .alloc_buffer        = */ ggml_backend_cuda_buffer_type_alloc_buffer,
      /* .alloc_buffer_n      = */ NULL,
      /* .get_alignment       = */ ggml_backend_cuda_buffer_type_get_alignment,
-@@ -3064,6 +3099,9 @@ static const ggml_backend_buffer_type_i ggml_backend_cuda_buffer_type_interface
+@@ -3064,6 +3104,9 @@ static const ggml_backend_buffer_type_i ggml_backend_cuda_buffer_type_interface
      /* .get_alloc_size      = */ ggml_backend_cuda_buffer_type_get_alloc_size,
      /* .get_alloc_size_n    = */ NULL,
      /* .is_host             = */ NULL,
@@ -3265,7 +3838,7 @@ index 2d8dc46b5..11688269c 100644
  };
  
  ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
-@@ -3080,10 +3118,28 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
+@@ -3080,10 +3123,28 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
  
      if (!ggml_backend_cuda_buffer_type_initialized) {
          for (int i = 0; i < ggml_backend_cuda_get_device_count(); i++) {
@@ -3296,7 +3869,7 @@ index 2d8dc46b5..11688269c 100644
              };
          }
          ggml_backend_cuda_buffer_type_initialized = true;
-@@ -3092,64 +3148,2367 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
+@@ -3092,64 +3153,2555 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
      return &ggml_backend_cuda_buffer_types[device];
  }
  
@@ -4060,6 +4633,11 @@ index 2d8dc46b5..11688269c 100644
 +    // ordering is established by the drain in `capture_begin` instead.
 +    bool        ready_in_cap   [GGML_KV_STAGE_MAX_SLOTS] = {};
 +    bool        consumed_in_cap[GGML_KV_STAGE_MAX_SLOTS] = {};
++#if defined(GGML_USE_HIP) && defined(__linux__)
++    hsa_signal_t hsa_sig       [GGML_KV_STAGE_MAX_SLOTS] = {};
++    bool         hsa_sig_init  [GGML_KV_STAGE_MAX_SLOTS] = {};
++    bool         hsa_valid     [GGML_KV_STAGE_MAX_SLOTS] = {};
++#endif
 +
 +    bool   disabled = false;   // a latched refusal: no VRAM, the env switch, a failed allocation
 +    // census
@@ -4183,6 +4761,134 @@ index 2d8dc46b5..11688269c 100644
 +    return n;
 +}
 +
++#if defined(GGML_USE_HIP) && defined(__linux__)
++// Default-on: direct ROCr/HSA SDMA async copies keep the fill off the HIP copy_stream/event queue, where the
++// stream-ordered event waits and the graph-capture lowering to GPU copy kernels exposed it.  `=0` restores the
++// HIP path byte-for-byte (the A/B arm).
++static bool ggml_cuda_kv_stage_hsa_enabled() {
++    static const bool on = [] {
++        const char * e = getenv("LLAMA_KV_STAGE_HSA");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    return on;
++}
++
++struct ggml_cuda_kv_stage_hsa_state {
++    bool                     attempted = false;
++    bool                     ready     = false;
++    hsa_agent_t              gpu       = {};
++    hsa_agent_t              cpu       = {};
++    hsa_amd_sdma_engine_id_t engine    = {};
++};
++
++static ggml_cuda_kv_stage_hsa_state g_kv_stage_hsa[GGML_CUDA_MAX_DEVICES];
++
++static ggml_cuda_kv_stage_hsa_state * ggml_cuda_kv_stage_hsa_get(const int device) {
++    if (device < 0 || device >= GGML_CUDA_MAX_DEVICES) {
++        return nullptr;
++    }
++    auto & h = g_kv_stage_hsa[device];
++    if (h.attempted) {
++        return h.ready ? &h : nullptr;
++    }
++    h.attempted = true;
++    ggml_cuda_set_device(device);
++    void * probe = nullptr;
++    if (cudaMalloc(&probe, 256) != cudaSuccess) {
++        (void) cudaGetLastError();
++        GGML_LOG_WARN("%s: device %d: the KV stage HSA copy engine is unavailable (probe allocation failed); "
++                      "falling back to the HIP copy stream\n", __func__, device);
++        return nullptr;
++    }
++    hsa_amd_pointer_info_t info = {};
++    info.size = sizeof(info);
++    if (hsa_amd_pointer_info(probe, &info, nullptr, nullptr, nullptr) != HSA_STATUS_SUCCESS) {
++        (void) cudaFree(probe);
++        GGML_LOG_WARN("%s: device %d: the KV stage HSA copy engine is unavailable (pointer info failed); "
++                      "falling back to the HIP copy stream\n", __func__, device);
++        return nullptr;
++    }
++    h.gpu = info.agentOwner;
++    (void) cudaFree(probe);
++    if (hsa_iterate_agents([](hsa_agent_t a, void * data) {
++            hsa_device_type_t t = {};
++            if (hsa_agent_get_info(a, HSA_AGENT_INFO_DEVICE, &t) != HSA_STATUS_SUCCESS) {
++                return HSA_STATUS_SUCCESS;
++            }
++            auto * cpu = (hsa_agent_t *) data;
++            if (t == HSA_DEVICE_TYPE_CPU && !cpu->handle) {
++                *cpu = a;
++            }
++            return HSA_STATUS_SUCCESS;
++        }, &h.cpu) != HSA_STATUS_SUCCESS) {
++        GGML_LOG_WARN("%s: device %d: the KV stage HSA copy engine is unavailable (CPU agent lookup failed); "
++                      "falling back to the HIP copy stream\n", __func__, device);
++        return nullptr;
++    }
++    uint32_t mask = 0;
++    if (hsa_amd_memory_copy_engine_status(h.gpu, h.cpu, &mask) != HSA_STATUS_SUCCESS || mask == 0) {
++        GGML_LOG_WARN("%s: device %d: the KV stage HSA copy engine is unavailable (no SDMA engine for H2D); "
++                      "falling back to the HIP copy stream\n", __func__, device);
++        return nullptr;
++    }
++    const uint32_t engine = 1u << (31 - __builtin_clz(mask));
++    h.engine = (hsa_amd_sdma_engine_id_t) engine;
++    h.ready = true;
++    GGML_LOG_INFO("%s: device %d: KV stage copies on HSA SDMA engine 0x%x (available 0x%x)\n",
++                  __func__, device, engine, mask);
++    return &h;
++}
++
++static bool ggml_cuda_kv_stage_hsa_issue(ggml_cuda_kv_stage_ring * r, const int slot, const int device,
++        void * dst, const void * src_k, const size_t sz_k, const void * src_v, const size_t sz_v) {
++    ggml_cuda_kv_stage_hsa_state * h = ggml_cuda_kv_stage_hsa_get(device);
++    if (h == nullptr) {
++        return false;
++    }
++    hsa_signal_t sig = r->hsa_sig[slot];
++    if (r->hsa_sig_init[slot]) {
++        (void) hsa_signal_wait_scacquire(sig, HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
++    } else {
++        if (hsa_signal_create(1, 0, nullptr, &sig) != HSA_STATUS_SUCCESS) {
++            GGML_LOG_WARN("%s: device %d: the KV stage HSA copy engine could not create a signal for slot %d; "
++                          "falling back to the HIP copy stream\n", __func__, device, slot);
++            return false;
++        }
++        r->hsa_sig[slot] = sig;
++        r->hsa_sig_init[slot] = true;
++    }
++    hsa_signal_store_relaxed(sig, 1);   // guard, dropped after both copies are queued
++    hsa_signal_add_relaxed(sig, 1);
++    hsa_status_t st = hsa_amd_memory_async_copy_on_engine(dst, h->gpu, src_k, h->cpu, sz_k, 0, nullptr,
++                                                          sig, h->engine, true);
++    if (st != HSA_STATUS_SUCCESS) {
++        (void) hsa_signal_wait_scacquire(sig, HSA_SIGNAL_CONDITION_EQ, 2, UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
++        hsa_signal_store_relaxed(sig, 0);
++        const char * m = nullptr;
++        hsa_status_string(st, &m);
++        GGML_LOG_WARN("%s: device %d: KV stage HSA K copy failed: %s; falling back to the HIP copy stream\n",
++                      __func__, device, m ? m : "unknown error");
++        return false;
++    }
++    hsa_signal_add_relaxed(sig, 1);
++    st = hsa_amd_memory_async_copy_on_engine((char *) dst + sz_k, h->gpu, src_v, h->cpu, sz_v, 0, nullptr,
++                                             sig, h->engine, true);
++    if (st != HSA_STATUS_SUCCESS) {
++        // the K copy is already in flight on the engine: wait for it (the guard plus its count leaves 2) before
++        // the caller overwrites both ranges through the fallback path
++        (void) hsa_signal_wait_scacquire(sig, HSA_SIGNAL_CONDITION_EQ, 2, UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
++        hsa_signal_store_relaxed(sig, 0);
++        const char * m = nullptr;
++        hsa_status_string(st, &m);
++        GGML_LOG_WARN("%s: device %d: KV stage HSA V copy failed: %s; falling back to the HIP copy stream\n",
++                      __func__, device, m ? m : "unknown error");
++        return false;
++    }
++    hsa_signal_subtract_screlease(sig, 1);   // drop the guard: the two copies take the signal to 0
++    return true;
++}
++#endif
++
 +static void ggml_cuda_kv_stage_ring_free(ggml_cuda_kv_stage_ring * r) {
 +    if (r == nullptr) {
 +        return;
@@ -4191,6 +4897,15 @@ index 2d8dc46b5..11688269c 100644
 +        if (r->ev_ready[s]    != nullptr) { (void) cudaEventDestroy(r->ev_ready[s]); }
 +        if (r->ev_consumed[s] != nullptr) { (void) cudaEventDestroy(r->ev_consumed[s]); }
 +    }
++#if defined(GGML_USE_HIP) && defined(__linux__)
++    for (int s = 0; s < GGML_KV_STAGE_MAX_SLOTS; ++s) {
++        if (r->hsa_sig_init[s]) {
++            (void) hsa_signal_wait_scacquire(r->hsa_sig[s], HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
++                                             HSA_WAIT_STATE_BLOCKED);
++            (void) hsa_signal_destroy(r->hsa_sig[s]);
++        }
++    }
++#endif
 +    if (r->ev_join != nullptr) { (void) cudaEventDestroy(r->ev_join); }
 +    if (r->ev_t0 != nullptr) { (void) cudaEventDestroy(r->ev_t0); }
 +    if (r->ev_t1 != nullptr) { (void) cudaEventDestroy(r->ev_t1); }
@@ -4360,13 +5075,50 @@ index 2d8dc46b5..11688269c 100644
 +        return;
 +    }
 +
-+    cudaStream_t s = cuda_ctx.copy_stream();
++    char * dst = r->dev + (size_t) slot*r->slot_bytes;
++    // The HOST pointer, not the registered device alias: `hipHostRegister`'s alias is a device address that the
++    // runtime routes as an aperture read, and the pinned-host fast path is the one §1.2 measured at 55.8 GB/s.
++    static const bool use_alias = getenv("LLAMA_KV_STAGE_ALIAS") != nullptr;
++    const char * src_k = use_alias ? m->seg[it_k].base_dev : m->seg[it_k].base;
++    const char * src_v = use_alias ? m->seg[it_v].base_dev : m->seg[it_v].base;
 +
++#if defined(GGML_USE_HIP) && defined(__linux__)
++    bool hsa_mode = ggml_cuda_kv_stage_hsa_enabled() && !cuda_ctx.capturing;
++#else
++    const bool hsa_mode = false;
++#endif
++    bool hsa_ok = false;
++    if (hsa_mode) {
++#if defined(GGML_USE_HIP) && defined(__linux__)
++        hsa_ok = ggml_cuda_kv_stage_hsa_get(bctx->device) != nullptr;
++#endif
++    }
 +    // 1. the slot's previous READER must be done before it is overwritten.  Inside a capture that is only
 +    //    expressible for a reader the capture itself recorded (`capture_begin` has already drained the rest).
-+    if (r->consumed_used[slot] && (!cuda_ctx.capturing || r->consumed_in_cap[slot])) {
-+        CUDA_CHECK(cudaStreamWaitEvent(s, r->ev_consumed[slot], 0));
-+        r->waits++;
++    //    On the HSA path we are outside a capture, so a host wait on the reader's event is safe and lets the
++    //    compute stream stay busy with the already-queued layers.
++    bool reader_done = false;
++    if (hsa_ok) {
++        if (r->consumed_used[slot]) {
++            CUDA_CHECK(cudaEventSynchronize(r->ev_consumed[slot]));
++            r->waits++;
++        }
++        reader_done = true;
++#if defined(GGML_USE_HIP) && defined(__linux__)
++        if (ggml_cuda_kv_stage_hsa_issue(r, slot, bctx->device, dst, src_k, rows*tk.nb1, src_v, rows*tv.nb1)) {
++            r->hsa_valid[slot] = true;
++            r->ready_in_cap[slot] = false;
++        } else {
++            hsa_ok = false;
++        }
++#endif
++    }
++    cudaStream_t s = cuda_ctx.copy_stream();
++    if (!hsa_ok) {
++        if (!reader_done && r->consumed_used[slot] && (!cuda_ctx.capturing || r->consumed_in_cap[slot])) {
++            CUDA_CHECK(cudaStreamWaitEvent(s, r->ev_consumed[slot], 0));
++            r->waits++;
++        }
 +    }
 +    if (ggml_cuda_kv_stage_debug() && r->ev_t0 == nullptr) {
 +        if (hipEventCreate(&r->ev_t0) != cudaSuccess || hipEventCreate(&r->ev_t1) != cudaSuccess) {
@@ -4377,7 +5129,7 @@ index 2d8dc46b5..11688269c 100644
 +    const int dev = bctx->device;
 +    static bool ring_ok[GGML_CUDA_MAX_DEVICES] = {};
 +    static bool ring_tried[GGML_CUDA_MAX_DEVICES] = {};
-+    const bool want_samp = ggml_cuda_kv_stage_debug() && dev >= 0 && dev < GGML_CUDA_MAX_DEVICES;
++    const bool want_samp = ggml_cuda_kv_stage_debug() && !hsa_ok && dev >= 0 && dev < GGML_CUDA_MAX_DEVICES;
 +    if (want_samp && !ring_tried[dev]) {
 +        ring_tried[dev] = true;
 +        ggml_cuda_set_device(dev);   // the events must belong to the device whose copy stream records them
@@ -4395,32 +5147,32 @@ index 2d8dc46b5..11688269c 100644
 +    if (samp >= 0) {
 +        CUDA_CHECK(cudaEventRecord(g_kv_stage_fill_t0[dev][samp], s));
 +    }
-+    if (r->ev_t0 != nullptr) {
++    if (!hsa_ok && r->ev_t0 != nullptr) {
 +        CUDA_CHECK(cudaEventRecord(r->ev_t0, s));
 +    }
 +    // 2. the fill itself, straight from the pinned `thp` mirror -- never from the region's host mapping, which
 +    //    runs at 30 GB/s while compute runs (DESIGN D2 / §1.2)
-+    char * dst = r->dev + (size_t) slot*r->slot_bytes;
-+    // The HOST pointer, not the registered device alias: `hipHostRegister`'s alias is a device address that the
-+    // runtime routes as an aperture read, and the pinned-host fast path is the one §1.2 measured at 55.8 GB/s.
-+    static const bool use_alias = getenv("LLAMA_KV_STAGE_ALIAS") != nullptr;
-+    const char * src_k = use_alias ? m->seg[it_k].base_dev : m->seg[it_k].base;
-+    const char * src_v = use_alias ? m->seg[it_v].base_dev : m->seg[it_v].base;
-+    CUDA_CHECK(cudaMemcpyAsync(dst, src_k, rows*tk.nb1, cudaMemcpyHostToDevice, s));
-+    CUDA_CHECK(cudaMemcpyAsync(dst + rows*tk.nb1, src_v, rows*tv.nb1, cudaMemcpyHostToDevice, s));
-+    // 3. publish it
-+    // TEST HOOK (never default): destroy the slot's bytes after the fill.  If a run's output text does NOT change,
-+    // the kernel is reading the REGION and the stage is decorative -- the only honest way to prove the stage is
-+    // actually consumed, because a byte copy makes a wrong address indistinguishable by correctness.
-+    if ([] { const char * e = getenv("LLAMA_KV_STAGE_POISON"); return e != nullptr && atoi(e) != 0; }()) {
-+        CUDA_CHECK(cudaMemsetAsync(dst, 0xFF, rows*(tk.nb1 + tv.nb1), s));
++    if (!hsa_ok) {
++#if defined(GGML_USE_HIP) && defined(__linux__)
++        r->hsa_valid[slot] = false;
++#endif
++        CUDA_CHECK(cudaMemcpyAsync(dst, src_k, rows*tk.nb1, cudaMemcpyHostToDevice, s));
++        CUDA_CHECK(cudaMemcpyAsync(dst + rows*tk.nb1, src_v, rows*tv.nb1, cudaMemcpyHostToDevice, s));
++        // 3. publish it
++        // TEST HOOK (never default): destroy the slot's bytes after the fill.  If a run's output text does NOT change,
++        // the kernel is reading the REGION and the stage is decorative -- the only honest way to prove the stage is
++        // actually consumed, because a byte copy makes a wrong address indistinguishable by correctness.
++        if ([] { const char * e = getenv("LLAMA_KV_STAGE_POISON"); return e != nullptr && atoi(e) != 0; }()) {
++            CUDA_CHECK(cudaMemsetAsync(dst, 0xFF, rows*(tk.nb1 + tv.nb1), s));
++        }
++        CUDA_CHECK(cudaEventRecord(r->ev_ready[slot], s));
++        r->ready_in_cap[slot] = cuda_ctx.capturing;
 +    }
-+    CUDA_CHECK(cudaEventRecord(r->ev_ready[slot], s));
 +    if (samp >= 0) {
 +        CUDA_CHECK(cudaEventRecord(g_kv_stage_fill_t1[dev][samp], s));
 +        g_kv_stage_fill_sz[dev][samp] = rows*(tk.nb1 + tv.nb1);
 +    }
-+    if (r->ev_t1 != nullptr) {
++    if (!hsa_ok && r->ev_t1 != nullptr) {
 +        CUDA_CHECK(cudaEventRecord(r->ev_t1, s));
 +        r->last_fill_bytes = rows*(tk.nb1 + tv.nb1);
 +    }
@@ -4428,7 +5180,6 @@ index 2d8dc46b5..11688269c 100644
 +    r->ready_layer[slot] = layer;
 +    r->ready_rows [slot] = rows;
 +    r->ready_gen  [slot] = m->gen;
-+    r->ready_in_cap[slot] = cuda_ctx.capturing;
 +    r->filled_bytes += rows*(tk.nb1 + tv.nb1);
 +    g_kv_stage_staged.store(true, std::memory_order_relaxed);
 +    if (ggml_cuda_kv_stage_debug()) {
@@ -4723,7 +5474,17 @@ index 2d8dc46b5..11688269c 100644
 +        r->declines++;
 +        return true;
 +    }
-+    if (!cuda_ctx.capturing || r->ready_in_cap[slot]) {
++    bool hsa_waited = false;
++#if defined(GGML_USE_HIP) && defined(__linux__)
++    if (ggml_cuda_kv_stage_hsa_enabled() && !cuda_ctx.capturing && r->hsa_valid[slot]) {
++        (void) hsa_signal_wait_scacquire(r->hsa_sig[slot], HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
++                                         HSA_WAIT_STATE_BLOCKED);
++        r->hsa_valid[slot] = false;
++        r->waits++;
++        hsa_waited = true;
++    }
++#endif
++    if (!hsa_waited && (!cuda_ctx.capturing || r->ready_in_cap[slot])) {
 +        // S3 diagnostic: how long the compute stream actually STALLS on this slot's fill.  Events around the wait,
 +        // on the compute stream, so the number is the exposure itself and not a proxy.  Never on a hot path that
 +        // is being timed for a rate claim unless GGML_CUDA_FA_STAGE_PROBE is set.
@@ -5704,7 +6465,7 @@ index 2d8dc46b5..11688269c 100644
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
      const size_t span = n_copies > 0 ? (n_copies - 1) * stride_tensor + size : 0;
      if (!ggml_cuda_kv_region_range_ok(ctx, tensor, offset, span)) {
-@@ -3170,27 +5529,211 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
+@@ -3170,27 +5722,211 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
          }
      }
      ggml_backend_cuda_kv_region_rows_to_host(ctx, buffer, tensor, offset, (const char *) tensor->data + offset, data, size, n_copies, stride_tensor, stride_data);
@@ -5916,7 +6677,7 @@ index 2d8dc46b5..11688269c 100644
  struct ggml_backend_cuda_comm_context {
      using try_allreduce_fn = bool(*)(ggml_backend_cuda_comm_context *, struct ggml_tensor **);
  
-@@ -3217,16 +5760,72 @@ struct ggml_backend_cuda_comm_context {
+@@ -3217,16 +5953,72 @@ struct ggml_backend_cuda_comm_context {
      size_t n_ranks() const {
          return world_size > 0 ? (size_t) world_size : backends.size();
      }
@@ -5989,7 +6750,7 @@ index 2d8dc46b5..11688269c 100644
          }
  #endif // GGML_USE_NCCL
          ggml_cuda_ar_pipeline_free(ar_pipeline);
-@@ -4191,7 +6790,179 @@ static bool ggml_backend_cuda_comm_allreduce_ce(ggml_backend_cuda_comm_context *
+@@ -4191,7 +6983,179 @@ static bool ggml_backend_cuda_comm_allreduce_ce(ggml_backend_cuda_comm_context *
  // IN: a foreign rank's producer is on a stream this library cannot enqueue to, so it is ordered through that rank's
  // public event -- recorded on ITS stream by its own backend, then waited here.  A rank we CAN enqueue to needs none
  // of this: our launch is simply later in its stream.
@@ -6169,7 +6930,7 @@ index 2d8dc46b5..11688269c 100644
  
  static void * ggml_backend_cuda_comm_init(ggml_backend_t * backends, size_t n_backends) {
      for (size_t i = 0; i < n_backends; i++) {
-@@ -6795,6 +9566,7 @@ static bool ggml_backend_cuda_device_supports_buft(ggml_backend_dev_t dev, ggml_
+@@ -6795,6 +9759,7 @@ static bool ggml_backend_cuda_device_supports_buft(ggml_backend_dev_t dev, ggml_
          // this device's split and `MUL_MAT_ID` reads it in place.  Not a host buft on purpose: a host buft would
          // make the table a scheduler INPUT and re-upload the expert bank on every ubatch.
          (ggml_backend_buft_is_cuda_gtt_store(buft) && buft->device == dev) ||
@@ -6177,7 +6938,7 @@ index 2d8dc46b5..11688269c 100644
  }
  
  static int64_t get_op_batch_size(const ggml_tensor * op) {
-@@ -6812,6 +9584,15 @@ static int64_t get_op_batch_size(const ggml_tensor * op) {
+@@ -6812,6 +9777,15 @@ static int64_t get_op_batch_size(const ggml_tensor * op) {
      }
  }
  
@@ -6193,7 +6954,7 @@ index 2d8dc46b5..11688269c 100644
  static bool ggml_backend_buft_is_cuda_host_expert(ggml_backend_buffer_type_t buft) {
      // r307: the pageable model mapping behind the pool (`ROCm_HostMap`) is the second half of the tier.  It is
      // recognised by its name because `ggml_backend_buft_is_cuda_host()` above is the PINNED type's identity, and
-@@ -7833,8 +10614,84 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -7833,8 +10807,84 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
      GGML_UNUSED(reg);
  }
  
@@ -6409,11 +7170,29 @@ index 1de94fedd..ebd2fa63d 100755
                              continue
                          head_size_v = HEAD_SIZES_V_OVERRIDE.get(head_size_kq, head_size_kq)
                          f.write(SOURCE_FATTN_MMA_CASE.format(ncols1=ncols1, ncols2=ncols2,
+diff --git a/ggml/src/ggml-hip/CMakeLists.txt b/ggml/src/ggml-hip/CMakeLists.txt
+index 32e1da4e0..378d69a6e 100644
+--- a/ggml/src/ggml-hip/CMakeLists.txt
++++ b/ggml/src/ggml-hip/CMakeLists.txt
+@@ -254,3 +254,13 @@ if (GGML_HIP_RCCL)
+ endif()
+ 
+ target_link_libraries(ggml-hip PRIVATE ggml-base hip::host roc::rocblas roc::hipblas)
++
++# Direct ROCr/HSA SDMA copies serve the streamed KV-stage fills (block 0014), so the HIP backend
++# depends on the HSA runtime directly.  A shared library inherits it through libamdhip64's runtime
++# dependency, but a static project-library build does not: the executable's link line must name
++# libhsa-runtime64 or the linker refuses the archive's HSA symbols (issue #610).  The HSA calls are
++# compiled only under Linux, so the dependency is declared there only.
++if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
++    find_package(hsa-runtime64 REQUIRED)
++    target_link_libraries(ggml-hip PRIVATE hsa-runtime64::hsa-runtime64)
++endif()
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 385c9e350..25576bcc3 100644
+index ad79fb44f..b798f0b2e 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -6055,6 +6055,8 @@ struct ggml_tensor * ggml_kv_pool(
+@@ -6071,6 +6071,8 @@ struct ggml_tensor * ggml_kv_pool(
      // K and V may have different cache types (the mixed K=q8_0 / V=q4_0|q5_1 pair); each operand's
      // mirror and pool copy must agree, and the two operands share the cell grid.
      GGML_ASSERT(mirror_k->type == pool_k->type);
