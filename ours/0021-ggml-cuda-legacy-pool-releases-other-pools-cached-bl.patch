@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 22 Dec 2026 16:22:13 -0800
-Subject: [PATCH 25/26] ggml-cuda: legacy pool releases other pools' cached
+Subject: [PATCH 21/22] ggml-cuda: legacy pool releases other pools' cached
  blocks on OOM
 
 With GGML_HIP_NO_VMM every backend context (and stream) has its own legacy
@@ -31,10 +31,10 @@ helper the server behaves identically (same tokens, speed, peak VRAM).
  1 file changed, 50 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 6245ddf40c..ab1d3d2e09 100644
+index 33d856b43e..449c947c29 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -1241,6 +1241,17 @@ static size_t ggml_cuda_pool_wide_min_bytes() {
+@@ -1242,6 +1242,17 @@ static size_t ggml_cuda_pool_wide_min_bytes() {
      return v;
  }
  
@@ -52,7 +52,7 @@ index 6245ddf40c..ab1d3d2e09 100644
  struct ggml_cuda_pool_leg : public ggml_cuda_pool {
      static const int MAX_BUFFERS = 256;
      // wip/slab-transient-absorption (step 2b): concurrent wide-band blocks one pool can hold.  The band
-@@ -1282,6 +1293,9 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -1283,6 +1294,9 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
          const char * cap = getenv("GGML_CUDA_POOL_CACHE_MB");
          const long long mb = cap ? atoll(cap) : 0;
          cache_cap = mb > 0 ? (size_t) mb << 20 : 0;
@@ -62,7 +62,7 @@ index 6245ddf40c..ab1d3d2e09 100644
      }
  
      bool set_wide_routing(bool on) override {
-@@ -1306,6 +1320,9 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -1307,6 +1321,9 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
      }
  
      ~ggml_cuda_pool_leg() {
@@ -72,7 +72,7 @@ index 6245ddf40c..ab1d3d2e09 100644
          clear_pool();
          // A live wide-band block here is a pool allocation outliving its pool: nothing to free (the band
          // owns the bytes), but it must be visible -- the `POOL_WIDE_LEAK` tripwire at the wide drop is the
-@@ -1356,6 +1373,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -1357,6 +1374,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
      }
  
      void * alloc(size_t size, size_t * actual_size) override {
@@ -80,7 +80,7 @@ index 6245ddf40c..ab1d3d2e09 100644
  #ifdef DEBUG_CUDA_MALLOC
          int nnz = 0;
          size_t max_size = 0;
-@@ -1501,6 +1519,15 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -1502,6 +1520,15 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
              err = ggml_cuda_device_malloc(&ptr, look_ahead_size, device);
              if (err == cudaSuccess) {
                  GGML_LOG_DEBUG(GGML_CUDA_NAME " pool[%d]: retry succeeded\n", device);
@@ -96,7 +96,7 @@ index 6245ddf40c..ab1d3d2e09 100644
              }
          }
          CUDA_CHECK(err);
-@@ -1517,6 +1544,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -1518,6 +1545,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
      }
  
      void free(void * ptr, size_t size) override {
@@ -104,7 +104,7 @@ index 6245ddf40c..ab1d3d2e09 100644
          // wip/slab-transient-absorption (step 2b): a wide-band block is not pool memory.  It must never
          // enter the free list (a cached band pointer would be reused after the drop) and must not touch
          // `pool_size`.  The table is tiny (one entry per concurrent large prefill temporary).
-@@ -1577,6 +1605,28 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -1578,6 +1606,28 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
      }
  };
  

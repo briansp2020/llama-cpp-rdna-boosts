@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 17 Dec 2026 16:51:44 +0000
-Subject: [PATCH 20/26] common: opt-in per-request n-gram draft gate
+Subject: [PATCH 18/22] common: opt-in per-request n-gram draft gate
  (LLAMA_SPEC_NGRAM_GATE) and draft step log (LLAMA_SPEC_STEPLOG)
 
 LLAMA_SPEC_NGRAM_GATE=1 verifies an ngram-mod draft only while it has been beating
@@ -22,10 +22,10 @@ LLAMA_SPEC_NGRAM_GATE=1 (both would gate the same n-gram draft); without the gat
  1 file changed, 234 insertions(+), 1 deletion(-)
 
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index 320f1f992c..7942d09211 100644
+index bb7e2c565e..51c66d95d6 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
-@@ -266,6 +266,16 @@ using common_speculative_draft_params_vec = std::vector<common_speculative_draft
+@@ -267,6 +267,16 @@ using common_speculative_draft_params_vec = std::vector<common_speculative_draft
  // than the removed pass.  The cut is right only for a mismatch a CAP caused (the band bound, or a slot that is
  // running out of tokens), which `align_draft_caps()` handles inside the one drafter whose caps those are.
  // Every part of it is inert with a single drafting sequence, which is every `llama-cli` / MTP gate run.
@@ -42,7 +42,7 @@ index 320f1f992c..7942d09211 100644
  static bool spec_align_enabled() {
      static const bool enabled = []() {
          const char * env = getenv("LLAMA_SPEC_ALIGN");
-@@ -3396,6 +3406,9 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
+@@ -3582,6 +3592,9 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
  
          sinfo.i_last = 0;
          sinfo.n_draft_last = 0;
@@ -52,7 +52,7 @@ index 320f1f992c..7942d09211 100644
  
          const size_t n = mod.get_n();
          if (prompt.size() < n) {
-@@ -4294,8 +4307,129 @@ struct common_speculative {
+@@ -4480,8 +4493,129 @@ struct common_speculative {
      std::vector<double> synth_probs;
  
      common_speculative_hybrid_arbiter arbiter;
@@ -182,7 +182,7 @@ index 320f1f992c..7942d09211 100644
  static common_ngram_map get_common_ngram_map(
          common_speculative_type type,
          const common_params_speculative_ngram_map & config) {
-@@ -5092,6 +5226,10 @@ common_speculative_draft_params & common_speculative_get_draft_params(
+@@ -5278,6 +5412,10 @@ common_speculative_draft_params & common_speculative_get_draft_params(
  }
  
  void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & prompt) {
@@ -193,7 +193,7 @@ index 320f1f992c..7942d09211 100644
      if (spec == nullptr) {
          return;
      }
-@@ -5151,7 +5289,9 @@ void common_speculative_draft(common_speculative * spec) {
+@@ -5337,7 +5475,9 @@ void common_speculative_draft(common_speculative * spec) {
          }
      }
  
@@ -204,7 +204,7 @@ index 320f1f992c..7942d09211 100644
  
      // Deferred n-gram fallback candidates per sequence when the arbiter defers to draft-mtp*.
      // Only allocated when the hybrid arbiter is active.
-@@ -5164,6 +5304,31 @@ void common_speculative_draft(common_speculative * spec) {
+@@ -5350,6 +5490,31 @@ void common_speculative_draft(common_speculative * spec) {
          fallback_buckets.assign(dparams.size(), 0);
      }
  
@@ -236,7 +236,7 @@ index 320f1f992c..7942d09211 100644
      for (auto & impl : spec->impls) {
          {
              common_time_meas tm(impl->t_draft_us, !impl->gen_perf);
-@@ -5222,6 +5387,26 @@ void common_speculative_draft(common_speculative * spec) {
+@@ -5408,6 +5573,26 @@ void common_speculative_draft(common_speculative * spec) {
  
                  dp.drafting = false;
  
@@ -263,7 +263,7 @@ index 320f1f992c..7942d09211 100644
                  if (!result.empty()) {
                      SPC_DBG("called impl %s, hist size = %zu, call_count = %zu, gen = %zu\n",
                              common_speculative_type_to_str(impl.get()->type).c_str(), dp.prompt->size(),
-@@ -5229,6 +5414,12 @@ void common_speculative_draft(common_speculative * spec) {
+@@ -5415,6 +5600,12 @@ void common_speculative_draft(common_speculative * spec) {
  
                      // remember which implementation was used
                      spec->impl_last[seq_id] = impl.get();
@@ -276,7 +276,7 @@ index 320f1f992c..7942d09211 100644
  
                      impl->n_gen_drafts++;
                      impl->n_gen_tokens += result.size();
-@@ -5275,6 +5466,48 @@ void common_speculative_draft(common_speculative * spec) {
+@@ -5461,6 +5652,48 @@ void common_speculative_draft(common_speculative * spec) {
  void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, uint16_t n_accepted) {
      common_speculative_impl * impl = spec->impl_last[seq_id];
  

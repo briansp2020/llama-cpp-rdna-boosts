@@ -1,14 +1,16 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 791acba49f9b9948fc038bd6218dc25b0f475300 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 17 Dec 2026 21:53:33 +0000
-Subject: [PATCH 21/26] common: size the recurrent rollback window for
- ngram-mod drafts
+Subject: [PATCH] common: size the recurrent rollback window for ngram-mod
+ drafts
 
 With ngram-mod enabled next to a model drafter, ngram-mod drafts reach the
 verify batch too.  A draft longer than n_rs_seq is not a rollback target, so the
 server saves a host checkpoint of the recurrent state before each such verify
 and restores + replays it on a partial accept.  On 2-GPU Flash-Next that made a
-15-token verify 77.5 ms instead of 47.6 ms.
+15-token verify 77.5 ms instead of 47.6 ms.  LLAMA_NGRAM_V2_REPLAY=1 avoids it
+on one slot, but it is refused with more than one (split_equal may split a
+long verify across ubatches).
 
 need_n_rs_seq() now also covers the ngram-mod draft length (up to 15, the
 rollback depth bound).  Before the context is created that share is capped at
@@ -17,18 +19,19 @@ tail tokens), and dropped when ngram-mod drafts cannot be that short (no band
 clamp: n_min 48).  The model drafter n_max is never lowered; draft contexts keep
 n_rs_seq 0.
 
-Flash-Next, 2x R9700, MTP n-max 3, ngram-mod n-max 7 + LLAMA_SPEC_NGRAM_GATE:
-190.9 -> 210.4 t/s over five prompts, output identical to MTP-only.
+Flash-Next UD-IQ4_XS, 2x R9700, -sm tensor, MTP n-max 3 + ngram-mod defaults,
+stock r612, five prompts: 83.5 -> 97.3 t/s at -np 4 (default); at -np 1
+90.8 -> 111.5 t/s (LLAMA_NGRAM_V2_REPLAY=1: 109.2).
 ---
  common/common.cpp | 23 +++++++++++++++++++++++
  common/common.h   | 17 ++++++++++++++++-
  2 files changed, 39 insertions(+), 1 deletion(-)
 
 diff --git a/common/common.cpp b/common/common.cpp
-index 22fa137fac..6fec695430 100644
+index b17ddd6cfc..d885b8c616 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -2166,6 +2166,29 @@ common_init_result::common_init_result(common_params & params, bool model_only,
+@@ -2163,6 +2163,29 @@ common_init_result::common_init_result(common_params & params, bool model_only,
      // the band-limited width instead (`llama_context::verify_batch_width()`), so a live arena still
      // reserves for the clamped draft rather than for the wide one.
  
@@ -59,7 +62,7 @@ index 22fa137fac..6fec695430 100644
      llama_model_set_embeddings_layer_inp_preset(model, nullptr, 0); // only this context: not an MTP draft context made later
      if (lctx == NULL) {
 diff --git a/common/common.h b/common/common.h
-index 0db80224f8..ee062b6946 100644
+index 6d12f435a7..078a8643e4 100644
 --- a/common/common.h
 +++ b/common/common.h
 @@ -519,7 +519,22 @@ struct common_params_speculative {
@@ -74,7 +77,7 @@ index 0db80224f8..ee062b6946 100644
 +        // ngram-mod runs before the model drafter and its drafts reach the verify batch too.  A draft longer
 +        // than n_rs_seq is not a rollback target, so the server saves a host checkpoint of the recurrent state
 +        // before every such verify and restores + replays it on a partial accept: on 2-GPU Flash-Next that
-+        // turned a 15-token verify from 47.6 ms into 77.5 ms (FINDINGS 1498-1499).  Cover the ngram-mod draft
++        // turned a 15-token verify from 47.6 ms into 77.5 ms.  Cover the ngram-mod draft
 +        // up to the rollback depth bound of 15 (`--spec-draft-n-max` clamp, common.cpp); common_init_result caps
 +        // this share at the MoE verify band - 1 and below the ubatch before the context is created.  A wider
 +        // ngram-mod draft (band clamp off) still takes the checkpoint path.

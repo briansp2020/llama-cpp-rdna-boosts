@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 22 Dec 2026 17:08:11 -0800
-Subject: [PATCH 26/26] kv-region: windowed KV keeps the VRAM a slide releases
+Subject: [PATCH 22/22] kv-region: windowed KV keeps the VRAM a slide releases
  (slide credits)
 
 A slide flips the oldest units of the window device->host and maps the newest
@@ -23,7 +23,7 @@ Exactness (gfx1100, Qwen4-35B-A3B, --kv-window 8192, -c 24576 and 32768, stage
 verify on): 5/5 greedy replies byte-identical to the previous build, 44 host
 maps each.  Repro (256K, window 196608, 186K conversation, helper holding the
 remaining free VRAM, then grow past the window): before, grow_regions abort at
-208640 cells; after, the window grows.  The 4:35 PM shape without the helper
+208640 cells; after, the window grows.  Without the helper
 (192K conversation + concurrent 16K requests, grown to 223K): passes.
 ---
  ggml/src/ggml-cuda/ggml-cuda-vmm-region.cu | 43 ++++++++++++
@@ -113,10 +113,10 @@ index 5c3368b5d9..285db99850 100644
          std::lock_guard<std::mutex> lock(g_vmm_region_mtx);
          auto it = std::find(g_vmm_regions.begin(), g_vmm_regions.end(), r);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index ab1d3d2e09..375e73f6de 100644
+index 449c947c29..21af2b65c9 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -5811,29 +5811,73 @@ static int ggml_backend_cuda_kv_region_grow_cells(ggml_backend_buffer_t buffer,
+@@ -5827,29 +5827,73 @@ static int ggml_backend_cuda_kv_region_grow_cells(ggml_backend_buffer_t buffer,
          bool slid = false;
          size_t lead_max = 0;
          size_t dev_max  = 0;
@@ -196,7 +196,7 @@ index ab1d3d2e09..375e73f6de 100644
              for (int64_t st = 0; st < t.ne2; ++st) {
                  const size_t off = t.off + (size_t) st * t.nb2;
                  // never ask the driver for a byte past the reservation: a straddling request is refused, and
-@@ -5855,28 +5899,7 @@ static int ggml_backend_cuda_kv_region_grow_cells(ggml_backend_buffer_t buffer,
+@@ -5871,28 +5915,7 @@ static int ggml_backend_cuda_kv_region_grow_cells(ggml_backend_buffer_t buffer,
                      ggml_backend_cuda_kv_region_log("growth", ctx, ctx->vmm_region, off, used_up, why);
                      return -1;
                  }

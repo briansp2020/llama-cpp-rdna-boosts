@@ -54,6 +54,271 @@ tree equals `release.json.tree` on the strict path.  `beta/` is empty at r420 (t
 `archive/work/prefill-decode-arms/artifact-r382/` and is never applied — its campaign is
 `wip/prefill-decode-arms-v2/`; the Qwen4 candidate was promoted to `0301`).
 
+### 261224.011 amendment (r626, contributor PR #632, register @briansp2020): qwen4exp sparse-MTP draft KV window (`0014`)
+
+**What it carries.**  Contributor PR #632 (`@briansp2020`, base r618, folded on the r625 tree; submission archived under `archive/work/pr-632-qwen4exp-mtp-window-r618/`).  Qwen4exp's MTP draft attends sparsely by default (`LLAMA_MTP_SPARSE`, on), so `create_memory` builds a `llama_memory_hybrid_idx` (attention + indexer cache) that cannot be a draft KV window, and `graph_mtp` followed the same env switch.  Before this change `--spec-draft-kv-window auto|N` was silently ignored on that default path (no granted INFO, no declined WARN, draft cache stayed `-c` cells).  Now: when `llama_spec_draft_kv_cells()` grants a window, `create_memory` routes the MTP context to `create_memory_attn` (plain KV cache, dense draft attention, no indexer cache), logging one reroute INFO beside the ordinary window-geometry INFO; when the requested window is declined, the sparse hybrid-idx cache stays at full `-c` cells and the same declined WARN the plain path prints is logged under the same condition.  `graph_mtp` follows the memory type actually built (`dynamic_cast` of its memory context to `llama_memory_hybrid_idx_context`) instead of re-deciding from the env, so memory and graph cannot disagree.  `--spec-draft-kv-window 0` (default) is unchanged.  Also corrects the misleading `common/draft-reserve.cpp` comment: a separate `-md` qwen4exp MTP head does take a granted window too; the reserve still conservatively charges it the full `-c` cache.
+
+**Placement.**  No block added, renumbered or retired.  `0014` only: `src/models/qwen4exp.cpp` (include `llama-ext.h`, the `create_memory` MTP window branch + comment, the `graph_mtp` memory-type `dynamic_cast` + comment) and `common/draft-reserve.cpp` (comment only).  Block 0014's commit message records r626/PR #632; `ENVIRONMENT.md` §3/§17.2 document the qwen4exp window routing and the corrected separate-head/reserve wording; `scripts/gate-qwen4exp-mtp-window.sh` is gate 77; credit in `CONTRIBUTORS.md` (`register`).  No new env var, CLI option or define; closure 7 within ratchet 32 (unchanged), block syntax 63, rung reconciliation 0 unexplained / 0 moved / 0 new, hub churn 0, credit 0 debt, check 14 OK.
+
+**Adaptations found at review.**  (1) The qwen4exp routing is folded into block `0014` only (the rung that owns `graph_mtp`'s sparse branch and the draft-window plumbing), keeping the minimal chain and zero rung churn.  (2) Added `scripts/gate-qwen4exp-mtp-window.sh` (gate 77) because no existing gate reached this path: it pins the silent default, the granted reroute INFO/geometry INFO/no draft indexer cache/reserve cells, equality of text and exact acceptance with `LLAMA_MTP_SPARSE=0` + window, and both declined explicit-N and declined-auto WARN arms.  (3) Corrected `ENVIRONMENT.md` §17.2's "only an embedded MTP head: a separate MTP draft GGUF keeps its full cache" claim (verified false for a separate `-md` qwen4exp MTP head, which takes a granted window) and `common/draft-reserve.cpp`'s matching comment; the reserve's over-charge for a separate head is safe and unchanged.  (4) The submission's "logged in one INFO line" wording is corrected: the reroute prints one INFO and `create_memory_attn` prints the existing geometry INFO (two lines for a granted qwen4exp sparse window).
+
+**Evidence (Linux gfx1201 / ROCm 10.2, tree `fda7ab6baf6a329b3fc09a48bc8dd72a846dc201`, derived tip `e5dd868ca`; full record `benchmarks/2026-12-24-pr632-qwen4exp-mtp-window.md`).**  `scripts/gate-qwen4exp-mtp-window.sh` **PASS** on Qwen4-35B-A3B UD-IQ4_XS (1 GPU, `-c 8192 --kv-unified`, `--spec-draft-kv-window 1024`): default sparse hybrid-idx silent at window 0; granted arm logs the reroute + `draft cache 1536 of 8192 cells` INFO, no hybrid-idx memory and only the target indexer cache, reserve `kv cells 1536, MTP draft window`; `LLAMA_MTP_SPARSE=0` + window reads the same text `f798027a6384` and exact same acceptance `0.38571 (27/70)`; explicit N=8192 decline WARN keeps sparse (two indexer caches, full 8192 cells) and default text/acceptance `0.56897 (33/58)`; auto decline at `-c 67584 -np 2 --kv-unified` WARNs on the 65536-cell cap and keeps sparse/default text; GPU journal clean.  Larger arm at `-c 131072` (same model, 1 GPU, q8_0 KV, MTP-2, one 256-token greedy reply on `prose-rdna-boosts.txt`): default/declined draft KV `136.00 + 17.00 = 153.0 MiB`, granted/sparse-off `1.59 MiB` (1536 cells), device free VRAM +214 MiB, all arms text `d6e28ed56682`; default/declined acceptance `0.77000 (154/200)`, granted/sparse-off `0.54959 (133/242)` (window below depth costs acceptance as documented, and the granted arm equals sparse-off+window exactly).  A separate `-md` qwen4exp Q4_K_M head arm also logs the granted reroute + window line (the `ENVIRONMENT.md` correction).  Submitter's 7900 XTX ROCm 10.1 VRAM saving (21,953 -> 21,675 MiB) reproduces in mechanism/direction with a smaller host-shape delta; their arms remain theirs.  Full validation record: `WORKLOG.md` 261224.011.
+
+### 261224.009 amendment (r625, contributor PR #630, register @briansp2020): gfx1100 Q8_0 verify-width rows per block and dense row concat (`0000` + `0003`)
+
+**What it carries.**  Contributor PR #630 (`@briansp2020`, base r612, folded on the r624 tree; submission archived under
+`archive/work/pr-630-gfx1100-q8-verify-r618/`).  Two gfx1100 (RDNA3_0) launch-shape items at the MTP verify width
+(2..4 tokens), both bit-identical by construction:
+1. `mmvq-rdna-params.cuh`'s `calc_rows_per_block_weight()` gives an RDNA3_0 `Q8_0` weight 2 rows per block in the 8-warp
+   block and 1 row in the one-warp `small_m` block for `ncols_dst` 2..8 (`GGML_MMVQ_RDNA3_Q8_0_RPB_WIDE` /
+   `_RPB_NARROW`, build-time knobs), and the launcher's short-weight one-row fallback starts at
+   `GGML_MMVQ_RDNA3_Q8_0_MIN_BLOCKS` (256 blocks = 512 rows) instead of the RDNA4 512; every other type keeps the shared
+   floor.  Each row keeps its own dot product, K order and warp reduction.
+2. The verify-width dense row concat (`ggml_cuda_mul_mat_row_concat_try_fuse`, `mmvq.cu`) also takes RDNA3_0 `Q8_0`: a
+   group whose matmuls share the type, K, row stride and row count, and whose segments each take the concatenated
+   launch's `small_m` and rows-per-block, runs as one ksplit launch (every row keeps its own unchanged dot product); a
+   group whose concatenated grid lands in gfx1100's second dispatch-stall band `[2*slots-32, 2*slots]` (which
+   `ggml_cuda_rdna3_wave_stall_pad` does not pad) is left as two launches.  The existing
+   `GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY` switch gates it and `GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_Q8=0` restores the
+   pre-change RDNA3_0 launch.  The `GGML_CUDA_GDN_EPI_LOG` `row_concat_verify:` census covers the new arm and
+   `GGML_CUDA_MMVQ_RDNA3_TWO_ROWS_TRACE=1` already prints `MMVQ_RDNA3_WEIGHT_RPB` for the rows-per-block rule.
+
+**Placement.**  No block added, renumbered or retired.  Block `0000`: `mmvq.cu`'s `GGML_MMVQ_RDNA3_Q8_0_MIN_BLOCKS`
+define (used only by the launcher and the matcher in this TU), the launcher `min_blocks_w`, the verify row-concat
+matcher/branch/`static_assert`, and the comment.  Block `0003`: `mmvq-rdna-params.cuh`'s `GGML_MMVQ_RDNA3_Q8_0_RPB_WIDE`
+/ `_RPB_NARROW` macros and the `calc_rows_per_block_weight()` Q8_0 arm.  Both block commit messages record r625/PR #630;
+`DIAGNOSTIC.md` §7.4/§64 documents the widened switch scopes; credit in `CONTRIBUTORS.md` (`register`).  No new env
+var or CLI option; three new build-time `#define`s.
+
+**Adaptations found at review.**  (1) The RDNA3_0 verify concat is also gated by
+`GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_Q8`, so `_Q8=0` really restores the pre-change RDNA3_0 launch (the submission used
+only `_VERIFY`, which would have contradicted that switch's documented "the Q8_0 arm" semantics on RDNA3_0).
+(2) `GGML_MMVQ_RDNA3_Q8_0_MIN_BLOCKS` was moved into block `0000`'s `mmvq.cu` (it is used only there; block `0003`
+keeps the rows-per-block macros), so block closure stays at 7 instead of gaining a block-0000 -> block-0003 DEFINE
+inversion.  (3) No new gate script: the width probe, server greedy text, and the two censuses are the oracles.
+
+**Evidence (Linux gfx1100 / ROCm 10.2, box `fingon`, RX 7900 XTX; tree
+`2e191d7f32c50f0ad812cac19b8fbf1d11ec0d93`, derived tip `964b6842a`; full record
+`archive/work/pr-630-gfx1100-q8-verify-r618/logs/` and `benchmarks/2026-12-24-pr630-gfx1100-q8-verify.md`).**
+Exactness: `test-logits-width-probe` P=2048 ub=512 on Qwen4-35B-A3B UD-Q4_K_XL and Q4_K_M reads the same 16-row
+hash table as r624 (PASS, every `maxdiff_vs_W8=0`); server MTP-2 1024-token text/acceptance identical to r624 and to
+the submission's hashes (`a73ba20d92e3` 381/568 sky, `abe86d7d5261` 397/554 hash table); MTP-3 and plain decode
+256-token texts identical (`9f1fc78fb47b` / `c11aa2598c46`); 0 GPU faults in every arm.  Census: default
+`row_concat_verify: q8_0 rows 512 512 tokens 2` and `MMVQ_RDNA3_WEIGHT_RPB type=q8_0 ... rpb=2`;
+`GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_Q8=0` suppresses the `row_concat_verify:` line and leaves the probe hash unchanged.
+Performance (12 interleaved loads S/C/Q, Qwen4-35B-A3B UD-Q4_K_XL server MTP-2 greedy 256-token replies, pins
+`ROCBLAS_USE_HIPBLASLT=0 MOE_EXPERT_HEATMAP=load`): median t/s S (r624) / C (0001 only) / Q (both) = sky
+202.0 / 205.45 / 207.6 (**+1.7 % / +2.8 %**, 0002 adds +1.0 %), hash table 195.3 / 198.55 / 200.25
+(**+1.7 % / +2.5 %**, 0002 adds +0.9 %); every C and Q load read above every S load.  The submission's +2.5/+3.2 %
+and +2.0/+2.9 % on ROCm 10.1 reproduce in direction and magnitude.  MTP-3 sky/hash 184.6 -> 192.5 / 184.4 -> 193.5
+(+4.3 / +4.9 %); plain decode flat within load-to-load spread (139.6/139.6 vs 138.8/138.0 mean, T=1 is outside the
+changed path).  Contributor's ROCm 10.1 arms remain theirs.
+
+**Gates / records.**  `validate-set.sh` PASS (strict 21/21, tree `2e191d7f32c50f0ad812cac19b8fbf1d11ec0d93`, closure 7
+within ratchet 32, syntax 63, rung 0 unexplained / 0 moved / 3 new defines, hub churn 0, credit 0 debt, check 14 OK);
+whole-set `all` build rc 0; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `check-credit.sh` PASS;
+`check-offline-tests.sh` PASS; `gate-prefill-logits.sh` 0.000000 / 100.000 %; `gate-spec-purity.sh --no-probe
+--no-four-axis` PASS (q8_0 `7faa30b876f7`, bf16 `9fde951db8b9`); `gate-spec-gdn-split.sh` PASS;
+`gate-spec-hybrid-arbiter.sh` PASS 12/12; `gate-mtp-dev-rows.sh` PASS (`ef279d67a708`, 84/126);
+`gate-moe-residency-repro.sh --quick` PASS (4/4 `86b796d314e3`, rows-host 4/4, evictions 9156, acceptance 0.68836);
+`gate-spec-ckpt-device.sh` PASS (18/5, host/device same text/drafts); coherence 4B `7e6229b260f6` on 1 GPU and
+3-GPU tensor; MTP four-axis Protocol A on Qwen3.6-35B-A3B UD-Q4_K_M 1 GPU (`-n 3000`, draft-mtp n3, pins)
+`none == draft-mtp` all axes (R `9416 9fb18591ceb1`, P `5678 3a40aac83d3b`, C `12771 f8763d74aa88`, K `2173
+b99f18798b64`; acceptance 0.80227 / 0.75637 / 0.88649 / 0.98148); `llama-batched-bench -npp 16 -ntg 32 -npl 1,4,8`
+on Qwen3.8-27B Q8_0 3-GPU tensor rc 0 (TG 37.59 / 136.63 / 242.24 t/s); cross-arch carrier builds rc 0 on gfx1100
+(`fingon`, coherence 9B `116 chars sha=0fcee4c7c9cb`) and gfx1151 (`halo`, coherence 4B `111 chars sha=7e6229b260f6`);
+GPU journal clean since 09:05; `gate-optional-build.sh` SKIP.
+
+### 261224.007 amendment (r624, contributor PR #626, register @briansp2020): ngram-mod drafts up to the 15-token rollback bound share the target's recurrent rollback window (`0014`)
+
+**What it carries.**  Contributor PR #626 (`@briansp2020`, base r612, folded on the r623 tree; submission archived under `archive/work/pr-626-ngram-mod-rollback-r618/`).  `common_params_speculative::need_n_rs_seq()` is split into `n_rs_seq_model()` (the model drafter's depth) and, when `COMMON_SPECULATIVE_TYPE_NGRAM_MOD` is enabled, the ngram-mod share `clamp(ngram_mod.n_max, 0, 15)` (`LLAMA_SPEC_NGRAM_MOD_RS_SHARE=0` kill switch restores the model-drafter-only depth; default ON), returned as the larger with or without a model drafter in the chain.  `common_init_result` caps the share before context creation at `min(n_ubatch_eff - 2, moe_band - 1)` (the `split_equal` `n_rs_seq + 1` tail rule; `n_batch`/`n_ctx`/`n_ubatch` mirror `llama_context`) and drops it back to `n_rs_seq_model()` when `min(ngram_mod.n_min, ngram_mod.n_max)` exceeds the cap (dense or slab-declined config with default `n_min` 48 keeps the old depth; band-clamped MoE configs and user-narrowed `n_max <= 15` grant it).  The model drafter's own `n_max` is never lowered and draft contexts keep `n_rs_seq = 0`.  A `-lv 4` line names the raise (`common_init_result: ngram-mod rollback window n_rs_seq A -> B (MoE verify band N, ubatch U; ...)`); the `LLAMA_NGRAM_V2_REPLAY` log now reports `n_rs_seq_model()` as the model-drafter depth.
+
+**Placement.**  No block added, renumbered or retired.  `0014` only: `common/common.h` (`n_rs_seq_model()`/`need_n_rs_seq()`), `common/common.cpp` (the `common_init_result` cap + log, the `LLAMA_NGRAM_V2_REPLAY` log), `tests/test-spec-type-exclusion.cpp` (predicate assertions, offline).  Block 0014's commit message records r624/PR #626; `DIAGNOSTIC.md` §3 / `ENVIRONMENT.md` §3 document the kill switch and cost; credit in `CONTRIBUTORS.md` (`register`).  Closure 7 within ratchet 32 (unchanged rows; pre-existing), block syntax 63, rung reconciliation 0 unexplained / 0 moved / 1 new env (`LLAMA_SPEC_NGRAM_MOD_RS_SHARE`), hub-header churn 1 code header `common/common.h` (86 objects, real code change), credit 0 debt, check 14 OK.
+
+**Adaptations found at review.**  (1) Extended the share to `--spec-type ngram-mod` with no model drafter (the submission put it inside the `needs_rs_seq` branch and used raw default `draft.n_max` as the drop-back baseline, which would have set `n_rs_seq = 3` on an ngram-mod-only config when the share was dropped); (2) added the `LLAMA_SPEC_NGRAM_MOD_RS_SHARE=0` kill switch per the default-on policy; (3) mirrored `llama_context`'s `n_batch`/`n_ctx`/`n_ubatch` clamp in the cap; (4) added the predicate assertions to block 0014's existing offline test and the `-lv 4` window line; (5) fixed the `LLAMA_NGRAM_V2_REPLAY` log's model-drafter depth.  No new gate script (existing spec gates + the offline test are the oracle).
+
+**Evidence (Linux gfx1201 / ROCm 10.2, tree `95bc61362b25be8df27f7e9de50dc9046c5c452d`, derived tip `aedaa5fce`; full record `benchmarks/2026-12-24-pr626-ngram-mod-rollback.md`).**  `validate-set.sh` PASS (strict 21/21, tree match, closure 7 within ratchet 32, syntax 63, rung 0 unexplained / 0 moved / 1 new env, hub churn 1 code header, credit 0 debt, check 14 OK); whole-set `all` build rc 0; `test-spec-type-exclusion` PASS; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `check-offline-tests.sh` PASS; canonical `gate-prefill-logits.sh` 0.000000 / 100.000 %; `gate-spec-gdn-split.sh` PASS; `gate-spec-purity.sh --no-probe --no-four-axis` PASS; `gate-spec-hybrid-arbiter.sh` PASS; `gate-mtp-dev-rows.sh` PASS; `gate-moe-residency-repro.sh --quick` PASS; coherence 4B `7e6229b260f6` (1 GPU + 3-GPU tensor); MTP four-axis Protocol A `none == draft-mtp` on all axes; `llama-batched-bench -npl 1,4,8` rc 0; cross-arch carrier builds/coherence gfx1100 (`fingon`) and gfx1151 (`halo`); GPU journal clean.  Measured on Flash-Next GSQ-RCO-IQ3_S 2x R9700 `-sm tensor --n-cpu-moe 48 --host-experts pool -np 4` MTP n3 + ngram-mod: recall 141.92 (kill switch) -> 168.47 t/s (+18.7 %), one text `7937fa9e814c`; aggregate kill -> default +3.8 % (85.11 -> 89.42 t/s); ngram-mod alone recall 214.51 -> 236.02 t/s (+10.0 %), one text, checkpoint restore 1 -> 0; code-python near-tie moves (`0093495042a3` -> `de7d0f0c4385`, `GREEDY-PURITY.md` §129), other 4 prompts identical; `RS_SHARE=0` restores stock depth 3 and stock text; state 491.62 -> 615.62 MiB at 4 slots (depth 3 -> 15).  Submitter's IQ4_XS model was removed before reproduction; their 83.5 -> 97.3 t/s 5-prompt win remains theirs.
+
+### 261224.005 amendment (r623, contributor PR #624, register @zhq445078388): script-balanced multilingual `--spec-draft-mtp-vocab` subset (`0012` + `0013` + `0017` + `0019`)
+
+**What it carries.**  Contributor PR #624 (`@zhq445078388`, base r617, folded on the r622 tree; submission archived under
+`archive/work/pr-624-mtp-balanced-multilingual-draft-vocab-r617/`).  New pure planner `src/llama-mtp-vocab-plan.h`:
+on an untrimmed head the `--spec-draft-mtp-vocab N` subset is chosen by script bucket instead of a plain `id < N`
+prefix — CONTROL|USER_DEFINED tokens first (takes precedence over UNUSED), then byte/single-byte tokens, ordinary
+UNUSED skipped, then the remaining budget water-filled 50 % ASCII/Latin / 45 % CJK / 5 % other in ascending token-id
+order with slack redistribution; at most `N` sorted unique ids; a vocabulary with no CJK tokens or
+`LLAMA_MTP_VOCAB_BALANCED=0` degrades to the exact legacy `{id < n_keep} U special` set.  `LLAMA_MTP_VOCAB_BALANCED`
+defaults to 1 when `N > 0` (kill switch `=0` restores the legacy prefix); the `d2t`-trimmed arm is unchanged and never
+balanced.  The subset cache is keyed by `(n_keep, balanced, buft)`, the d2t arm reads only its `n_keep` mapped
+entries, and scattered row copies above 8 runs gather through one `ggml_backend_tensor_get_n` call.
+
+**Placement.**  No block added, renumbered or retired.  `0012`: `src/llama-mtp-vocab-plan.h` and the
+`src/llama-model.cpp` hunks (`mtp_draft_vocab_get`: plan wiring, cache key, batched gather, d2t read, census mode
+text); `0013`: `tests/test-mtp-draft-vocab.cpp` (balanced + legacy arms) and NEW model-free
+`tests/test-mtp-vocab-plan.cpp` + its ctest registration in `tests/CMakeLists.txt`; `0017`: `common/arg.cpp` help text;
+`0019`: regenerated `tools/cli/README.md` + `tools/server/README.md`.  Block commit messages record r623/PR #624;
+`DIAGNOSTIC.md` §3 and `ENVIRONMENT.md` §3 document the kill switch and the balanced/legacy tradeoff; credit in
+`CONTRIBUTORS.md` (`register`).  Closure 7 within ratchet 32 (unchanged symbol edges; `free_fn` pre-existing), block
+syntax 63, rung reconciliation 0 unexplained / 0 moved / 1 new env (`LLAMA_MTP_VOCAB_BALANCED`), hub-header churn 0,
+credit 0 debt, check 14 OK.
+
+**Adaptations found at review.**  (1) Dropped the submission's two comment-only edits to hub headers `include/llama.h`
+and `common/common.h`: `check-hub-header-churn.py` (validate-set check 13) fails a cosmetic hub-header change; the
+current behaviour is documented in the repo docs and the planner header instead.  (2) Added the offline
+`tests/test-mtp-vocab-plan.cpp` (the PR had a standalone MSVC planner test that was not shipped) so the legacy
+oracle, 50/45/5 water-fill, cap, special/unused precedence, no-CJK degradation and UTF-8 classifier are graded in
+ctest; `test-mtp-draft-vocab` still grades the model-level membership/switch arms in both modes.
+
+**Evidence (Linux gfx1201 / ROCm 10.2, tree `099216eaa4720b28f0ccb8eb922aa979c7df0688`, derived tip `197522eae`; full
+record `benchmarks/2026-12-24-pr624-mtp-balanced-vocab.md`).**  `validate-set.sh` PASS (strict 21/21, tree match,
+closure 7 within ratchet 32, syntax 63, rung 0 unexplained / 0 moved / 1 new env, hub churn 0, credit 0 debt, check 14
+OK); whole-set `all` build rc 0; `test-mtp-vocab-plan` PASS; `test-mtp-draft-vocab` PASS (58 OK rows, both modes);
+`check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `check-offline-tests.sh` PASS (4 environment-exempt);
+canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; `gate-spec-purity.sh --no-probe --no-four-axis` PASS
+(q8_0 `7faa30b876f7`, bf16 `9fde951db8b9`); `gate-mtp-dev-rows.sh` PASS (`ef279d67a708`, acceptance 84/126);
+`gate-moe-residency-repro.sh --quick` PASS (claim 4/4 `86b796d314e3`, rows-host 4/4, evictions 9148, acceptance
+0.68836); MTP four-axis Protocol A on Qwen3.6-35B-A3B UD-Q4_K_M 1 GPU (`-n 3000`, `draft-mtp n3`) `none == draft-mtp`
+all axes (R `9416 9fb18591ceb1`, P `5678 3a40aac83d3b`, C `12771 f8763d74aa88`, K `2173 b99f18798b64`);
+`llama-batched-bench -npp 16 -ntg 32 -npl 1,4,8` on 3-GPU 27B Q8_0 rc 0 (TG 31.93 / 137.61 / 235.54 t/s);
+coherence 4B `111 chars sha=7e6229b260f6` (1 GPU + 3-GPU tensor); cross-arch carrier build + `test-mtp-vocab-plan`
+PASS on gfx1100 (`fingon`, 9B `116 chars sha=0fcee4c7c9cb`) and gfx1151 (`halo`, 4B `111 chars sha=7e6229b260f6`);
+GPU journal clean; `gate-optional-build.sh` SKIP.  On the Qwen3.8 tokenizer at `N = 98,304` the balanced arm fixes the
+Chinese fallback (0/52 OOV vs 18/52 legacy; 59.2 vs 54.8/54.6 t/s, +8.4 % vs full) with identical greedy text, at a
+measured English/code cost (5.1 % OOV vs 0.0 % legacy; 0.494 vs 0.531 acceptance; at `N = 65,536` the prose last-64
+trips the fallback where legacy does not — the `LLAMA_MTP_VOCAB_BALANCED=0` arm is the legacy prefix).
+
+### 261224.002 amendment (r622, contributor PR #623, register @zhq445078388): decode graph-cache retention, M4-D device h ping-pong and exact greedy device argmax (`0001` + `0013` + `0016`)
+
+**What it carries.**  Contributor PR #623 (`@zhq445078388`, base r617, folded on the r621 tree; submission archived under
+`archive/work/pr-623-mtp-graph-retention-device-h-greedy-argmax-r617/`).  (1) **Decode graph-cache retention**
+(`graph-cache-lru.h`, `graph.cuh`, `ggml-cuda.cu`): replay compares the node header without the
+`ggml_backend_buffer*` handle while still comparing each node's buffer type/usage/nullness (`prop_bufs`), the
+structural graph key mixes every node/source geometry and data pointer (`GGML_CUDA_GRAPH_KEY_SHAPE`), the graph map
+is capped at 256 entries with least-recently-used eviction (`GGML_CUDA_GRAPH_MAX_ENTRIES`), a plain `cudaFree` bumps
+the graph memory generation, and the multi-token width test runs before the key walk.  Kill switches
+`GGML_CUDA_GRAPH_IGNORE_BUFFER=0`, `GGML_CUDA_GRAPH_KEY_SHAPE=0` and `GGML_CUDA_GRAPH_MAX_ENTRIES`.  (2) **M4-D
+device-resident 2-slot `h_nextn` ping-pong**: the MTP draft context keeps `[n_embd_nextn, 2*n_seq_max]` F32 in the
+draft output device's buffer (MIRRORED per simple device under `-sm tensor`) and chains step i's `SET_ROWS` write to
+slot `i & 1` with step i+1's read of that row; `mtp_draft_dev_h_devices_compatible()` accepts equal Meta wrappers,
+and `LLAMA_MTP_DRAFT_DEV_H=0` restores the host round-trip.  (3) **MTP-CHAIN Phase 1 exact greedy device argmax**:
+`mtp-greedy.cu`/`.cuh` scans the draft logits once and writes the exact lowest-id argmax plus NaN/+Inf poison to
+mapped pinned host memory (one lane per simple device on `-sm tensor`, host merge with the same tie-break), with
+`LLAMA_MTP_DEV_GREEDY=0` restoring the top-k(10) backend sample path; views, non-contiguous/multi-row logits and
+poisoned maxima fall back to host raw-logits greedy, and `p_min > 0`, `temp > 0`, probabilistic drafting
+(`result_q`), shared-memory/chained-head MTP and suppress tokens keep the existing sampler.  New pure helper header
+`src/llama-mtp-helpers.h` and offline `tests/test-mtp-helpers.cpp` (also covers the LRU policy).
+
+**Placement.**  No block added, renumbered or retired.  `0001`: `graph-cache-lru.h` and `graph.cuh`; `0013`:
+`common/speculative.cpp`, `mtp-greedy.{cu,cuh}`, `llama-mtp-helpers.h`, the MTP `llama-context.{cpp,h}` /
+`llama-graph.{cpp,h}` / `llama-ext.h` hunks, `tests/CMakeLists.txt` and `tests/test-mtp-helpers.cpp`; `0016`:
+`ggml-cuda.cu` (graph retention hunks and the greedy kernel's include/proc-address exposure).  Block commit messages
+record r622/PR #623; `DIAGNOSTIC.md` §3/§7.4 and `ENVIRONMENT.md` §3/§7.4 carry the rows.  Closure 6 within ratchet
+32 (pre-existing 4 + the new `free_fn` field-name collision against block 0016), block syntax 63, rung reconciliation
+0 unexplained / 0 moved / 6 new envs, hub churn 1 code header (`src/llama-graph.h` 115 tokens, 39 objects), credit
+0 debt, check 14 OK.
+
+**Adaptations found at review.**  The M4-D allocation log line was renamed from `M4-D draft ping-pong h_nextn buffer
+size` to `M4-D draft ping-pong buffer size` because the substring `h_nextn buffer size` made
+`scripts/gate-mtp-dev-rows.sh`'s host arm read the draft ping-pong buffer as the target's `h_nextn` buffer (gate FAIL
+with `buffer allocated` on the host arm; fixed and re-verified).  The single-device fast-greedy path gained explicit
+`view_src`/contiguous/single-row guards to match the documented fallback, and the eligibility predicate uses
+`temp <= 0.0f` so a NaN temperature cannot take the fast path.  No behavioural change to the accepted mechanism.
+
+**Evidence (Linux gfx1201 / ROCm 10.2, tree `6cd9b357f7e30415dd4e595b8da8dc8bc50caa4a`, derived tip `527d029b7`;
+full record `benchmarks/2026-12-24-pr623-mtp-graph-retention.md`).**  `validate-set.sh` PASS (strict 21/21, tree
+match, closure 6 within ratchet 32, syntax 63, rung 0 unexplained / 0 moved / 6 new envs, hub churn 1 code header,
+credit 0 debt, check 14 OK); whole-set `all` build rc 0; `test-mtp-helpers` PASS; `check-shlib-symbols.sh` 16/16;
+`check-gen-docs.sh` OK; `check-offline-tests.sh` PASS (4 environment-exempt); canonical `gate-prefill-logits.sh`
+**0.000000 / 100.000 %**; `gate-meta-slot.sh` PASS (`568 chars sha=50ef4385ff0b`, non-vacuity `547 chars
+sha=a3165603391a`); `gate-mtp-dev-rows.sh` PASS (`ef279d67a708`, acceptance 84/126 both, buffer yes/no);
+`gate-graph-replay-width.sh` PASS (reach/kill switch/default untouched/pre-fill, faults clean); `gate-spec-purity.sh
+--no-probe --no-four-axis` PASS (q8_0 `7faa30b876f7`, bf16 `9fde951db8b9`); `gate-moe-residency-repro.sh --quick`
+PASS (claim 4/4 `86b796d314e3`, rows-host 4/4, evictions 9158, acceptance 0.68836); MTP four-axis Protocol A on
+Qwen3.6-35B-A3B UD-Q4_K_M 1 GPU (`-n 3000`, `draft-mtp n3`) `none == draft-mtp` all axes (R `9fb18591ceb1`, P
+`3a40aac83d3b`, C `f8763d74aa88`, K `b99f18798b64`); `llama-batched-bench -npp 16 -ntg 32 -npl 1,4,8` rc 0 (TG
+32.53 / 136.75 / 236.15 t/s); coherence Qwen3.5-4B Q8_0 n24 `111 chars sha=7e6229b260f6` on 1 GPU and 3-GPU
+`-sm tensor`; cross-arch carrier builds tree match and `test-mtp-helpers` PASS on gfx1100 (`fingon`, 9B coherence
+`116 chars sha=0fcee4c7c9cb`) and gfx1151 (`halo`, 4B coherence `111 chars sha=7e6229b260f6`); GPU journal clean;
+`gate-optional-build.sh` SKIP.  Text parity: default vs `LLAMA_MTP_DRAFT_DEV_H=0 LLAMA_MTP_DEV_GREEDY=0` is identical
+on Qwen3.5-4B (1/2/3 devices, `220 chars sha=6ff72e08d38b`), Qwen3.8-27B UD-Q4_K_XL (2-GPU layer `530 chars
+sha=28197357bdb6`, 3-GPU tensor `534 chars sha=7b54a1ae72b3`) and Flash-Next GSQ-RCO-IQ3_S + shared Q4_K_M MTP
+(3-GPU tensor `89 chars sha=b564304f8c3d`, acceptance 4/7 both); `--spec-draft-mtp-vocab 4096` keeps the path active
+with identical acceptance 23/24; `p_min 0.5` disables it with identical acceptance 23/24.  The submission's Windows
+11 / 2x R9700 throughput arms (draft median -11.86 %, `dur_g/call` -4.49 % on -sm tensor) remain theirs; local
+Linux llama-cli single-run A/B on 27B was flat within noise (2-GPU layer 53.8 vs 53.4 t/s, 3-GPU tensor 90.7 vs
+91.4 t/s) and no Windows-only WDDM poll behaviour is claimed as measured here.
+
+### 261224.001 amendment (r621): RDNA3.5 dense exact k-quant Q4_K/Q5_K/Q6_K INT8-WMMA, routed MXFP4 exact, and fused FFN activation/Q8_1 cache (`0006` + `0007` + `0012` + `0016`)
+
+**What it carries.**  Internal RDNA3.5 (`gfx1151`, `GGML_CUDA_CC_IS_RDNA3_5`) optimization pass; no external
+contribution, no new block, no renumbering.  (1) **Dense exact per-32 INT8-WMMA k-quant GEMM** on RDNA3.5:
+`mmb_kquant_i8_supported_mm` / `mmb_kquant_i8_enabled` / `mmb_kquant_i8_min_t`
+(`GGML_CUDA_MMB_KQUANT_I8` default ON, `GGML_CUDA_MMB_KQUANT_I8_MIN_T` default 128), `mmb_kquant_quant_act_kernel`
+(DS4 for Q4_K/Q5_K, D4 for Q6_K), `mmb_kquant_exact_gemm_kernel<QT>` and
+`mmb_dense_kquant_i8_launch[_t]`, wired into `ggml_cuda_mul_mat_mmb` / `ggml_cuda_mmb_supported_mm`; Q4_K/Q5_K
+read native k-quant blocks and use the gfx11 16-byte WMMA fragment.  **Q6_K is admitted only for `T <= 256`**:
+above 256 rows `ggml_cuda_should_use_mmq()` sends RDNA3_5 Q6_K to the higher-precision dequant + rocBLAS family,
+and the per-32 INT8 arithmetic there is a lossy family switch (measured mean KLD `0.003378` / same-top-p
+`96.814 %` on Q4_K_M at `-ub 2048`, below the 98 % default-on floor), so stock rocBLAS keeps the large-T Q6_K
+path and the default stays exact.  (2) **Routed MXFP4 exact INT8-WMMA**: `mmb_routed_exact_gemm_kernel` WTYPE 2
+(doubled-E2M1 LUT, per-32 E8M0 weight scales), `mmb_routed_exact_census_t` MXFP4 counters, and the RDNA3.5-only
+MXFP4 eligibility edits in `mmb_routed_weight_ok` / `ggml_cuda_mmb_supported_mmid` and the
+`mmb_routed_exact_gemm_launch` MXFP4 branch (existing `GGML_CUDA_MMB_ROUTED` switch; IQ4_NL/IQ4_XS unchanged on
+RDNA3).  (3) **Fused FFN activation**: `ffn_act_f32_kernel` / `ggml_cuda_ffn_act_f32` in `unary.cu`/`unary.cuh`
+(`GGML_CUDA_FFN_ACT_F32` default ON), `mmb_ffn_act_q8_1_kernel<DS4>` / `mmb_ffn_act_q8_1_impl` /
+`ggml_cuda_mmb_ffn_act_q8_1` in `mmb.cu`/`mmb.cuh` (`GGML_CUDA_MMB_FFN_ACT_Q8_1` default ON) which computes
+`SCALE -> TANH -> SCALE -> RELU -> SQR`, writes the downstream matmul's per-32 `Q8_1` cache and elides the F32
+output when that matmul is its sole data consumer, and the RDNA3.5-scoped `ggml_cuda_ffn_act_f32_try_fuse` matcher
+plus dispatcher hook in `ggml-cuda-try-fuse.cu`.  All new code is gated to RDNA3.5 at runtime; RDNA3_0/RDNA4 are
+out of scope (`TODO` #496).
+
+**Placement.**  `0006`: `mmb.cu` dense k-quant/routed MXFP4/FFN q8_1 kernels+predicates, `mmb.cuh` declaration,
+`unary.cu` `ffn_act_f32_kernel`/`ggml_cuda_ffn_act_f32`; `0007`: `unary.cuh` declaration; `0012`: the
+`mmb.cu` `mmb_routed_weight_ok`/`supported_mmid` MXFP4 eligibility and `mmb_routed_exact_gemm_launch` branch;
+`0016`: `ggml-cuda-try-fuse.cu` matcher + dispatcher hook (the file's last official toucher).  Block commit
+messages record r621 and the Q6_K cutoff finding; no block added, renumbered or retired.  Closure 4 within
+ratchet 32 (unchanged), block syntax 63, rung reconciliation 0 unexplained / 4 new env vars, hub churn 0, credit
+0 debt.
+
+**Evidence (Linux gfx1151 / ROCm 10.2, tree `8746dfea1a345ae7570a31962d75c3b7a3eabad2`, derived tip `e2a313ac7`;
+full record `benchmarks/2026-12-24-r621-gfx1151-nemochonk.md`).**  Same-build `llama-bench` A/B (`-b 2048 -ub 2048
+-p 512,2048 -n 128 -r 2`, pins `ROCBLAS_USE_HIPBLASLT=0 MOE_EXPERT_HEATMAP=load`): original MXFP4
+pp512/pp2048 940.88 -> **1046.78** (+11.3 %) / 1044.65 -> **1203.04** (+15.2 %), tg128 31.66 -> 31.79; Q4_K_M
+pp512/pp2048 894.83 -> **957.65** (+7.0 %) / 1016.97 -> **1113.85** (+9.5 %), tg128 41.35 -> 41.61.  Greedy
+default == all kill-switches off on original MXFP4 `847 chars sha=1d65b29149ae`, Q4_K_M `844 chars
+sha=9ee6d8649b13`, Q5_K_M `798 chars sha=b6b73e1f2ff6`, Q6_K `851 chars sha=7edaed14a553`.  Prefill-logit:
+canonical `Qwen3.8-27B-Q8_0` PASS `0.000654 / 98.833 %` (pre-existing base); original MXFP4 vs
+`GGML_CUDA_MMB_ROUTED=0` **-0.000000 / 100.000 %** (base PPL 6.4123), vs
+`GGML_CUDA_MMB_FFN_ACT_Q8_1=0 GGML_CUDA_FFN_ACT_F32=0` **-0.000000 / 100.000 %**; Q4_K_M vs
+`GGML_CUDA_MMB_KQUANT_I8=0` and vs the FFN pair off **-0.000012 / 100.000 %** each (base PPL 6.4721; this is the
+NemoChonk MoE gate's logit-file floor — identical arms read the same); `Qwen3.5-9B-Q6_K` at `-ub 256` vs
+`GGML_CUDA_MMB_KQUANT_I8=0` **0.000000 / 100.000 %** (base PPL 8.4679).  The same 9B Q6_K point at `-ub 2048`
+reads `0.001046 / 98.382 %` and Q4_K_M `-ub 2048` reads `0.003378 / 96.814 %` when Q6_K is NOT capped — the
+family-switch finding that set the `T <= 256` admission.  Validation: `validate-set.sh` PASS (strict 21/21, tree
+match, closure 4 within ratchet 32, syntax 63, rung 0 unexplained / 4 new, hub churn 0, credit 0 debt, check 14
+OK); whole-set `all` build rc 0; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `check-offline-tests.sh`
+PASS (4 environment-exempt); `check-windows-portability.sh` / `check-windows-paths.sh` / system-headers /
+macro-brace / tree-hygiene clean; `test-backend-ops -o MUL_MAT` **3268/3268**, `-o MUL_MAT_ID` **1793/1793**;
+`check-numeric-policy.py` OK (23 rows); GPU journal clean.  `gate-nemochonk-tensor-split.sh` (gate 74) is
+RDNA4/multi-RDNA4-only and not runnable on this single gfx1151 box; RDNA3_0/RDNA4 validation is `TODO` #496.
+Release `v20-6a72ead81-r621` prepared; record `WORKLOG.md` 261224.001; `INVARIANTS.md` r621.
+
+### 261223.032 amendment (r620, contributor PR #625, register @briansp2020): unified-KV solo compaction's already-compact fast path and restore-side derived-pool invalidation (`0012`)
+
+**What it carries.**  Contributor PR #625 (`@briansp2020`, base r618, folded on the r619 tree; submission archived under `archive/work/pr-625-kv-park-compact-r618/`).  `llama_kv_cells::seq_is_compact(seq_id, n)` checks in one pass over the cell arrays that cells `[0, n)` hold that sequence alone in strictly increasing position order (the layout `seq_compact()` produces); `llama_kv_cache::can_compact()` / `seq_compact()` return early on that layout and the hybrid indexer's `attn_idx_in_step()` compares the two caches' positions directly when both are compact (any other layout takes the existing `std::set` walks).  When both the attention and indexer caches are already compact the hybrid `seq_compact()` returns before `mem_idx_stale_set(-1, 0)` / `pool_invalidate_all()`: nothing moved, so the pool layout and derived indexer rows stay valid (the old code regrouped the pool and refilled each derived layer from row 0 once per request).  Because that launch-time drop also masked a restore, `llama_memory_hybrid_idx::state_read()` now calls `pool_invalidate_all()` itself whenever it rewrites cells.  No new env var, option or block; no arithmetic change.
+
+**Placement.**  Folded into block `0012` only (`src/llama-kv-cache.h`, `src/llama-kv-cells.h`, `src/llama-kv-park.cpp`, `src/llama-memory-hybrid-idx.cpp`); the block `0012` commit message records r620/PR #625 and the contributor credit is in `CONTRIBUTORS.md` (`register`).  No block added, renumbered or retired.
+
+**Evidence (Linux gfx1201 / ROCm 10.2, tree `bc115013eee541a90366949402e493a446d939e4`, derived tip `00a6b6401`; full record `benchmarks/2026-12-23-pr625-kv-park-compact-check.md`).**  Local gap A/B (old r619 tree vs the new tree; Qwen4-35B-A3B UD-Q4_K_XL, 2x R9700 `-sm tensor`, q8_0 KV, 125,928-token cached prefix + three 2,394-token extensions): `gap = TTFT - prompt_ms` mean **32.7 ms -> 21.4 ms** (runs 32.5/31.5/34.2 -> 21.5/21.1/21.7 ms; -11.3 ms / -34.6 %), prompt-eval time flat (562.3 -> 565.1 ms mean).  The submission's Flash-Next UD-IQ4_XS 2x R9700 gap 65/69 -> 24/23 ms at 128K and 119/118 -> 36/38 ms at 245K is theirs; the mechanism/direction reproduce here on a different model/shape.  Correctness: `gate-park-idle-slots.sh` PASS (post-concurrency compaction traced, all requests byte-identical); `gate-ckpt-reuse.sh` PASS (3/3 kept, A1-A4 identical); `gate-state-pipe.sh` PASS (7 arms, 5/5 cycles identical, banded 28 bands); canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; `gate-qsa-multiseq-purity.sh` **21/21**; `test-backend-ops -o INDEXER_FILL` **22/22**; `gate-host-pool.sh` **60/60**; `gate-stage-keepup.sh` PASS A-G (`set=468 served=468 declined=0`); `gate-sched-prefetch.sh` PASS; `gate-two-lane-prefill.sh` PASS 15/15; `gate-moe-promise.sh` PASS (`595 chars sha=c16ca3874bc2`); `gate-moe-residency-repro.sh --quick` PASS (claim 4/4 `86b796d314e3`, rows-host 4/4); `gate-spec-purity.sh --no-probe --no-four-axis` PASS (`7faa30b876f7` / `9fde951db8b9`); `gate-meta-slot.sh` PASS (`568 chars sha=50ef4385ff0b`); `gate-gather-mask.sh` 10/10; `gate-fusion-alias-copy.sh` PASS; `gate-host-expert-text.sh --quick` PASS (`337 chars sha=bed4f0c88454`); `test-backend-ops -o MUL_MAT_ID` **1793/1793**; whole-set `all` build rc 0; `validate-set.sh` PASS (strict 21/21, tree match, closure 4 within ratchet 32, rung 0 unexplained / 0 moved, hub churn 0, credit 0 debt, check 14 OK); `check-offline-tests.sh` PASS; `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `check-windows-portability.sh` / `check-windows-paths.sh` clean; `gate-optional-build.sh` SKIP; `build-containers.sh --check-module` covers all 11 image arches; coherence Qwen3.5-4B Q8_0 n24 `111 chars sha=7e6229b260f6` on 1 GPU and 3-GPU tensor; cross-arch carrier builds rc 0 on gfx1100 (`fingon`, 9B `116 chars sha=0fcee4c7c9cb`) and gfx1151 (`radiance`, 4B `111 chars sha=7e6229b260f6`); GPU journal clean.
+
+### 261223.030 amendment (r619, contributor PR #622, register @zhq445078388): prefill MoE up+gate split merge to unlock the backend pair fusion (`0012`)
+
+**What it carries.**  Contributor PR #622 (`@zhq445078388`, base r617, folded on the r618 tree; submission archived under `archive/work/pr-622-prefill-moe-up-gate-merge-r617/`).  New pure-C++ `ggml-sched-moe-merge-plan.h` decision table; `ggml_backend_sched_split_graph` merges a same-layer prefill `MUL_MAT_ID` up+gate pair that shares both activation input (`src1`) and routing ids (`src2`) with the split's first routed host-weight op, so the existing `ggml_cuda_mul_mat_q_pair_try_fuse` (`pair=`) fires under `-cmoe` on identity and staged/overflow tables.  `down` (different `src1`), a re-staged weight (PR #186), routing ids computed inside the split (issue #129) and a layer change still split.  The Meta `stage_input` form declines a ring slot already claimed by a pending entry in the same split (e.g. `GGML_SCHED_PIPELINE_BUFS=1`) and falls back to the copy path.  Default ON; `GGML_SCHED_PREFILL_MOE_MERGE=0` restores the exact legacy per-op prefill splitting (`DIAGNOSTIC.md` §2; exact row in `scripts/numeric-defaults.tsv`).
+
+**Placement and adaptation.**  No block added, renumbered or retired: all changes fold into block `0012` (`ggml/src/ggml-sched-moe-merge-plan.h`, `ggml/src/ggml-backend.cpp`, `ggml/src/ggml-backend-meta.cpp`, `tests/test-sched-moe-merge-plan.cpp` + `tests/CMakeLists.txt`).  **One slab arming defect was exposed by the merge and fixed in the same block:** the merged prefill graph on the Qwen3.6-35B-A3B Q4_K_M 2-device `-sm tensor` shape fits the existing narrow compute buffer, so no wide `work_alloc` re-placed a wide view and the stage region stayed cleared by the idle `set_stage_region()` call; `h2d_stage_buffer` refused the slot and `gate-stage-keepup` section G failed (`set=0`).  `ggml_cuda_slab_stage_set()` now re-derives the requested stage region on the narrow -> wide transition when `stage_region == 0`, so `llama_context` sees `slab_stage_region() > 0` and drops the narrow buffer; section G passes with `set=468 served=468 declined=0`.  The block `0012` commit message records r619/PR #622 and the contributor credit is in `CONTRIBUTORS.md` (`register`).
+
+**Evidence (Linux gfx1201 / ROCm 10.2, tree `2427045b597f715a356cdbf7bc5dad911cac6b92`, derived tip `56ec7dbf8`; full record `benchmarks/2026-12-23-pr622-prefill-moe-up-gate-merge.md`).**  Qwen4-35B-A3B UD-Q4_K_XL, `-cmoe -lme auto`, `-lv 4`: prefill reserve splits `120 -> 81` (-39, one per layer for the 40-layer model), `pair=39/0` in_place on the 1-GPU identity arm and `pair=0/39` staged at `MOE_EXPERT_CACHE_MIB=4096`; 2-device `-sm tensor` `pair=78/0` in_place and `pair=0/78` staged (also `GGML_SCHED_PIPELINE_BUFS=1` clean, `pair=0/78`); 2-device `-sm layer` staged `pair=0/39`; `GGML_SCHED_PREFILL_MOE_MERGE=0` restores `splits=120/42`, `pair=0/0`.  Greedy text identical across merge arms on every shape.  Prefill-logit A/B vs `GGML_SCHED_PREFILL_MOE_MERGE=0`: **0.000000 / 100.000 %** (base PPL 5.4640) on 1-GPU identity and `MOE_EXPERT_CACHE_MIB=4096` staged, and **0.000000 / 100.000 %** (base PPL 5.4290) on the 2-device `-sm tensor` point; non-vacuous (`pair=40/0` vs `0/0`, splits `82` vs `122`).  `llama-bench -p 1024 -n 64 -r 2` 1-GPU identity (Qwen4 Q4_K_XL `-ncmoe 40`) pp1024 ~4200 -> ~4325 t/s (+2-3 %), tg flat.  Canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; `test-sched-moe-merge-plan` PASS; `gate-host-pool.sh` **60/60** (`ref`/`dio`/`nodisk`/`fail`/`late`/`pinlate`/`pin0`/`tsplit`/`tsplitnosink` all `156 chars sha=83d058e8af9c`); `gate-stage-keepup.sh` PASS A-G (`set=468 served=468 declined=0`); `gate-sched-prefetch.sh` PASS; `gate-two-lane-prefill.sh` PASS 15/15; `gate-moe-promise.sh`, `gate-moe-residency-repro.sh --quick`, `gate-spec-purity.sh --no-probe --no-four-axis`, `gate-meta-slot.sh`, `gate-gather-mask.sh` 10/10, `gate-fusion-alias-copy.sh`, `gate-host-expert-text.sh --quick`, `test-backend-ops -o MUL_MAT_ID` 1793/1793 PASS; coherence 4B `111 chars sha=7e6229b260f6` (1/3 GPU); cross-arch carrier builds rc 0 on gfx1100 (`fingon`, 9B `116 chars sha=0fcee4c7c9cb`) and gfx1151 (`radiance`, 4B `111 chars sha=7e6229b260f6`), both `test-sched-moe-merge-plan` PASS; GPU journal clean.
+
 ### 261223.028 amendment (r618, contributor PR #617, register @zhq445078388): parallel qd=12 decode-miss NVMe waves and layer-batched sub-mirror inline repair (block `0012`)
 
 **What it carries.**  Contributor PR #617 (`@zhq445078388`, base r604 + #614, folded on the r617 tree).  `moe-expert-cache.cu` gains a parallel decode-miss wave engine over the existing `pf_read_pool`: when the eager decode path (`moe_cache_update_host`) or the sub-mirror inline-repair path has >= 2 unique disk-backed misses it prefetches up to `MOE_DECODE_MISS_QD` (default 12, clamped 1-16) with `g_mutex` released, filling drained L2 pool slots directly (`slot_state == 4`), reserved idle bounce-ring entries or portable `g_split_cold` slots while keeping at least one spare per ring.  Transport re-open/escalation is deferred while a wave is in flight (`g_decode_io_inflight` / `pool_transport_flush_pending_locked`), table identity and `g_tables_gen` are re-validated after every relock, cleanup is exception-safe (`decode_io_wave_guard_t` RAII with pre-reserved inflight keys), `moe_cache_forget_all()` waits out in-flight waves before teardown, and stream capture (`moe_stream_is_capturing`) or an active `MOE_HOST_POOL_FILL_FAULT` falls back to the serial stream-ordered path.  `devremap_submirror_repair_batch()` batches up to `MOE_DEVREMAP_MAX_JOBS` sibling tables of a layer through the same engine; the existing `MOE_EXPERT_CACHE_DEDUP` switch is reused unchanged.  New default-ON kill switch `MOE_DECODE_MISS_PARALLEL` (`=0` serial); tuning row `MOE_DECODE_MISS_QD` (default 12) (`DIAGNOSTIC.md` / `ENVIRONMENT.md` §1.2.1).  `-lv 4` teardown prints `parallel decode reads (qd=N): W waves, E experts, X MiB, Y ms (Z MiB/s)`.
@@ -5370,6 +5635,10 @@ block therefore also carries the removal of the compute-loop copy, unchanged fro
 block both adds and removes the same four `add_alloc_dep` lines; `DIAGNOSTIC.md` §49.
 
 ### `0014` — F6 · the streamed KV
+
+**r626 amendment (contributor PR #632, `@briansp2020`, register in `CONTRIBUTORS.md`) — the qwen4exp sparse-MTP draft KV window.**  A granted `--spec-draft-kv-window` routes qwen4exp's sparse-draft MTP context (`create_memory`) to the plain KV cache with dense draft attention (the indexer cache has no window), logging one reroute INFO beside the existing window-geometry INFO; a declined window keeps the sparse hybrid-idx cache at full `-c` cells and logs the same WARN; `graph_mtp` follows the memory type actually built via `dynamic_cast`.  `--spec-draft-kv-window 0` is unchanged.  `common/draft-reserve.cpp`'s comment corrected (a separate `-md` qwen4exp head also takes a granted window; the reserve still over-charges it conservatively).  `scripts/gate-qwen4exp-mtp-window.sh` is gate 77; records `ENVIRONMENT.md` §3/§17.2, `INVARIANTS.md` r626, `patches/README.md` 261224.011.
+
+**r624 amendment (contributor PR #626, `@briansp2020`, register in `CONTRIBUTORS.md`) — the ngram-mod rollback-window share.**  `need_n_rs_seq()` (here) now covers the ngram-mod draft length up to the 15-token rollback bound (with or without a model drafter; `LLAMA_SPEC_NGRAM_MOD_RS_SHARE=0` kill switch, default on), and `common_init_result` caps the share at the MoE verify band − 1 and below the ubatch, dropping it when ngram-mod drafts cannot be that short.  A covered ngram-mod draft takes the device `seq_rm` instead of the host checkpoint; the model drafter's `n_max` is never lowered and draft contexts keep `n_rs_seq = 0`.  `tests/test-spec-type-exclusion.cpp` covers the predicate; records `DIAGNOSTIC.md` §3, `INVARIANTS.md` r624, `GREEDY-PURITY.md` §129, `patches/README.md` 261224.007.
 
 **r587 amendment -- the stage fill moves off the HIP copy stream to a direct ROCr/HSA SDMA async copy (default on, `LLAMA_KV_STAGE_HSA=0` restores the HIP path).**  The overlapped KV stage (r421) issued its K/V fills with `cudaMemcpyAsync` on `cuda_ctx.copy_stream()` and ordered them with cross-stream HIP events.  On the 35B-A3B hybrid + DFlash2 shape that left the fill exposed: at 240K/`--kv-window 90112` the shipped stage read 58-62 t/s against 103.9 resident, with the copy census exposing ~73 % of the 29.4 ms/step fill.  Allowing CUDA graph capture did not help — once capture is made lossless (the first fill of a capture/chunk skipped its consumed wait; a capture-start fork event fixes it), `rocprofv3` shows HIP graph capture lowers each `cudaMemcpyAsync(H2D)` fill to a GPU `__amd_rocclr_copyBuffer` kernel on the compute streams (120 on stream 2 + 56 on stream 3 per generation at 70K/4K; a manual `hipGraphAddMemcpyNode1D` does the same), so the captured path serialises the copy on the GPU instead of overlapping it on SDMA.  On Linux HIP the fill now goes through `hsa_amd_memory_async_copy_on_engine` (K+V batched on one `hsa_signal_t` per slot, the previous reader ordered by host `cudaEventSynchronize` of its existing consumed event and the consumer host-waiting the signal before the FA launch; the GPU keeps executing already-queued compute).  The stage still declines graph capture, and on non-HIP/non-Linux builds or when the HSA agents/engine cannot be resolved the code logs one WARN and falls back to the pre-r587 HIP path.  `LLAMA_KV_STAGE_HSA=0` is the kill switch/A-B arm (`DIAGNOSTIC.md` §17.0).
 

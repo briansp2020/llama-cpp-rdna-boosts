@@ -1,45 +1,30 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 101c28bc376d8dd9a2b145512f8849ec0adfa13e Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 7 Dec 2026 14:34:11 -0800
-Subject: [PATCH 18/26] ggml-cuda: dense row concat at the MTP verify width
- (RDNA3_0, Q8_0)
+Subject: [PATCH 2/2] ggml-cuda: dense row concat at the MTP verify width on
+ gfx1100 (Q8_0)
 
-At an MTP verify width the shared-expert gate and up GEMVs of every layer, and the K and V GEMVs of every attention
-layer, ran as two back-to-back ksplit launches over the same activation (Qwen4-35B-A3B UD-Q4_K_XL: 2 x 512 rows, Q8_0,
-~50 pairs per verify step on gfx1100).  The dense row concat (ggml_cuda_mul_mat_row_concat_try_fuse) runs such a group
-as one launch with the rows appended, but only for one token.
+The verify-width dense row concat (ggml_cuda_mul_mat_row_concat_try_fuse, RDNA4 Q6_K / Q8_0 at 2..4 tokens) now
+also takes RDNA3_0 for Q8_0.  On Qwen4-35B-A3B that runs the shared-expert gate + up and the attention K + V of
+each layer as one launch each, about 50 fewer launches per verify step.
 
-It now takes 2..4 tokens on RDNA3_0 for Q8_0 when every matmul of the group has the same type, K, row stride and output
-shape (the launch writes every segment with its one column stride), and when every segment's own launch would take the
-concatenated launch's configuration: small_m and the rows per block from the verify-width rule of the ksplit dispatch
-(rows per block from nwarps at T, one row per block when the rows are not a multiple of it or fill fewer than
-GGML_MMVQ_RDNA3_Q8_0_MIN_BLOCKS blocks).  The launch is the row_cat instance of mul_mat_vec_q_ksplit at T columns: each
-block runs one segment's rows with that segment's weight and output, every row its unchanged dot product, so the grid is
-the two launches' grids together (unlike a gate/up merge inside each block, no underfill).  A verify-width row concat the
-switch cannot launch aborts instead of falling through to the plain launch.  No GDN epilogue on this path at T > 1.
+The RDNA3_0 case requires every matmul of the group to have the same type, K, row count and row stride, and every
+segment's own launch to take the concatenated launch's configuration: small_m, and the rows per block of the
+verify-width ksplit rule (including its one-row fallback for short weights).  Each block then runs one segment's
+rows with that segment's weight and output, every row its unchanged dot product, so the logits do not change.  A
+concatenated grid that would land in gfx1100's second dispatch-stall band (the last 32 waves below two full loads,
+which ggml_cuda_rdna3_wave_stall_pad does not pad) is left as two launches.
 
-GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY=0: one token only, as before.
-
-A concatenated grid that would land in gfx1100's second (unpadded) dispatch-stall band declines; a static_assert pins the
-launcher's rows-per-block fallback the matcher mirrors.
-
-gfx1100, Qwen4-35B-A3B UD-Q4_K_XL server, same binary on vs off: the verify row concat runs 50 times per verify step
-(5.3 us each, for two launches of ~3.3 us), launches 119,664 -> 113,914, kernel time -1.0 %; width probes (UD, Q4_K_M,
-W 1..8), MTP-2 / MTP-3 1K-token greedy and acceptance, depth2, Q4_K_M / Qwen3.6 plain identical, 0 faults; MTP-2 sky
-+2.3 %, hash table +1.1 %.
-
-At the r604 rebase: on top of the release's RDNA4 Q6_K / Q8_0 verify concat (PR #607, r601), the matcher takes
-RDNA3_0 Q8_0 as a second case (verify_rdna3, the same GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY switch) and the launch and
-host check are the release's.
+GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY=0 turns it off, as for RDNA4.
 ---
  ggml/src/ggml-cuda/mmvq.cu | 41 +++++++++++++++++++++++++++++++++++---
  1 file changed, 38 insertions(+), 3 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 2991a5526e..c766012406 100644
+index 466537ff6f..5b9270b43f 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1688,7 +1688,7 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1499,7 +1499,7 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
      }
  
      if (fusion.cat_dst[0] != nullptr) {
@@ -48,12 +33,12 @@ index 2991a5526e..c766012406 100644
          // every segment has the launch's launch configuration, each row its own unchanged dot product
          if constexpr ((type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q6_K) && c_ncols_dst >= 2 && c_ncols_dst <= 4 && !small_k && !halve_iters) {
              GGML_ASSERT(!has_fusion && fusion.cat2_k < 0);
-@@ -3782,14 +3782,18 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3531,14 +3531,18 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
      static const bool on_verify_q8 = [] { const char * e = getenv("GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_Q8"); return e == nullptr || atoi(e) != 0; }();
      const bool verify_rdna4 = T > 1 && T <= 4 && on_verify && table_id == MMVQ_PARAMETERS_RDNA4 &&
          (node->src[0]->type == GGML_TYPE_Q6_K || (on_verify_q8 && node->src[0]->type == GGML_TYPE_Q8_0));
 -    if (T > 1 && !verify_rdna4) {
-+    // ours: RDNA3_0, Q8_0 only, every matmul of the group the same type, K, row stride and output shape (one column
++    // RDNA3_0: Q8_0 only, every matmul of the group the same type, K, row stride and output shape (one column
 +    // stride for the launch)
 +    const bool verify_rdna3 = T > 1 && T <= 4 && on_verify && table_id == MMVQ_PARAMETERS_RDNA3_0 &&
 +        node->src[0]->type == GGML_TYPE_Q8_0;
@@ -69,7 +54,7 @@ index 2991a5526e..c766012406 100644
              return false;
          }
          const bool same  = t->src[0]->type == node->src[0]->type;
-@@ -3891,6 +3895,37 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -3640,6 +3644,37 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
          if (all_small) {
              return 0;
          }
