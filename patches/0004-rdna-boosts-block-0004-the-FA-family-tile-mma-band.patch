@@ -1,4 +1,4 @@
-From 67339c14845324cb1406b17554820cb6fc0c110d Mon Sep 17 00:00:00 2001
+From 3d3b6330bd1fb05409f4702aace180b473205f34 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:46 -0600
 Subject: [PATCH 04/20] rdna-boosts: block 0004: the FA family: tile/mma/band,
@@ -2340,10 +2340,10 @@ r553 (contributor PR #554, @katalystnord, register in CONTRIBUTORS.md): RDNA4 GQ
  create mode 100644 src/llama-kv-mask.cpp
 
 diff --git a/ggml/CMakeLists.txt b/ggml/CMakeLists.txt
-index 3fd6e44ef..6ffcaac6d 100644
+index 421452dc0..821815597 100644
 --- a/ggml/CMakeLists.txt
 +++ b/ggml/CMakeLists.txt
-@@ -210,7 +210,15 @@ option(GGML_CUDA_NO_PEER_COPY               "ggml: do not use peer to peer copie
+@@ -211,7 +211,15 @@ option(GGML_CUDA_NO_PEER_COPY               "ggml: do not use peer to peer copie
  option(GGML_CUDA_NO_VMM                     "ggml: do not try to use CUDA VMM"                OFF)
  option(GGML_CUDA_FA                         "ggml: compile ggml FlashAttention CUDA kernels"  ON)
  option(GGML_CUDA_FA_ALL_QUANTS              "ggml: compile all quants for FlashAttention"     OFF)

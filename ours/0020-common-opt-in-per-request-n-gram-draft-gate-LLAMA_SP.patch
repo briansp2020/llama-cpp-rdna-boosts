@@ -1,0 +1,330 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Thu, 17 Dec 2026 16:51:44 +0000
+Subject: [PATCH 20/26] common: opt-in per-request n-gram draft gate
+ (LLAMA_SPEC_NGRAM_GATE) and draft step log (LLAMA_SPEC_STEPLOG)
+
+LLAMA_SPEC_NGRAM_GATE=1 verifies an ngram-mod draft only while it has been beating
+the model drafter for this request: each draft is scored as tokens per verify time
+against the measured MTP rate, with an EMA and a two-strike close.  Skipped drafts
+are scored against the tokens generated afterwards, so the gate reopens without
+paying a verify.  Active only while a single sequence is drafting.
+
+LLAMA_SPEC_STEPLOG=1 prints one SPECSTEP line per accepted draft (type, length,
+accepted, draft-to-accept time) for offline analysis.
+
+Both are off by default.
+
+At the r604 rebase: the release's hybrid n-gram arbiter (r600, LLAMA_SPEC_HYBRID_ARBITER) stands down while
+LLAMA_SPEC_NGRAM_GATE=1 (both would gate the same n-gram draft); without the gate it runs as released.
+---
+ common/speculative.cpp | 235 ++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 234 insertions(+), 1 deletion(-)
+
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 320f1f992c..7942d09211 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -266,6 +266,16 @@ using common_speculative_draft_params_vec = std::vector<common_speculative_draft
+ // than the removed pass.  The cut is right only for a mismatch a CAP caused (the band bound, or a slot that is
+ // running out of tokens), which `align_draft_caps()` handles inside the one drafter whose caps those are.
+ // Every part of it is inert with a single drafting sequence, which is every `llama-cli` / MTP gate run.
++// LLAMA_SPEC_NGRAM_GATE=1 (opt-in, off by default): per-request gate for ngram-mod drafts.  An n-gram draft is
++// verified only while it has been beating MTP for this request: per draft g = ((accepted + 1) / R_mtp - T(width)) /
++// T(width), clamped to [-1, 1], EMA 0.7 / 0.3; closed on EMA < 0 or two negative samples in a row.  Skipped drafts
++// are scored against the tokens generated afterwards (counterfactual, exact under greedy), so the gate reopens
++// without paying a verify.  Active only while a single sequence is drafting (the step costs are global).
++static bool spec_ngram_gate_enabled() {
++    static const bool on = getenv("LLAMA_SPEC_NGRAM_GATE") != nullptr && atoi(getenv("LLAMA_SPEC_NGRAM_GATE")) != 0;
++    return on;
++}
++
+ static bool spec_align_enabled() {
+     static const bool enabled = []() {
+         const char * env = getenv("LLAMA_SPEC_ALIGN");
+@@ -3396,6 +3406,9 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
+ 
+         sinfo.i_last = 0;
+         sinfo.n_draft_last = 0;
++        if (spec_ngram_gate_enabled()) {
++            sinfo.n_low = 0;
++        }
+ 
+         const size_t n = mod.get_n();
+         if (prompt.size() < n) {
+@@ -4294,8 +4307,129 @@ struct common_speculative {
+     std::vector<double> synth_probs;
+ 
+     common_speculative_hybrid_arbiter arbiter;
++    // LLAMA_SPEC_STEPLOG=1 (diagnostic, off by default): last draft length and accept time per seq
++    std::vector<int>     n_draft_last;
++    std::vector<int64_t> t_accept_last;
++
++    // LLAMA_SPEC_NGRAM_GATE state
++    struct ng_gate_seq {
++        double  ema      = 0.0;   // EMA of the normalized gain of n-gram drafts (>= 0 = open)
++        int     n_neg    = 0;     // consecutive negative samples
++        double  tok_mtp  = -1.0;  // EMA of tokens per MTP step (accepted + 1), this request
++        bool    after_ng = false; // previous executed step was an n-gram draft (skip its MTP dt)
++        bool    measure  = false; // the current step was drafted with the gate active
++        bool    exec_ng  = false; // the current step verifies an n-gram draft
++        int     L        = 0;     // its length
++        int64_t t_draft  = 0;     // draft() entry time of the current step
++        bool         pend = false;  // a skipped n-gram draft waiting for its counterfactual
++        llama_tokens pdraft;
++        size_t       ppos  = 0;
++        llama_token  plast = 0;
++    };
++    std::vector<ng_gate_seq> gate;
++    double gate_T[4]    = { -1.0, -1.0, -1.0, -1.0 }; // step us of fully accepted n-gram verifies, width <= 8/16/32/more
++    int    gate_nT[4]   = { 0, 0, 0, 0 };             // samples taken per bucket
++    double gate_dt_mtp  = -1.0;                       // step us of MTP steps
++    int    gate_n_mtp   = 0;
++    double gate_tok_mtp = -1.0;                       // EMA tokens per MTP step, across requests (fallback)
+ };
+ 
++static bool spec_steplog_enabled();
++
++// cost EMA: the first 3 samples seed with their minimum (a cold first step cannot latch a high seed), later samples
++// are clamped to 4x the current value (an outlier moves it but cannot freeze it)
++static void ng_gate_cost(double & v, int & n, double dt) {
++    if (n < 3) {
++        v = (n == 0 || dt < v) ? dt : v;
++    } else {
++        v = 0.8 * v + 0.2 * std::min(dt, 4.0 * v);
++    }
++    n++;
++}
++
++static int ng_gate_bucket(int w) {
++    return w <= 8 ? 0 : w <= 16 ? 1 : w <= 32 ? 2 : 3;
++}
++
++// nearest measured bucket, unscaled (the measured cost is sublinear in width); < 0 = unknown
++static double ng_gate_T(const common_speculative * spec, int w) {
++    const int b = ng_gate_bucket(w);
++    for (int d = 0; d < 4; ++d) {
++        if (b - d >= 0 && spec->gate_T[b - d] > 0) { return spec->gate_T[b - d]; }
++        if (b + d <  4 && spec->gate_T[b + d] > 0) { return spec->gate_T[b + d]; }
++    }
++    return -1.0;
++}
++
++// MTP tokens per us; < 0 = unknown
++static double ng_gate_R(const common_speculative * spec, const common_speculative::ng_gate_seq & s) {
++    const double tok = s.tok_mtp > 0 ? s.tok_mtp : spec->gate_tok_mtp;
++    return (tok > 0 && spec->gate_dt_mtp > 0) ? tok / spec->gate_dt_mtp : -1.0;
++}
++
++static void ng_gate_sample(common_speculative * spec, common_speculative::ng_gate_seq & s, int a, double T, const char * what) {
++    const double R = ng_gate_R(spec, s);
++    if (R <= 0 || T <= 0) {
++        return;
++    }
++    double gn = ((a + 1) / R - T) / T;
++    gn = gn < -1.0 ? -1.0 : gn > 1.0 ? 1.0 : gn;
++    s.ema   = 0.7 * s.ema + 0.3 * gn;
++    s.n_neg = gn < 0 ? s.n_neg + 1 : 0;
++    if (spec_steplog_enabled()) {
++        fprintf(stderr, "SPECGATE %s a %d T_us %.0f R %.5f gn %.3f ema %.3f n_neg %d\n", what, a, T, R, gn, s.ema, s.n_neg);
++    }
++}
++
++static bool ng_gate_open(const common_speculative::ng_gate_seq & s) {
++    return s.ema >= 0.0 && s.n_neg < 2;
++}
++
++static common_speculative::ng_gate_seq & ng_gate_get(common_speculative * spec, llama_seq_id seq_id) {
++    if (spec->gate.size() <= (size_t) seq_id) {
++        spec->gate.resize(seq_id + 1);
++    }
++    return spec->gate[seq_id];
++}
++
++// score a pending skipped draft against the tokens generated after its id_last: prompt[ppos + 1 ..) + id_last
++static void ng_gate_counterfactual(common_speculative * spec, common_speculative::ng_gate_seq & s, const common_speculative_draft_params & dp) {
++    if (!s.pend) {
++        return;
++    }
++    const llama_tokens & prompt = *dp.prompt;
++    if (prompt.size() <= s.ppos || prompt[s.ppos] != s.plast) {
++        s.pend = false; // prompt rewound / changed under the pending draft: no sample
++        return;
++    }
++    const size_t L = s.pdraft.size();
++    size_t a = 0;
++    size_t n_gen = prompt.size() - (s.ppos + 1) + 1;
++    const size_t m = std::min(n_gen, L);
++    bool mismatch = false;
++    for (; a < m; ++a) {
++        const llama_token tok = (s.ppos + 1 + a < prompt.size()) ? prompt[s.ppos + 1 + a] : dp.id_last;
++        if (tok != s.pdraft[a]) { mismatch = true; break; }
++    }
++    const double T = ng_gate_T(spec, (int) L + 1);
++    const double R = ng_gate_R(spec, s);
++    const bool early = !mismatch && a < L && R > 0 && T > 0 && (a + 1) / R - T >= 0; // already a win at this length
++    if (mismatch || a >= L || early) {
++        if (T <= 0 && a >= L) {
++            s.ema   = std::max(s.ema, 0.0); // a full hit in an unmeasured bucket: reopen to measure it
++            s.n_neg = 0;
++        } else {
++            ng_gate_sample(spec, s, (int) a, T, "cf");
++        }
++        s.pend = false;
++    }
++}
++
++static bool spec_steplog_enabled() {
++    static const bool on = getenv("LLAMA_SPEC_STEPLOG") != nullptr && atoi(getenv("LLAMA_SPEC_STEPLOG")) != 0;
++    return on;
++}
++
+ static common_ngram_map get_common_ngram_map(
+         common_speculative_type type,
+         const common_params_speculative_ngram_map & config) {
+@@ -5092,6 +5226,10 @@ common_speculative_draft_params & common_speculative_get_draft_params(
+ }
+ 
+ void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & prompt) {
++    if (spec != nullptr && spec_ngram_gate_enabled()) {
++        ng_gate_get(spec, seq_id) = common_speculative::ng_gate_seq();
++    }
++
+     if (spec == nullptr) {
+         return;
+     }
+@@ -5151,7 +5289,9 @@ void common_speculative_draft(common_speculative * spec) {
+         }
+     }
+ 
+-    const bool use_arbiter = spec->arbiter.active;
++    // ours: LLAMA_SPEC_NGRAM_GATE=1 keeps our per-request gate in charge (prod, FINDINGS 1500-1501); the release
++    // hybrid arbiter stands down then (both would gate the same n-gram draft)
++    const bool use_arbiter = spec->arbiter.active && !spec_ngram_gate_enabled();
+ 
+     // Deferred n-gram fallback candidates per sequence when the arbiter defers to draft-mtp*.
+     // Only allocated when the hybrid arbiter is active.
+@@ -5164,6 +5304,31 @@ void common_speculative_draft(common_speculative * spec) {
+         fallback_buckets.assign(dparams.size(), 0);
+     }
+ 
++    bool gate_active = false;
++    if (spec_ngram_gate_enabled()) {
++        int n_drafting = 0;
++        for (const auto & dp : dparams) {
++            n_drafting += dp.drafting;
++        }
++        gate_active = n_drafting == 1;
++        const int64_t now = ggml_time_us();
++        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) dparams.size(); ++seq_id) {
++            const auto & dp = dparams[seq_id];
++            if (!dp.drafting) {
++                continue;
++            }
++            auto & s = ng_gate_get(spec, seq_id);
++            s.measure = gate_active;
++            s.exec_ng = false;
++            s.t_draft = now;
++            if (gate_active) {
++                ng_gate_counterfactual(spec, s, dp);
++            } else {
++                s.pend = false;
++            }
++        }
++    }
++
+     for (auto & impl : spec->impls) {
+         {
+             common_time_meas tm(impl->t_draft_us, !impl->gen_perf);
+@@ -5222,6 +5387,26 @@ void common_speculative_draft(common_speculative * spec) {
+ 
+                 dp.drafting = false;
+ 
++                if (gate_active && !result.empty() && impl->type == COMMON_SPECULATIVE_TYPE_NGRAM_MOD) {
++                    auto & s = ng_gate_get(spec, seq_id);
++                    if (!ng_gate_open(s)) {
++                        if (!s.pend) {
++                            s.pend   = true;
++                            s.pdraft = result;
++                            s.ppos   = dp.prompt->size();
++                            s.plast  = dp.id_last;
++                        }
++                        if (spec_steplog_enabled()) {
++                            fprintf(stderr, "SPECGATE skip L %zu ema %.3f n_neg %d\n", result.size(), s.ema, s.n_neg);
++                        }
++                        result.clear();
++                        dp.drafting = true; // the next implementation (MTP) drafts this step
++                    } else {
++                        s.exec_ng = true;
++                        s.L       = (int) result.size();
++                    }
++                }
++
+                 if (!result.empty()) {
+                     SPC_DBG("called impl %s, hist size = %zu, call_count = %zu, gen = %zu\n",
+                             common_speculative_type_to_str(impl.get()->type).c_str(), dp.prompt->size(),
+@@ -5229,6 +5414,12 @@ void common_speculative_draft(common_speculative * spec) {
+ 
+                     // remember which implementation was used
+                     spec->impl_last[seq_id] = impl.get();
++                    if (spec_steplog_enabled()) {
++                        if (spec->n_draft_last.size() <= (size_t) seq_id) {
++                            spec->n_draft_last.resize(seq_id + 1, 0);
++                        }
++                        spec->n_draft_last[seq_id] = (int) result.size();
++                    }
+ 
+                     impl->n_gen_drafts++;
+                     impl->n_gen_tokens += result.size();
+@@ -5275,6 +5466,48 @@ void common_speculative_draft(common_speculative * spec) {
+ void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, uint16_t n_accepted) {
+     common_speculative_impl * impl = spec->impl_last[seq_id];
+ 
++    if (spec_ngram_gate_enabled() && (size_t) seq_id < spec->gate.size()) {
++        auto & s = spec->gate[seq_id];
++        if (s.measure && s.t_draft > 0) {
++            const double dt = (double) (ggml_time_us() - s.t_draft);
++            // NOTE: on a partial accept with target checkpoints the server calls accept_partial(), restores, replays,
++            // and calls accept() after the replay with n_accepted = a + 1; the step state set at draft() (measure,
++            // exec_ng, L, t_draft) survives the replay round because no draft() runs for this seq in it, so dt covers
++            // verify + restore + replay.  Do not reset per-step gate state outside draft() / accept().
++            if (s.exec_ng) {
++                const int b = ng_gate_bucket(s.L + 1);
++                if (n_accepted >= s.L) {
++                    ng_gate_cost(spec->gate_T[b], spec->gate_nT[b], dt); // success cost only (no rollback / replay)
++                }
++                ng_gate_sample(spec, s, n_accepted, dt, "ng");         // the real cost of this step, misses included
++                s.after_ng = true;
++            } else if (impl != nullptr && (impl->type == COMMON_SPECULATIVE_TYPE_DRAFT_MTP ||
++                                           impl->type == COMMON_SPECULATIVE_TYPE_DRAFT_MTP_ADAPTIVE)) {
++                const double tok = n_accepted + 1.0;
++                s.tok_mtp          = s.tok_mtp          <= 0 ? tok : 0.7 * s.tok_mtp          + 0.3 * tok;
++                spec->gate_tok_mtp = spec->gate_tok_mtp <= 0 ? tok : 0.9 * spec->gate_tok_mtp + 0.1 * tok;
++                if (!s.after_ng || spec->gate_n_mtp == 0) {
++                    ng_gate_cost(spec->gate_dt_mtp, spec->gate_n_mtp, dt);
++                }
++                s.after_ng = false;
++            }
++        }
++        s.t_draft = 0;
++        s.measure = false;
++    }
++
++    if (spec_steplog_enabled()) {
++        if (spec->t_accept_last.size() <= (size_t) seq_id) {
++            spec->t_accept_last.resize(seq_id + 1, 0);
++        }
++        const int64_t now = ggml_time_us();
++        const int64_t dt  = spec->t_accept_last[seq_id] > 0 ? now - spec->t_accept_last[seq_id] : -1;
++        spec->t_accept_last[seq_id] = now;
++        const int nd = (impl && (size_t) seq_id < spec->n_draft_last.size()) ? spec->n_draft_last[seq_id] : 0;
++        fprintf(stderr, "SPECSTEP seq %d type %s draft %d acc %d dt_us %lld\n", (int) seq_id,
++                impl ? common_speculative_type_to_str(impl->type).c_str() : "none", nd, (int) n_accepted, (long long) dt);
++    }
++
+     if (impl == nullptr) {
+         GGML_ASSERT(n_accepted == 0);
+         return;
+-- 
+2.53.0
+
