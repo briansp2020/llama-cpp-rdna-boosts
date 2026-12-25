@@ -69,7 +69,7 @@ index ce67a087bd..042509b34b 100644
      // Check if any CUDA graph is enabled for this context (used by kernels that need to know
      // if graphs are in use without having access to the specific graph key)
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index f6c0a8a164..0ed84d4c7a 100644
+index d067a38c0e..572c920c1c 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -2014,16 +2014,19 @@ ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :

@@ -57,25 +57,25 @@ Found with AMD Hyperloom KernelForge (bit-exact campaign on the Flash-Next per-G
  6 files changed, 356 insertions(+), 6 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index d8bdb2724b..bd6190591b 100644
+index 6aa3755341..952fef38ad 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -5413,7 +5413,15 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
-                     if (scaled_pair) {
-                         ggml_cuda_pair_scale_trace(up_scale, gate_scale);
-                     }
-+                    // gfx1100: the down projection after this 1-token gate/up + GLU may run in the same launch
-+                    const bool glu_down = one_tok_q8 && glu_q8_mm != nullptr && ids == nullptr;
-+                    if (glu_down) {
-+                        ggml_cuda_glu_down_arm(ggml_cuda_info().devices[cuda_ctx->device].cc, src0, glu_q8_mm);
-+                    }
-                     ggml_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
-+                    if (glu_down && ggml_cuda_glu_down_taken()) {
-+                        return cgraph->nodes[i + 3] == glu_q8_mm ? 3 : 4;   // the down MUL_MAT is the last node written
-+                    }
+@@ -5414,7 +5414,15 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+                 if (scaled_pair) {
+                     ggml_cuda_pair_scale_trace(up_scale, gate_scale);
                  }
++                // gfx1100: the down projection after this 1-token gate/up + GLU may run in the same launch
++                const bool glu_down = one_tok_q8 && glu_q8_mm != nullptr && ids == nullptr;
++                if (glu_down) {
++                    ggml_cuda_glu_down_arm(ggml_cuda_info().devices[cuda_ctx->device].cc, src0, glu_q8_mm);
++                }
+                 ggml_cuda_mul_mat_vec_q(*cuda_ctx, arena ? &src0_c : src0, src1, arena ? &ids_c : ids, glu, &fusion_local);
++                if (glu_down && ggml_cuda_glu_down_taken()) {
++                    return cgraph->nodes[i + 3] == glu_q8_mm ? 3 : 4;   // the down MUL_MAT is the last node written
++                }
                  return 2;   // the GLU at i + 2 is the last node the launch writes
              }
+ 
 diff --git a/ggml/src/ggml-cuda/mmvq-ksplit-body.inc b/ggml/src/ggml-cuda/mmvq-ksplit-body.inc
 index b42a5e3847..7cb56ae94c 100644
 --- a/ggml/src/ggml-cuda/mmvq-ksplit-body.inc
@@ -248,7 +248,7 @@ index 300c08ec6c..0ca19948bf 100644
          return GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB;
      }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 540d26f54d..30668c983c 100644
+index 8460925288..cac071f4e6 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1316,6 +1316,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(

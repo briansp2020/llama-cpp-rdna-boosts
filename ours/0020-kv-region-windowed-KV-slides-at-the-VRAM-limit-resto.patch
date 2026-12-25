@@ -212,7 +212,7 @@ index dc114e0345..79eebeecc2 100644
  //
  // This is what makes a *windowed* KV possible without touching a kernel: one VA reservation, the resident
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index bf964d68e4..33d856b43e 100644
+index 1cd89f45b7..0b3cecf433 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -5754,6 +5754,9 @@ static int ggml_backend_cuda_kv_region_grow_cells(ggml_backend_buffer_t buffer,

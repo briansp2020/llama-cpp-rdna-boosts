@@ -113,7 +113,7 @@ index 5c3368b5d9..285db99850 100644
          std::lock_guard<std::mutex> lock(g_vmm_region_mtx);
          auto it = std::find(g_vmm_regions.begin(), g_vmm_regions.end(), r);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 449c947c29..21af2b65c9 100644
+index 0918ee12d4..d078cd0730 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -5827,29 +5827,73 @@ static int ggml_backend_cuda_kv_region_grow_cells(ggml_backend_buffer_t buffer,

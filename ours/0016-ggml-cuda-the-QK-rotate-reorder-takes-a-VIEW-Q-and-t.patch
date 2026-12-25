@@ -21,7 +21,7 @@ GGML_CUDA_QK_ROTATE_VERIFY=0: off (the VIEW Q at any width and the deferral at 2
  1 file changed, 12 insertions(+), 4 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 0ed84d4c7a..bf964d68e4 100644
+index 572c920c1c..1cd89f45b7 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -14532,21 +14532,29 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph

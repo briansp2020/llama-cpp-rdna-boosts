@@ -31,7 +31,7 @@ helper the server behaves identically (same tokens, speed, peak VRAM).
  1 file changed, 50 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 33d856b43e..449c947c29 100644
+index 0b3cecf433..0918ee12d4 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -1242,6 +1242,17 @@ static size_t ggml_cuda_pool_wide_min_bytes() {
