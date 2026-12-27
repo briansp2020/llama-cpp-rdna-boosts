@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 21:23:03 +0000
-Subject: [PATCH 05/24] ggml-cuda MMB on RDNA4: NVFP4 dense
+Subject: [PATCH 05/27] ggml-cuda MMB on RDNA4: NVFP4 dense
  (GGML_CUDA_MMB_NVFP4)
 
 Dense NVFP4 GEMMs run on MMB on RDNA4 too.  The MXFP4 register-table dequant this patch carried is in the release

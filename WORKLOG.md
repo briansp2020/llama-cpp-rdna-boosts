@@ -16,6 +16,77 @@ index below.  That is the whole roll-over: one move, one row.
 A reference written `WORKLOG.md` 261124.012 means entry `261124.012` — it is in this file if it is today's,
 otherwise look its day up in the index.
 
+## 261226.028 (r658) -- contributor PR #665 integrated (blocks `0012` + `0014`): out-of-order unified-KV compaction moves cells in bulk; release v20-9c6a37dab-r658 prepared
+
+**Submission.** GitHub PR #665 (`@briansp2020`, register) packages `wip/kv-park-bulk-move-r656`: when two unified-KV slots overlap and one continues alone, `seq_compact()`'s general-permutation branch moved one cell at a time (a synchronous copy per layer and K/V tensor per cell; their Flash-Next UD-IQ4_XS 2x R9700 logs show ~250 s pauses at ~65K).  The PR adds `cells_move()` (read each tensor's rows once, reorder in host memory, write once), `llama_kv_cells::mv(src, dst)` bulk metadata move, a 32-block threshold in `park_move()`, and removes the scratch-cell full-cache refusal.  Their arms: `gate-park-idle-slots.sh` PASS with UD-IQ4_XS on 2 GPU, 46 checked compactions with a test-only row checker (row/pos/other OK, 0 faults), 73 s -> ~2 s first token at 18.7K tokens.
+
+**Assessment (accuracy of claims).** The defect and mechanism are as described: pre-fix `seq_compact()` moved one cell per `park_move(...,1)` on the non-monotonic path and `-sm tensor` makes each a host round trip; their logs are internally consistent with that path.  Locally (gfx1201 / ROCm 10.2, Qwen3.8-27B IQ4_NL q8_0) a monotonic 5 260-cell compaction needing 44 block copies (crossing 32) measured baseline -> patched: 1 GPU 0.266 -> 0.262 s, 2-GPU layer 0.315 -> 0.311 s, 2-GPU tensor 0.527 -> 0.339 s -- neutral on 1 GPU / layer, a clear win on tensor split, so 32 was kept.
+
+**Integration.** Folded by line ownership into existing blocks (no block added/renumbered/retired, no new env var/CLI option/define/arithmetic): block `0012` carries `cells_move()`/`mv()`/the `park_move` threshold/`seq_compact` rework and the `tests/test-kv-cache.cpp` bulk-mv metadata case; block `0014` adds `cells_move()`'s `kv_pool_invalidate()` call beside `park_move()`'s (closure stays 17 within ratchet 32).  Polish: read-ahead capped at `2 * n` moved rows (fallback to consecutive ranges when scattered) and uninitialised `unique_ptr<uint8_t[]>` scratch buffers.  Block `0012`/`0014` commit messages carry the r658 note; `CONTRIBUTORS.md` PR #665 row; submission moved whole to `archive/work/pr-665-kv-park-bulk-move-r656/` with `RESOLUTION.md`; `patches/README.md` 261226.028; `INVARIANTS.md` r658; `benchmarks/2026-12-26-pr665-kv-park-bulk-move.md`; `wip/CAMPAIGNS.md` archived note.  PR #665 merged into `main` (`a98d1ff4`) before the integration commit for the formal merged-PR acknowledgement.
+
+**Validation (tree `9fd90179aa796b766249b17c967f6945e35de01b`, derived tip `1458c6e73`, release `v20-9c6a37dab-r658`).**  `scripts/validate-set.sh` PASS (strict 21/21 fresh-tarball apply, tree match, closure 17 within ratchet 32, block syntax 73 within 76, rung 0 unexplained, hub churn 0, credit 0 debt, numeric register 62 rows, Windows/macro/system-header/tree-hygiene OK); whole-set `all` build rc 0 on gfx1201, gfx1100 (`fingon`) and gfx1151 (`halo`); `gate-park-idle-slots.sh` PASS on 3-GPU tensor default (8 park / 6 unpark, post-concurrency compaction traced 2 moves, E == lazyoff, journal clean), 1-GPU tensor q8_0 / 27B IQ4_NL and 2-GPU layer q8_0 / 27B IQ4_NL (journal clean); `gate-ckpt-reuse.sh` PASS (3 restored kept, 5 vs 8 created, A1-A4 identical, journal clean); `gate-state-pipe.sh` PASS (7 arms, 5/5 cycles identical, banded 28 bands); `gate-prefill-logits.sh` **-0.000000 / 100.000 %** (base r657, NemoChonk MXFP4 2-device tensor q8_0 `--ctx 512 --chunks 2 --ub 2048`, pinned, journal clean); `test-kv-cache` rc 0 on all three arches; coherence Qwen3.5-4B Q8_0 `111 chars sha=7e6229b260f6` (1 GPU and 3-GPU tensor), gfx1100 9B `116 chars sha=0fcee4c7c9cb`, gfx1151 4B `111 chars sha=7e6229b260f6`; `check-gen-docs.sh`, `check-shlib-symbols.sh` (16/16), `check-windows-paths.sh`, `check-windows-portability.sh`, `build-containers.sh --check-module` (11 image arches) and `check-offline-tests.sh` PASS.  (The initial gfx1151 check failed because `halo`'s `~/bin/build-llama-rocm` predated r649's ccache depend-mode update and reused stale objects; updating the script to the current flags and a clean rebuild passes the same tree with the same 4B hash -- no delivery code fix was needed.)  Gate evidence recorded on tree `9fd90179aa796b766249b17c967f6945e35de01b` for `gate-park-idle-slots`, `gate-ckpt-reuse`, `gate-state-pipe`, `gate-prefill-logits`.
+
+## 261226.027 (r657) -- release actions: release v20-9c6a37dab-r657 tagged/pushed, fork rdna-boosts refreshed; container publish owed
+
+**Release actions.**  Integration commit `f0742fbae87458d35663009e00f22079a689f588` on `main` tagged annotated
+**`v20-9c6a37dab-r657`** (tag object `c72f6d16082bd966dc67ed3447c7e55ef698745e`) and pushed to `origin main` +
+tag.  `scripts/fork-refresh.sh --push --yes`: strict 21/21 apply at base `9c6a37dab`, tree
+`8a2ff8c941a86ca008bf43b49a8503e7f63ff2be` match, applied tip `ed9f71fc4` == `release.json.tip`; force-with-lease
+push to `git@github.com:stew675/llama.cpp.git` (`rdna-boosts` `73de104ef -> ed9f71fc4`);
+`gh api repos/stew675/llama.cpp/branches/rdna-boosts` confirms sha
+`ed9f71fc4c4b0b786463f072e811b7e5c8de9b2a` and tree `8a2ff8c941a86ca008bf43b49a8503e7f63ff2be`.  `~/llama.cpp`
+left clean on `rdna-boosts` at `ed9f71fc4` with `build-rocm` rebuilt at that tree (whole-set `all` rc 0).
+Gate evidence recorded in the ledger for tree `8a2ff8c9...`: `gate-prefill-logits` PASS (NemoChonk MXFP4
+2-device tensor `--kv q8_0 --ctx 512 --chunks 2 --ub 2048`, **-0.000000 / 100.000 %** vs the r656 base) and
+`gate-nemochonk-tensor-split` PASS (gate 74; hashes `7237543b6dda` / `7c30b7613866` / `d6b95785f1b4`).
+
+**Containers (owed).**  `scripts/build-containers.sh --verify-only` immediately after the tag reported
+`3 missing, 0 stale, 0 module-coverage, 0 unverifiable, 3/6 present` for `v20-9c6a37dab-r657` (present
+`full-rocm-10.2` / `rocm-10.2` / `latest` at old sha `96b93d179d72`; missing
+`full-rocm-10.2-v20-9c6a37dab-r657`, `rocm-10.2-v20-9c6a37dab-r657` and the module coverage of the
+release-tagged full image); the off-host `radiance` worker (`scripts/container-watch.sh`) builds and pushes
+them from the tag.  Re-run `--verify-only` after the worker reports.
+
+## 261226.026 (r657) -- NemoChonk deep-context decode cliff: filtered indexer narrowed to prefill widths + decode/verify dense top-k mask fallback (block `0012`)
+
+**What changed (block `0012` only, no new block/env var/option/numeric row/TODO).**  Two delivery-introduced
+defects from the r656 NemoChonk promotion (`src/models/nemochonk.cpp` `build_indexer_top_k`,
+`src/llama-graph.cpp` `build_attn`; both lines owned by block `0012`, not upstream base `9c6a37dab`):
+(1) the fused filtered indexer op launches `ceil(n_tokens/8)` blocks (8 tokens per block, one warp per row),
+so decode `n_tokens=1` ran one block per DSA layer serially over the whole KV cache (isolation at 65K:
+default 19.3 t/s vs `LLAMA_NEMOCHONK_FILTERED_INDEXER=0` 61.4 t/s).  The fused op now runs only for prefill
+widths `tokens >= 64`; narrow batches (decode/verify/short tails) use the dense reference indexer + generic
+`top_k`.  (2) `build_attn` set `sparse_topk` at every width, but the q8_0 dense tile fallback ignores it
+(RDNA4 sparse MMA requires `ncols >= 16`), so decode attended with the causal mask only.  The direct sparse
+path is now taken only for `n_tokens > 8`; decode/verify builds the existing dense top-k mask fallback and
+clears `attn_sparse_topk`.
+
+**Measurements (NemoChonk MXFP4, 2 x R9700 `-sm tensor`, q8_0 KV, `llama-bench -p 0 -n 64 -d N -r 1 -b/-ub 4096`).**
+Before -> after: d0 80.5 -> 84.3 t/s, d16384 41.1 -> 68.5 t/s, d65536 19.6 -> **64.4 t/s**, d131072 -> **57.1 t/s**.
+Plain == MTP-3 (`--spec-draft-n-max 3`) 8K pinned text `89 chars sha=d7202f8ede4d`; default == dense reference
+(`LLAMA_NEMOCHONK_SPARSE_ATTN=0`) same hash.  Prefill-logit point vs r656 base (MXFP4 2-device tensor,
+`--kv q8_0 --ctx 512 --chunks 2 --ub 2048`, pinned): **-0.000000 / 100.000 %** (1024 tokens, journal clean).
+Gate 74 `gate-nemochonk-tensor-split.sh` **PASS** (3-device Q8 plain/MTP `7237543b6dda`, rollback clamp;
+2-device Q4 default/all-off `7237543b6dda`, MTP-3 `7c30b7613866`, all censuses/kill switches; Q6_K MTP-3
+`d6b95785f1b4`; no GPU faults).  Server smoke with the exact `runme` flags (2-device tensor, 131K, unified KV,
+checkpoints, cache-ram 0) health ok + completion 8 tokens clean.  `validate-set.sh` PASS (strict 21/21, tree
+`8a2ff8c941a86ca008bf43b49a8503e7f63ff2be`, rung 0 unexplained / 4 allowed rows, closure 17 within 32, block
+syntax 73 within 76, hub churn OK, credit 0 debt, numeric register 62 rows); `check-rung-file-sets.py` 0
+unexplained; `check-gen-docs.sh`, `check-shlib-symbols.sh` (16/16), `check-windows-paths.sh`,
+`check-windows-portability.sh`, `check-credit.sh` PASS; coherence Qwen3.5-4B `100 chars sha=1c5d32ac537d`.
+Block `0012` commit message carries the r657 note.  Release `v20-9c6a37dab-r657` (base `9c6a37dab`, derived
+tip `ed9f71fc4`, tree `8a2ff8c941a86ca008bf43b49a8503e7f63ff2be`, 20+1 blocks).
+Records: `benchmarks/2026-12-26-r657-nemochonk-decode-fix.md`; `patches/README.md` 261226.026;
+`INVARIANTS.md` r657; `DIAGNOSTIC.md`/`ENVIRONMENT.md` §70; `wip/nemochonk-prefill/MEASUREMENTS.md` §25.
+
+## 261226.025 (r656) -- release actions: release v20-9c6a37dab-r656 merged/tagged/pushed, fork refreshed; container publish owed; campaign directory trimmed to post-promotion record
+
+**Release actions.**  `wip/nemochonk-prefill` (tip `e6cb8a6c`, based on `origin/main` `75abc0d7` r655) was merged into `main` (`--no-ff`) as `f046b583` ("r656: NemoChonk prefill campaign subset promoted into the delivery (blocks 0000/0004/0005/0006/0007/0010/0012/0016); release v20-9c6a37dab-r656 prepared"), tagged annotated **`v20-9c6a37dab-r656`** (tag object `6c03892a`), and pushed to `origin main` + tag (`git ls-remote origin refs/heads/main refs/tags/v20-9c6a37dab-r656` -> `f046b583` / `6c03892a`; the tag-triggered `release.yml` packages the assets).  Whole-set `all` build on the shipped tree `a597a4b88d26eccda3db9ce0f240b45127350ee9` rc 0 (`~/bin/build-llama-rocm`).  `scripts/fork-refresh.sh --push --yes`: strict 21/21 apply at base `9c6a37dab`, tree `a597...` match, applied tip `73de104ef` == `release.json.tip`; force-with-lease push to `git@github.com:stew675/llama.cpp.git` (`rdna-boosts` `b03bdd0ac -> 73de104ef`); `gh api repos/stew675/llama.cpp/branches/rdna-boosts` confirms sha `73de104efb647b962e4527f971383ac5f4b68530` and tree `a597a4b88d26eccda3db9ce0f240b45127350ee9`.  The fork checkout `~/llama.cpp` is left on `rdna-boosts` at `73de104ef` with `build-rocm` built at that tree.
+
+**Containers (owed).**  `scripts/build-containers.sh --verify-only` immediately after the tag reported `3 missing, 0 stale, 0 module-coverage, 0 unverifiable, 3/6 present` for `v20-9c6a37dab-r656` (present: `full-rocm-10.2`, `rocm-10.2`, `latest` still at old sha `6fcd2248c7bd`; missing: `full-rocm-10.2-v20-9c6a37dab-r656`, `rocm-10.2-v20-9c6a37dab-r656` and module coverage of the release-tagged full image); the off-host `radiance` worker (`scripts/container-watch.sh`) builds and pushes them from the tag.  Re-run `--verify-only` after the worker reports; the same owed state as r655.
+
+**Campaign directory cleanup (promotion code is in delivery).**  Removed the historical WIP backup directory `wip/nemochonk-prefill/patches/` (29 files, 2.3 MB r655-base WIP cuts) and the spent `PROMPT-rebase-and-promote.md`; the old WIP cuts remain recoverable from git history (`5402d8124` / `24202254`, branch `backup/nemochonk-r655-wip`).  What remains in `wip/nemochonk-prefill/` is the documentation/evidence of what was done (`README.md`, `HANDOVER.md`, `MEASUREMENTS.md` §1-§24, `results/`, and the delivery record `benchmarks/2026-12-26-nemochonk-prefill-promotion.md`) plus the material for the remaining work (`PLAN.md`, `HANDOVER.md`, `prompts/`, `tools/`).  `README.md`, `HANDOVER.md`, `MEASUREMENTS.md` §24 and the `wip/CAMPAIGNS.md` row updated; the campaign stays **OPEN** for STEP 6 leftovers + STEP 7 (no archive move, no stub).  `CONTRIBUTORS.md` unchanged.
+
 ## 261226.024 (r656) -- NemoChonk prefill campaign subset promoted into the delivery (sparse attention, filtered indexer, RDNA4 MXFP4 grouped experts, GDN/STEP 6 folds, derived kq mask); campaign stays OPEN
 
 **What changed (blocks `0000` + `0004` + `0005` + `0006` + `0007` + `0010` + `0012` + `0016`, no new block, no renumbering, no new CLI option, no `TODO.md` change).**  The maintainer approved folding the validated campaign subset from `wip/nemochonk-prefill/` into the delivery while keeping the campaign OPEN: **STEP 1** direct sparse top-k attention, **STEP 2** filtered/streamed lightning indexer + exact top-k, **STEP 3** prompt-pass staging fixes, **STEP 4/4b** RDNA4 exact MXFP4 grouped routed experts + tail-aware tiling (`BN=128/96/64/32`), **STEP 5 bits 0+2** prefill GDN front fold + q|k|v direct-store concat fusion, **STEP 6 bits 0-12** (routed activation Q8_1 cross-split cache, indexer masked-key skip, 128-thread GDN front, prefill hc read/write + RMS_NORM + BF16 src1 fusion, filter K-tile bound + half2 pre-dequant, split-after-down prefetch, narrow RDNA4 `rms_norm`, BV=32 rectangular GDN scan, prefill GDN tail fusion, KKT K-row LDS staging, FFN-act BF16 producer, fused prefill GDN conv + front), and the **derived causal kq mask** (+2 % host compute-buffer margin).  The refuted **STEP 4 bits 2/3** and **STEP 5 bit 1** are NOT promoted.  Releases: **`v20-9c6a37dab-r656`**, base `9c6a37dab`, derived tip `73de104ef`, tree `a597a4b88d26eccda3db9ce0f240b45127350ee9`, 20 official + 1 temporary = 21 default blocks (`release.json` refreshed from the promoted chain `~/llama-recut7` `35d73316a` via `make-patches.sh`/`make-release.sh`).  Branch push only here; release tag/fork refresh not done in this entry.

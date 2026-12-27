@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 12:09:53 -0800
-Subject: [PATCH 09/24] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
+Subject: [PATCH 09/27] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
  block for the one-wave types, the 1-token dense Q8_0 MLP in one launch on
  RDNA3_0, RDNA4 Q6_K weight prefetch at verify widths
 
@@ -248,7 +248,7 @@ index 300c08ec6c..0ca19948bf 100644
          return GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB;
      }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 1bcd68bc2e..1e275dc3ea 100644
+index ce422a7c2c..ef4b2a2265 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1517,6 +1517,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(

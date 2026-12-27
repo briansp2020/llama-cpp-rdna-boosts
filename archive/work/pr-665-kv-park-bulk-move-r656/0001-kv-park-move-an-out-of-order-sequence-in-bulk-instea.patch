@@ -1,21 +1,21 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From f693f3cc66482c62d8690ec7c273482eda83dd02 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 27 Dec 2026 01:19:22 +0000
-Subject: [PATCH 24/24] kv park: move an out-of-order sequence in bulk instead
- of cell by cell
+Subject: [PATCH] kv park: move an out-of-order sequence in bulk instead of
+ cell by cell
 
 seq_compact moved a sequence whose cells are not in position order one cell at a time, one synchronous copy per layer and K/V tensor for each: minutes for a long chat, with every slot waiting. Read the rows of each tensor once, reorder them in host memory and write them back once (cells_move). park_move uses it too when it would need more than 32 block copies.
 ---
  src/llama-kv-cache.h  |   3 +
  src/llama-kv-cells.h  |  44 ++++++++
- src/llama-kv-park.cpp | 245 ++++++++++++++++++++----------------------
- 3 files changed, 166 insertions(+), 126 deletions(-)
+ src/llama-kv-park.cpp | 244 ++++++++++++++++++++----------------------
+ 3 files changed, 166 insertions(+), 125 deletions(-)
 
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 2aff87ec0e..b41d009546 100644
+index bda56c82a0..10608c78a1 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
-@@ -602,6 +602,9 @@ private:
+@@ -594,6 +594,9 @@ private:
      // moves cells [src, src + n) to [dst, dst + n) on stream 0, K/V data and cell state, overlap-safe
      void park_move(uint32_t src, uint32_t dst, uint32_t n);
  
@@ -81,7 +81,7 @@ index 776b94d384..394798047f 100644
      //void mv(uint32_t isrc, uint32_t idst) {
      //    assert(isrc < pos.size());
 diff --git a/src/llama-kv-park.cpp b/src/llama-kv-park.cpp
-index f57d41bce3..dec2355c54 100644
+index aa79567f72..fefd011a6e 100644
 --- a/src/llama-kv-park.cpp
 +++ b/src/llama-kv-park.cpp
 @@ -13,8 +13,10 @@
@@ -201,7 +201,7 @@ index f57d41bce3..dec2355c54 100644
      auto & cells = v_cells[0];
  
      // copy in chunks no longer than the distance, from the end when moving up and from the start when moving down, so
-@@ -399,8 +495,6 @@ bool llama_kv_cache::seq_compact(llama_seq_id seq_id) {
+@@ -397,8 +493,6 @@ bool llama_kv_cache::seq_compact(llama_seq_id seq_id) {
          return true;
      }
  
@@ -210,7 +210,7 @@ index f57d41bce3..dec2355c54 100644
      std::vector<uint32_t> src;
      src.reserve(n);
      for (const auto & [pos, i] : sp) {
-@@ -408,137 +502,36 @@ bool llama_kv_cache::seq_compact(llama_seq_id seq_id) {
+@@ -406,136 +500,36 @@ bool llama_kv_cache::seq_compact(llama_seq_id seq_id) {
          src.push_back(i);
      }
  
@@ -333,7 +333,6 @@ index f57d41bce3..dec2355c54 100644
 -        if (tmp == csize) {
 -            return false;
 -        }
--        lend_need(tmp + 1);   // the scratch cell lies past the compacted range: it must not be a row lent to the expert cache
 -
 -        for (uint32_t t = 0; t < n; ++t) {
 -            if (cell_tgt[t] == (int64_t) t || cell_tgt[t] < 0) {

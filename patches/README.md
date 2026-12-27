@@ -53,6 +53,67 @@ tree equals `release.json.tree` on the strict path.  `beta/` is empty at r420 (t
 `archive/work/prefill-decode-arms/artifact-r382/` and is never applied — its campaign is
 `wip/prefill-decode-arms-v2/`; the Qwen4 candidate was promoted to `0301`).
 
+### 261226.028 amendment (r658, contributor PR #665, register @briansp2020): unified-KV out-of-order compaction moves cells in bulk (`0012` + `0014`)
+
+**What it carries.**  Block `0012` (`src/llama-kv-park.cpp`, `src/llama-kv-cells.h`, `src/llama-kv-cache.h`,
+`tests/test-kv-cache.cpp`) adds `llama_kv_cache::cells_move()` -- reads each layer's K/V rows in coalesced
+ranges (read-ahead capped at 2x moved rows), reorders them in host memory and writes each tensor once -- and
+`llama_kv_cells::mv(src, dst)` for bulk cell metadata; `park_move()` uses `cells_move()` beyond 32 block copies;
+`seq_compact()` keeps block moves for an in-order layout within that budget, leaves leading in-place cells alone,
+and uses `cells_move()` for a non-monotonic or many-piece layout, removing the scratch cell and its full-cache
+refusal.  Block `0014` adds `cells_move()`'s `kv_pool_invalidate()` call beside `park_move()`'s (the attendance
+pool edge; closure stays 17 within ratchet 32).  `tests/test-kv-cache.cpp` gains the bulk-`mv` metadata case.
+No new block, env var, CLI option, `#define`, numeric register row or `TODO.md` change; block `0012`/`0014`
+commit messages carry the r658 note.
+
+**Evidence (tree `9fd90179aa796b766249b17c967f6945e35de01b`, derived tip `1458c6e73`, release `v20-9c6a37dab-r658`).**
+`scripts/validate-set.sh` PASS (strict 21/21, tree match, closure 17 within 32, block syntax 73 within 76, rung 0
+unexplained, hub churn 0, credit 0 debt, numeric 62 rows); whole-set `all` build rc 0 on gfx1201, gfx1100
+(`fingon`) and gfx1151 (`halo`); `gate-park-idle-slots.sh` PASS on 3-GPU tensor default (8 park / 6 unpark,
+post-concurrency compaction traced, E == lazyoff), 1-GPU tensor q8_0/27B and 2-GPU layer q8_0/27B, journal clean;
+`gate-ckpt-reuse.sh` PASS; `gate-state-pipe.sh` PASS; `gate-prefill-logits.sh` **-0.000000 / 100.000 %**
+(NemoChonk MXFP4 2-device tensor q8_0 `--ctx 512 --chunks 2 --ub 2048`, pinned, journal clean); coherence
+Qwen3.5-4B Q8_0 `111 chars sha=7e6229b260f6` (1 GPU and 3-GPU tensor), gfx1100 9B `116 chars sha=0fcee4c7c9cb`,
+gfx1151 4B `111 chars sha=7e6229b260f6`; `test-kv-cache` rc 0 on all three; `check-gen-docs.sh`,
+`check-shlib-symbols.sh` (16/16), `check-windows-paths.sh`, `check-windows-portability.sh`,
+`build-containers.sh --check-module` and `check-offline-tests.sh` PASS.  Local 5 260-cell 44-block compaction
+A/B: 1 GPU 0.266 -> 0.262 s, 2-GPU layer 0.315 -> 0.311 s, 2-GPU tensor 0.527 -> 0.339 s (32 kept).
+The initial gfx1151 failure was a stale-build artifact on `halo` (its build script predated r649's ccache
+depend-mode update); updating it and a clean rebuild passes.  Submission archived at
+`archive/work/pr-665-kv-park-bulk-move-r656/`.
+
+### 261226.026 amendment (r657, no external contribution): NemoChonk deep-context decode cliff — fused filtered indexer limited to prefill widths + decode/verify dense top-k mask fallback (`0012`)
+
+**What it carries.**  Block `0012` only (`src/models/nemochonk.cpp` `build_indexer_top_k` and
+`src/llama-graph.cpp` `build_attn`; both lines were introduced by the r656 NemoChonk promotion, not upstream
+`9c6a37dab`).  (1) `GGML_OP_LIGHTNING_INDEXER_TOPK` is used only for `tokens >= 64`; narrow batches (decode,
+MTP verify, short ubatch tails) take the dense reference `ggml_lightning_indexer` + `ggml_top_k` because the
+fused op's sample/filter grid (`ceil(n_tokens/8)` blocks, one warp per token) collapsed to one block per layer
+at decode, serially scanning the 65K KV cache (65K decode 19.3 t/s filtered vs 61.4 t/s dense reference; after
+the fix **64.4 t/s** at 65K, 131K **57.1 t/s**, vs 19.6 t/s at 65K before).  (2) `build_attn` takes the direct
+sparse top-k path only for `n_tokens > 8`; the decode/verify band (`n_tokens <= 8`, where the q8_0 KV cache
+dispatches to the dense tile kernel that cannot consume `sparse_topk`, and RDNA4 sparse MMA needs `ncols >= 16`)
+now builds the existing dense top-k mask fallback so the model's top-k selection is honoured.  No new block,
+renumbering, env var, CLI option, define, numeric register row or `TODO.md` change; block `0012` commit message
+carries the r657 note.  Re-cut facts unchanged: closure 17 within ratchet 32, block syntax 73 within 76, hub
+churn OK, rung reconciliation 0 unexplained (0 new files/defines/envs/options).
+
+**Evidence (tree `8a2ff8c941a86ca008bf43b49a8503e7f63ff2be`, derived tip `ed9f71fc4`, release
+`v20-9c6a37dab-r657`).**  `scripts/validate-set.sh` PASS (strict 21/21, tree match, rung 0 unexplained / 4
+allowed rows, closure 17 within 32, block syntax 73 within 76, hub churn OK, credit 0 debt, numeric register 62
+rows); `check-rung-file-sets.py` 0 unexplained; `check-gen-docs.sh`, `check-shlib-symbols.sh` (16/16),
+`check-windows-paths.sh`, `check-windows-portability.sh`, `check-credit.sh` PASS.  Prefill-logit vs the r656
+base on NemoChonk MXFP4 2-device `-sm tensor` (`--kv q8_0 --ctx 512 --chunks 2 --ub 2048`, pinned
+`MOE_EXPERT_HEATMAP=load ROCBLAS_USE_HIPBLASLT=0`): **mean KLD -0.000000 / same-top-p 100.000 %** (1024 tokens,
+journal clean).  Gate 74 `gate-nemochonk-tensor-split.sh` **PASS** (3-device UD-Q8_K_XL plain/MTP
+`sha=7237543b6dda` + rollback clamp; 2-device UD-Q4_K_XL default/all-off `sha=7237543b6dda`, MTP-3
+`sha=7c30b7613866`, all fold censuses and kill switches; Qwen3.8 Q6_K MTP-3 `sha=d6b95785f1b4`; no GPU
+faults).  Pinned 8K NemoChonk MXFP4 greedy text: default == dense reference (`SPARSE_ATTN=0`) == MTP-3
+(plain/MTP) `89 chars sha=d7202f8ede4d`.  Server smoke with the exact `runme` flags (2-device tensor, 131K,
+unified KV, checkpoints, cache-ram 0) healthy and clean; coherence Qwen3.5-4B `100 chars sha=1c5d32ac537d`;
+GPU journal clean.  Detail: `benchmarks/2026-12-26-r657-nemochonk-decode-fix.md`, `WORKLOG.md` 261226.026,
+`INVARIANTS.md` r657, `DIAGNOSTIC.md`/`ENVIRONMENT.md` §70, `wip/nemochonk-prefill/MEASUREMENTS.md` §25.
+
 ### 261226.024 amendment (r656, no external contribution): NemoChonk prefill campaign subset promoted from `wip/nemochonk-prefill/` — sparse attention, filtered indexer, RDNA4 MXFP4 grouped experts, GDN/STEP 6 folds, derived kq mask and staging fixes (`0000` + `0004` + `0005` + `0006` + `0007` + `0010` + `0012` + `0016`)
 
 **What it carries.**  The maintainer-approved promotion of the validated NemoChonk prefill campaign subset (STEP 1-6 bits 0-12 + the derived causal kq mask; the refuted STEP 4 bits 2/3 and STEP 5 bit 1 are NOT promoted; the campaign stays OPEN).  No new block, no renumbering, no new CLI option and no `TODO.md` change; the feature code is folded into the existing LAYER blocks by line ownership, and the promoted chain is 21 proper commits from `9c6a37dab` (final tree `a597a4b88d26eccda3db9ce0f240b45127350ee9`, derived tip `73de104ef`, release `v20-9c6a37dab-r656`):

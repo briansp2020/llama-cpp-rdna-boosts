@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 08:58:12 -0800
-Subject: [PATCH 07/24] ggml-cuda: one-token GLU -> Q8_1 with the exact
+Subject: [PATCH 07/27] ggml-cuda: one-token GLU -> Q8_1 with the exact
  quantize_q8_1 bytes on RDNA3_0 / RDNA4
 
 The three gemma4 decode fusions this patch carried as rdna-boosts PR #402 (the attention-tail norm hub, the V
@@ -55,10 +55,10 @@ own publish does since r537 (#513).
  ggml/src/ggml-cuda/mm.cuh                |  4 ++
  ggml/src/ggml-cuda/mmvq-ksplit-body.inc  |  2 +-
  ggml/src/ggml-cuda/mmvq-moe.cu           | 17 ++++-
- ggml/src/ggml-cuda/mmvq.cu               | 38 ++++++++--
+ ggml/src/ggml-cuda/mmvq.cu               | 40 +++++++++--
  ggml/src/ggml-cuda/mmvq.cuh              |  1 +
  ggml/src/ggml-cuda/unary.cu              | 35 +++++++--
- 7 files changed, 177 insertions(+), 12 deletions(-)
+ 7 files changed, 178 insertions(+), 13 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 index 2af0bef01c..9f922bb805 100644
@@ -255,7 +255,7 @@ index f3fb44310c..5dc73298fc 100644
              static const int pfiq_u = getenv("GGML_CUDA_MOE_PFIQ_U") ? atoi(getenv("GGML_CUDA_MOE_PFIQ_U")) : 2;
              if (pfiq_u == 2) { kern = dd ? mul_mat_vec_q_moe<type, RPB, CFUSE, false, 2, true> : mul_mat_vec_q_moe<type, RPB, CFUSE, false, 2>; }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index af8a2b791f..1bcd68bc2e 100644
+index af8a2b791f..ce422a7c2c 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1313,7 +1313,7 @@ static __device__ __forceinline__ float mmvq_gdn_epi(const float v, const int se
@@ -285,6 +285,15 @@ index af8a2b791f..1bcd68bc2e 100644
  #if defined(RDNA3_0)
  __attribute__((amdgpu_waves_per_eu(1, 6)))
  #endif
+@@ -1394,7 +1394,7 @@ static __global__ void mul_mat_vec_q_ksplit_x2_half(
+         const uint32_t ncols_x, const uint32_t stride_row_x, const uint32_t stride_col_y, uint32_t stride_col_dst) {
+ #if defined(RDNA3_0)
+     constexpr ggml_type type = GGML_TYPE_Q4_K;
+-    constexpr bool has_fusion = false, small_k = false, long_k = true, small_m = false, row_cat = false, gdn_epi = false;
++    constexpr bool has_fusion = false, small_k = false, long_k = true, small_m = false, row_cat = false, gdn_epi = false, glu_q8_exact = false;
+     constexpr int  rows_per_block = 4;
+     static_assert(calc_nwarps_weight(type, ncols_dst, get_device_table_id(), long_k, small_m) == 1, "the launcher uses one warp");
+     // one matrix: no ids, channels, samples
 @@ -1664,6 +1664,14 @@ static bool mmvq_has_fusion(const ggml_cuda_mm_fusion_args_device & fusion) {
  // epilogue) at the verify width (2-8 tokens, RDNA4), which was 1-token only; the launch also publishes the GLU output's Q8_1
  // blocks for the down projection (the shared expert ran gate ksplit, up ksplit and

@@ -1,22 +1,22 @@
-# ours: our production stack on top of the current rdna-boosts release (r656)
+# ours: our production stack on top of the current rdna-boosts release (r658)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Qwen3.8-Flash-Next UD-IQ4_XS with `-sm tensor` and `--host-experts mmap`. It is regenerated for each
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v20-9c6a37dab-r656`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `9c6a37dab` + the
+**Base:** `v20-9c6a37dab-r658`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `9c6a37dab` + the
 release). The patches apply to that release, not to the files beside `ours/` on this branch: a GitHub sync can move
 those to a newer release, and the release tags are not copied to forks.
 
 ```
 git clone -b ours https://github.com/briansp2020/llama-cpp-rdna-boosts ours-branch
-git clone -b v20-9c6a37dab-r656 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
+git clone -b v20-9c6a37dab-r658 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout 9c6a37dab
-bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r656 release
-git am ../ours-branch/ours/*.patch                               # 24 patches (0001-0024)
-git rev-parse HEAD^{tree}                                        # 67f278f3b303...
+bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r658 release
+git am ../ours-branch/ours/*.patch                               # 27 patches (0001-0027)
+git rev-parse HEAD^{tree}                                        # 2508e25f3755...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
@@ -67,7 +67,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `67f278f3b303`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `2508e25f3755`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -130,7 +130,7 @@ results for several engines on R9700 cards with its own runner.
 - **0001** is everything outside `moe-expert-cache.cu` that predates the 2026-12-01 cleanup; **0006** is our
   `--host-experts mmap` expert-cache tier. The release's `moe-expert-cache.cu` stays as released: our code lives in
   `moe-expert-tier.inc` and `moe-expert-tier-state.inc` and runs only for sparse (mmap) tables.
-- **0002-0024** each cover one area; a patch lists its changes in the order they were added.
+- **0002-0027** each cover one area; a patch lists its changes in the order they were added.
 - A fix to one of our patches goes into that patch, not into a new one.
 - Every behaviour change has an environment switch. The table gives the value that turns it off (or the opt-in).
   Changes marked bit-identical give the same output on or off.
@@ -162,7 +162,10 @@ results for several engines on R9700 cards with its own runner.
 | 0021 | **kv-region: windowed KV keeps the VRAM a slide releases (slide credits)**<br>The VRAM a slide released went back to the driver, where the workspace pools took it, so a later window growth found 0 MiB free and aborted. The released VRAM is now kept as a region credit and freed only for the window's own next mapping; a growth flips every tensor's newly spilled cells before it maps any. Greedy replies with a small window are byte-identical to the previous build; the 256K / 196,608-cell growth that aborted now grows | inert without `--kv-window` |
 | 0022 | **moe cache: a layer that runs twice per graph shares its remap launch**<br>A layer visited twice per graph (a looped model) alternates between two routing buffers, so its tables never shared one device remap launch; the last two buffers are now remembered (124 -> 64 launches per graph there). A layer that runs once is unaffected | (none) |
 | 0023 | **expert ids kept alive for the down + weighted reduction fold**<br>The fold's down launch also writes the reduction, so it declined whenever the allocator had placed that output over the expert ids. The ids are now an allocation dependency of the output, and the fold no longer declines for this. Output unchanged on the models here | (none) |
-| 0024 | **kv park: an out-of-order sequence moves in bulk**<br>`seq_compact` moved a sequence whose cells are not in position order one cell at a time, one synchronous copy per layer and K / V tensor: minutes for a long chat, with every slot waiting. The rows of each tensor are now read once, reordered in host memory and written back once (our test case: 73 s -> ~2 s). Posted as PR #665 | (none) |
+| 0024 | **few-row WMMA kernels scale the Q4_K and Q5_K products with `ggml_cuda_mul_small`**<br>One 24-bit multiply instead of a full 32-bit one; bit-identical, 4-7 % per launch at 9-16 columns on gfx1100. Posted as PR #667 | (none) |
+| 0025 | **server: a restored prompt stays in the prompt cache while its slot runs**<br>A restore moved the entry out of the cache, so a second request on the same conversation processed the whole prompt again. The slot now gets a clone and the entry stays, last in line for eviction. PR #666 with the entry at the back of the list, so a full cache keeps it too | `LLAMA_SERVER_CACHE_KEEP=0` |
+| 0026 | **kv park: a widely scattered sequence is read in windows**<br>The release's bulk move falls back to one read per run of cells when the gaps are larger than the sequence, as after several slots generated next to each other. The gaps are now read through, in windows of at most max(n, 4096) rows (5.2 s -> 0.03 s in our test) | (none) |
+| 0027 | **NemoChonk: F16 KV decode keeps the sparse tile kernel**<br>Ubatches of up to 8 tokens per stream pass the top-k bound for an F16 K / V pair, so the backend gathers the visible cells instead of scanning the whole cache. Quantized KV caches are unaffected | (none) |
 
 ## Settings that matter for this series
 
@@ -247,7 +250,29 @@ History, measured on our builds while these patches were ours: Unsloth `NemoChon
 
 `-sm layer` without MTP decodes 70 t/s at depth 0. The table was measured on r578 + 36; the folds added in r586 + 41 (the former 0034-0041) gave about 8 % more decode and 14 % more MTP decode at depth 0 (`-sm tensor` 95 -> 103 t/s, `-sm tensor` + MTP n-max 3 131-134 -> 151-152 t/s), not re-measured with `bench/llbench.py`. With MTP (and MTP + `ngram-mod`) the greedy text equals the text without it in each split mode. `-sm tensor` against `-sm layer`: full-logit KLD 0.0015, same top token 98.2 % (wikitext, 4 x 2048), the size of the release-vs-upstream difference on this model; `-ts 5,6` gives the same. A slot saved under one split mode restores under the other (byte-identical re-save). With `ngram-mod` and no model drafter (rollback window 0) every draft takes the server's checkpoint path, which is not exact for NemoChonk in either split mode.
 
-## Validation (r656 + 24, 2026-12-26)
+## Validation (r658 + 27, 2026-12-27)
+
+- Rebased from r656 onto r658 (same upstream `9c6a37dab`). Dropped: 0024 (kv park bulk move), in the release since r658
+  (PR #665). New: 0024 (few-row WMMA kernels scale with `ggml_cuda_mul_small`, posted as PR #667), 0025 (a restored prompt
+  stays in the prompt cache, an updated form of PR #666: the kept entry is the last one to be evicted), 0026 (kv park reads
+  a widely scattered sequence in windows) and 0027 (NemoChonk F16 KV decode keeps the sparse tile kernel).
+- 0007: a declaration missing on RDNA3_0 is fixed; r656 + 24 did not compile for gfx1100.
+- Production model (Qwen3.8-Flash-Next UD-IQ4_XS, 2x R9700 `-sm tensor`, the production compose file): the same
+  output as r656 + 24. Greedy `d7a351727c4d`, the 4.4K prompt set `48c8dc8d1949` (164 t/s), mid prefill `1997f40e8a3c`
+  (3,763 t/s), depth texts `8bb1a8df2fa9` / `1eef80d2cd8b`, 256K needle 6,358 (259,620-token prompt, 4,023 t/s
+  prefill); 0 faults. Qwen4-35B-A3B (Q4_K_M): short / MTP `883dd2a237df`, long / long MTP `8474808ebf1b`.
+- 0026: compaction after four interleaved 4,000-token generations: 5.2 s -> 0.03 s.
+- 0025: a second request on a running 64K-token conversation with a full cache: 20 s -> 0.2 s. 45 of 45 tool-call runs.
+- 0027: NemoChonk-Nano, 256K, F16 KV, 3 drafts, decode at 130K / 253K tokens: 90 / 69 -> 129 / 115 t/s. The text differs
+  from the release's F16 KV text (another kernel, same visible cells); no KLD run.
+- Run on the first 26 patches, before the 0025 update and 0027, not repeated: the validation suites (7-model comparison
+  against the stock r658 release, one-GPU production configuration, `-sm layer` and `-sm tensor`, Inkling-2-Mini): PASS,
+  0 problems, 0 warnings.
+- No stress run, no KLD run on the production model (its hashes are unchanged).
+- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
+  from a fresh clone) is tree `2508e25f3755`.
+
+### r656 + 24 (2026-12-26)
 
 - Rebased from r628 onto r656 (upstream llama.cpp is now `9c6a37dab`). Dropped: 0020 (windowed KV slides at the VRAM
   limit), in the release since r631 (PR #634). 0021 and 0022 are now 0020 and 0021. New: 0022 (a layer that runs twice per
@@ -292,24 +317,4 @@ History, measured on our builds while these patches were ours: Unsloth `NemoChon
 - `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
   from a fresh clone) is tree `34873551e0a8`.
 
-### r626 + 22 (2026-12-24)
-
-- Rebased from r618 onto r626 (same upstream `6a72ead81`). The release took four of our patches, which are dropped:
-  0016 and 0018 (gfx1100 Q8_0 verify width, PR #630, r625), 0021 (ngram-mod rollback window, PR #626, r624) and
-  0022 (kv park compact check, PR #625, r620); our qwen4exp MTP draft KV window (PR #632) went straight into r626.
-  Conflicts: the scheduler's prefill split (the release's r619 MoE up / gate split plan, with our prefetch-width merge
-  rule first) and the mmvq rows-per-block table (the release's Q8_0 rule first, then ours).
-- Clean-up: two later patches' edits folded into the patches they belong to (0006's lending hooks into 0001, 0007's
-  Q8_1 scale write into 0002); dead code removed (0004's queued checkpoint copy, 0005's routed NVFP4 MMB escapes).
-- 0020: the KV stage mirror is refreshed once per dirty flag (the version posted as PR #634).
-- Production model (Qwen3.8-Flash-Next UD-IQ4_XS, 2x R9700 `-sm tensor`, the production compose file): the same
-  output as r618 + 26. Greedy `d7a351727c4d`, the 4.4K prompt set `48c8dc8d1949`, mid prefill `1997f40e8a3c`, depth
-  texts `8bb1a8df2fa9` / `1eef80d2cd8b`, 256K needle 6,358 (259,620-token prompt, 4,049 t/s prefill); 0 faults.
-  Qwen4-35B-A3B (Q4_K_M): short / MTP `883dd2a237df`, long / long MTP `8474808ebf1b`.
-- Validation suites (7-model comparison against the stock r626 release, one-GPU production configuration, `-sm layer`
-  and `-sm tensor`, Inkling-2-Mini): PASS, 0 problems, 0 warnings.
-- No stress run, no new KLD run (the production hashes are unchanged).
-- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
-  from a fresh clone) is tree `810b0cf48827`.
-
-Earlier validation runs (r542 to r618) are in this file's git history.
+Earlier validation runs (r542 to r626) are in this file's git history.

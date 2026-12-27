@@ -206504,7 +206504,7 @@ index feda32622..f5edf3136 100644
  
                  if (*pos != '}') {
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 21967fd74..d850a5d1d 100644
+index 21967fd74..365be2e0b 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -7,15 +7,19 @@
@@ -207112,7 +207112,7 @@ index 21967fd74..d850a5d1d 100644
      if (top_k) {
          mask = mask ? mask : inp->self_attn_mask.raw;
          if (cparams.training) {
-@@ -3743,8 +3995,31 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3743,8 +3995,36 @@ ggml_tensor * llm_graph_context::build_attn(
                  // finish selection before cpy_k so store + gather stay in one CPU split
                  ggml_build_forward_expand(gf, kv_rows);
                  ggml_build_forward_expand(gf, mask);
@@ -207125,9 +207125,14 @@ index 21967fd74..d850a5d1d 100644
 +
 +                ggml_build_forward_expand(gf, kv_rows);
 +                ggml_build_forward_expand(gf, mask);
-+            } else if (llama_nemochonk_sparse_topk_mode() == 3 && mask && mask->ne[3] == 1 && mask->ne[1] == n_tokens) {
++            } else if (llama_nemochonk_sparse_topk_mode() == 3 && mask && mask->ne[3] == 1 && mask->ne[1] == n_tokens &&
++                    n_tokens > 8) {
 +                // WIP STEP 1B direct: no dense top-k mask.  Keep the base kq mask as the shape oracle
 +                // and hand top_k to the backend, which builds the sparse union + membership itself.
++                // The decode/verify band (n_tokens <= 8) has no sparse kernel for the quantized KV
++                // cache (the RDNA4 sparse MMA instances need ncols >= 16), so the dense fallback
++                // below must build the top-k mask -- otherwise the tile kernel ignores the sparse
++                // source and attends with only the causal mask.
 +                attn_n_kv_max = n_top;
 +                attn_sparse_topk = top_k;
              } else {
@@ -207144,7 +207149,7 @@ index 21967fd74..d850a5d1d 100644
              }
          }
  
-@@ -3755,12 +4030,31 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3755,12 +4035,31 @@ ggml_tensor * llm_graph_context::build_attn(
              ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
              ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
          }
@@ -207178,7 +207183,7 @@ index 21967fd74..d850a5d1d 100644
      cb(cur, "kqv_out", il);
  
      if (inp->self_v_rot[il]) {
-@@ -3778,12 +4072,8 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3778,12 +4077,8 @@ ggml_tensor * llm_graph_context::build_attn(
      return cur;
  }
  
@@ -207193,7 +207198,7 @@ index 21967fd74..d850a5d1d 100644
  
      auto inp = std::make_unique<llm_graph_input_attn_k>(hparams, cparams, mctx_cur);
  
-@@ -3792,7 +4082,7 @@ static std::unique_ptr<llm_graph_input_attn_k> build_attn_inp_k_impl(
+@@ -3792,7 +4087,7 @@ static std::unique_ptr<llm_graph_input_attn_k> build_attn_inp_k_impl(
  
          inp->self_k_idxs = mctx_cur->build_input_k_idxs(ctx0, ubatch);
  
@@ -207202,7 +207207,7 @@ index 21967fd74..d850a5d1d 100644
      }
  
      return inp;
-@@ -3801,7 +4091,7 @@ static std::unique_ptr<llm_graph_input_attn_k> build_attn_inp_k_impl(
+@@ -3801,7 +4096,7 @@ static std::unique_ptr<llm_graph_input_attn_k> build_attn_inp_k_impl(
  llm_graph_input_attn_k * llm_graph_context::build_attn_inp_k() const {
      const auto * mctx_cur = static_cast<const llama_kv_cache_context *>(mctx);
  
@@ -207211,7 +207216,7 @@ index 21967fd74..d850a5d1d 100644
  
      return (llm_graph_input_attn_k *) res->add_input(std::move(inp));
  }
-@@ -4036,16 +4326,17 @@ static ggml_tensor * build_attn_iswa_impl(
+@@ -4036,16 +4331,17 @@ static ggml_tensor * build_attn_iswa_impl(
  
      // these nodes are added to the graph together so that they are not reordered
      // by doing so, the number of splits in the graph is reduced
@@ -207233,7 +207238,7 @@ index 21967fd74..d850a5d1d 100644
      // whole seq fits into batch in training mode
      const bool use_kv_cur = cparams.training && k_cur && v_cur;
      if (use_kv_cur) {
-@@ -4238,25 +4529,23 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -4238,25 +4534,23 @@ ggml_tensor * llm_graph_context::build_attn(
      return cur;
  }
  
@@ -207265,7 +207270,7 @@ index 21967fd74..d850a5d1d 100644
  
          inp->self_k_rot_lid = mctx_cur->get_lid()->get_k_rot();
      }
-@@ -4267,7 +4556,7 @@ static std::unique_ptr<llm_graph_input_attn_k_dsa> build_attn_inp_k_dsa_impl(
+@@ -4267,7 +4561,7 @@ static std::unique_ptr<llm_graph_input_attn_k_dsa> build_attn_inp_k_dsa_impl(
  llm_graph_input_attn_k_dsa * llm_graph_context::build_attn_inp_k_dsa() const {
      const auto * mctx_cur = static_cast<const llama_kv_cache_dsa_context *>(mctx);
  
@@ -207274,7 +207279,7 @@ index 21967fd74..d850a5d1d 100644
  
      return (llm_graph_input_attn_k_dsa *) res->add_input(std::move(inp));
  }
-@@ -4275,14 +4564,14 @@ llm_graph_input_attn_k_dsa * llm_graph_context::build_attn_inp_k_dsa() const {
+@@ -4275,14 +4569,14 @@ llm_graph_input_attn_k_dsa * llm_graph_context::build_attn_inp_k_dsa() const {
  llm_graph_input_attn_k_dsa_iswa * llm_graph_context::build_attn_inp_k_dsa_iswa() const {
      const auto * mctx_cur = static_cast<const llama_kv_cache_dsa_iswa_context *>(mctx);
  
@@ -207291,7 +207296,7 @@ index 21967fd74..d850a5d1d 100644
  
      auto inp = std::make_unique<llm_graph_input_attn_k_dsa_iswa>(std::move(inp_dsa), std::move(inp_swa), mctx_cur);
  
-@@ -4303,7 +4592,7 @@ llm_graph_input_attn_kv_msa * llm_graph_context::build_attn_inp_kv_msa(bool msa_
+@@ -4303,7 +4597,7 @@ llm_graph_input_attn_kv_msa * llm_graph_context::build_attn_inp_kv_msa(bool msa_
          inp->self_k_idxs = mctx_base->build_input_k_idxs(ctx0, ubatch);
          inp->self_v_idxs = mctx_base->build_input_v_idxs(ctx0, ubatch);
  
@@ -207300,7 +207305,7 @@ index 21967fd74..d850a5d1d 100644
      }
  
      inp->self_k_rot = mctx_base->get_k_rot();
-@@ -4328,7 +4617,7 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
+@@ -4328,7 +4622,7 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
          inp->self_k_idxs = mctx_cur->get_base()->build_input_k_idxs(ctx0, ubatch);
          inp->self_v_idxs = mctx_cur->get_base()->build_input_v_idxs(ctx0, ubatch);
  
@@ -207309,7 +207314,7 @@ index 21967fd74..d850a5d1d 100644
      }
  
      {
-@@ -4337,7 +4626,7 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
+@@ -4337,7 +4631,7 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
          inp->self_k_idxs_swa = mctx_cur->get_swa()->build_input_k_idxs(ctx0, ubatch);
          inp->self_v_idxs_swa = mctx_cur->get_swa()->build_input_v_idxs(ctx0, ubatch);
  
@@ -207318,7 +207323,7 @@ index 21967fd74..d850a5d1d 100644
      }
  
      inp->self_k_rot = mctx_cur->get_base()->get_k_rot();
-@@ -4357,7 +4646,7 @@ llm_graph_input_attn_k_iswa * llm_graph_context::build_attn_inp_k_iswa() const {
+@@ -4357,7 +4651,7 @@ llm_graph_input_attn_k_iswa * llm_graph_context::build_attn_inp_k_iswa() const {
      {
          inp->self_k_idxs = mctx_cur->get_base()->build_input_k_idxs(ctx0, ubatch);
  
@@ -207327,7 +207332,7 @@ index 21967fd74..d850a5d1d 100644
      }
  
      {
-@@ -4365,7 +4654,7 @@ llm_graph_input_attn_k_iswa * llm_graph_context::build_attn_inp_k_iswa() const {
+@@ -4365,7 +4659,7 @@ llm_graph_input_attn_k_iswa * llm_graph_context::build_attn_inp_k_iswa() const {
  
          inp->self_k_idxs_swa = mctx_cur->get_swa()->build_input_k_idxs(ctx0, ubatch);
  
@@ -207336,7 +207341,7 @@ index 21967fd74..d850a5d1d 100644
      }
  
      inp->self_k_rot = mctx_cur->get_base()->get_k_rot();
-@@ -4418,10 +4707,22 @@ ggml_tensor * llm_graph_context::build_rs(
+@@ -4418,10 +4712,22 @@ ggml_tensor * llm_graph_context::build_rs(
      GGML_UNUSED(rs_size);
      ggml_tensor * states = ggml_reshape_2d(ctx0, s, state_size, s->ne[1]);
  
@@ -207361,7 +207366,7 @@ index 21967fd74..d850a5d1d 100644
  
      // copy states
      // NOTE: assuming the copy destinations are ALL contained between rs_head and rs_head + n_rs
-@@ -4439,22 +4740,27 @@ ggml_tensor * llm_graph_context::build_rs(
+@@ -4439,22 +4745,27 @@ ggml_tensor * llm_graph_context::build_rs(
          output_states = ggml_view_2d(ctx0, states_all, state_size, n_seqs, states_all->nb[1], 0);
      } else {
          // move the gathered states into their cells, the readers then read them from the cache
@@ -207398,7 +207403,7 @@ index 21967fd74..d850a5d1d 100644
  
      return output_states;
  }
-@@ -4473,11 +4779,20 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
+@@ -4473,11 +4784,20 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
  
      inp->s_copy = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_rs);
      ggml_set_input(inp->s_copy);
@@ -207419,7 +207424,7 @@ index 21967fd74..d850a5d1d 100644
      inp->head = mctx_cur->get_head();
      inp->rs_z = mctx_cur->get_rs_z();
  
-@@ -4540,9 +4855,26 @@ ggml_tensor * llm_graph_context::build_rs(
+@@ -4540,9 +4860,26 @@ ggml_tensor * llm_graph_context::build_rs(
      // state: it still holds the n_rs - n_seqs extra states and copies no state of a single sequence ubatch
      ggml_tensor * state_copy = get_state_rows ? inp->s_copy_tail : from_cache ? inp->s_copy_rows : inp->s_copy;
  
@@ -207447,7 +207452,7 @@ index 21967fd74..d850a5d1d 100644
  }
  
  void llm_graph_context::build_conv_state_store(
-@@ -4651,7 +4983,7 @@ llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
+@@ -4651,7 +4988,7 @@ llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
      const auto * mctx_cur = static_cast<const llama_memory_hybrid_context *>(mctx);
  
      auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, hparams, cparams, mctx_cur->get_recr());
@@ -207456,7 +207461,7 @@ index 21967fd74..d850a5d1d 100644
  
      auto inp = std::make_unique<llm_graph_input_mem_hybrid>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur);
  
-@@ -4662,7 +4994,7 @@ llm_graph_input_mem_hybrid_k * llm_graph_context::build_inp_mem_hybrid_k() const
+@@ -4662,7 +4999,7 @@ llm_graph_input_mem_hybrid_k * llm_graph_context::build_inp_mem_hybrid_k() const
      const auto * mctx_cur = static_cast<const llama_memory_hybrid_context *>(mctx);
  
      auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, hparams, cparams, mctx_cur->get_recr());
@@ -207465,7 +207470,7 @@ index 21967fd74..d850a5d1d 100644
  
      auto inp = std::make_unique<llm_graph_input_mem_hybrid_k>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur);
  
-@@ -4683,14 +5015,14 @@ llm_graph_input_mem_hybrid_iswa * llm_graph_context::build_inp_mem_hybrid_iswa()
+@@ -4683,14 +5020,14 @@ llm_graph_input_mem_hybrid_iswa * llm_graph_context::build_inp_mem_hybrid_iswa()
          inp_attn->self_k_idxs = attn_ctx->get_base()->build_input_k_idxs(ctx0, ubatch);
          inp_attn->self_v_idxs = attn_ctx->get_base()->build_input_v_idxs(ctx0, ubatch);
  
@@ -207482,7 +207487,7 @@ index 21967fd74..d850a5d1d 100644
      }
  
      inp_attn->self_k_rot = attn_ctx->get_base()->get_k_rot();
-@@ -4720,14 +5052,14 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
+@@ -4720,14 +5057,14 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
          inp_attn->self_k_idxs = attn_ctx->get_base()->build_input_k_idxs(ctx0, ubatch);
          inp_attn->self_v_idxs = attn_ctx->get_base()->build_input_v_idxs(ctx0, ubatch);
  
@@ -207499,7 +207504,7 @@ index 21967fd74..d850a5d1d 100644
      }
  
      inp_attn->self_k_rot = attn_ctx->get_base()->get_k_rot();
-@@ -4934,6 +5266,18 @@ void llm_graph_context::build_layer_inp_dev() const {
+@@ -4934,6 +5271,18 @@ void llm_graph_context::build_layer_inp_dev() const {
      inp->idxs = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, n_tokens);
      ggml_set_input(inp->idxs);
  
@@ -207518,7 +207523,7 @@ index 21967fd74..d850a5d1d 100644
      // row layout: [layer_0 | layer_1 | ...] in ascending layer id order
      int64_t col = 0;
      for (size_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
-@@ -4945,9 +5289,25 @@ void llm_graph_context::build_layer_inp_dev() const {
+@@ -4945,9 +5294,25 @@ void llm_graph_context::build_layer_inp_dev() const {
          GGML_ASSERT(src != nullptr && "layer input tensor is null");
          GGML_ASSERT(src->ne[0] == n_embd);
  
@@ -207544,7 +207549,7 @@ index 21967fd74..d850a5d1d 100644
      }
      GGML_ASSERT(col*n_embd == layer_inp_dev->ne[0]);
  
-@@ -4956,19 +5316,50 @@ void llm_graph_context::build_layer_inp_dev() const {
+@@ -4956,19 +5321,50 @@ void llm_graph_context::build_layer_inp_dev() const {
  
  void llm_graph_context::build_h_nextn_dev() const {
      ggml_tensor * src = res->t_h_nextn;
@@ -208445,7 +208450,7 @@ index ecd14c68d..6e0aadefd 100644
  }
  
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 07cd83ea2..bda56c82a 100644
+index 07cd83ea2..10608c78a 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -5,6 +5,9 @@
@@ -208747,7 +208752,7 @@ index 07cd83ea2..bda56c82a 100644
      // the current index from where we start searching for a free slot in the ring buffer of KV cells (see find_slot())
      // note: this is not part of the KV state and it's only used to speed-up the find_slot() method
      std::vector<uint32_t> v_heads;
-@@ -374,6 +582,29 @@ private:
+@@ -374,6 +582,32 @@ private:
  
      std::vector<kv_layer> layers;
  
@@ -208763,6 +208768,9 @@ index 07cd83ea2..bda56c82a 100644
 +    // moves cells [src, src + n) to [dst, dst + n) on stream 0, K/V data and cell state, overlap-safe
 +    void park_move(uint32_t src, uint32_t dst, uint32_t n);
 +
++    // move the cells src[k] of stream 0 to dst + k, in any order, through host memory
++    void cells_move(const std::vector<uint32_t> & src, uint32_t dst);
++
 +    // moves the parked sequences up so that they sit together at the top of the cache, in their order: a sequence that
 +    // leaves the stack would otherwise leave a hole that the next one to come down cannot use
 +    void park_compact();
@@ -208777,7 +208785,7 @@ index 07cd83ea2..bda56c82a 100644
      // model layer id -> KV cache layer id
      std::unordered_map<int32_t, int32_t> map_layer_ids;
  
-@@ -454,6 +685,27 @@ public:
+@@ -454,6 +688,27 @@ public:
  
      uint32_t get_n_kv() const;
      uint32_t get_n_kv_rows() const;
@@ -208805,7 +208813,7 @@ index 07cd83ea2..bda56c82a 100644
  
      ggml_type type_k() const;
      ggml_type type_v() const;
-@@ -493,6 +745,12 @@ public:
+@@ -493,6 +748,12 @@ public:
              const llama_ubatch * ubatch, uint32_t kpool) const;
      void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
  
@@ -208819,7 +208827,7 @@ index 07cd83ea2..bda56c82a 100644
      void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
  
 diff --git a/src/llama-kv-cells.h b/src/llama-kv-cells.h
-index 488c6cbef..776b94d38 100644
+index 488c6cbef..394798047 100644
 --- a/src/llama-kv-cells.h
 +++ b/src/llama-kv-cells.h
 @@ -10,6 +10,7 @@
@@ -208839,7 +208847,7 @@ index 488c6cbef..776b94d38 100644
      }
  
      void reset_shift() {
-@@ -147,6 +150,38 @@ public:
+@@ -147,6 +150,82 @@ public:
          return has_shift;
      }
  
@@ -208875,10 +208883,54 @@ index 488c6cbef..776b94d38 100644
 +        seq_pos_add(idst);
 +    }
 +
++    // move the non-empty cells src[k] to dst + k, in any order; the target cells must be empty or among src
++    void mv(const std::vector<uint32_t> & src, uint32_t dst) {
++        const size_t n = src.size();
++
++        std::vector<llama_pos>         tmp_pos  (n);
++        std::vector<llama_kv_cell_ext> tmp_ext  (n);
++        std::vector<llama_pos>         tmp_shift(n);
++        std::vector<seq_set_t>         tmp_seq  (n);
++
++        for (size_t k = 0; k < n; ++k) {
++            const uint32_t i = src[k];
++
++            assert(i < pos.size());
++            assert(pos[i] != -1);
++
++            tmp_pos  [k] = pos  [i];
++            tmp_ext  [k] = ext  [i];
++            tmp_shift[k] = shift[i];
++            tmp_seq  [k] = seq  [i];
++
++            rm(i);
++        }
++
++        for (size_t k = 0; k < n; ++k) {
++            const uint32_t i = dst + k;
++
++            assert(i < pos.size());
++            assert(pos[i] == -1);
++
++            pos  [i] = tmp_pos  [k];
++            ext  [i] = tmp_ext  [k];
++            shift[i] = tmp_shift[k];
++            seq  [i] = tmp_seq  [k];
++
++            if (seq[i].count() > 1) {
++                n_multi++;
++            }
++
++            used.insert(i);
++
++            seq_pos_add(i);
++        }
++    }
++
      // move cell isrc to idst (used during defrag)
      //void mv(uint32_t isrc, uint32_t idst) {
      //    assert(isrc < pos.size());
-@@ -182,6 +217,10 @@ public:
+@@ -182,6 +261,10 @@ public:
              res.ext[j] = ext[idx];
              res.seq[j] = seq[idx];
  
@@ -208889,7 +208941,7 @@ index 488c6cbef..776b94d38 100644
              assert(shift[idx] == 0);
          }
  
-@@ -201,6 +240,10 @@ public:
+@@ -201,6 +284,10 @@ public:
              res.ext[j] = ext[idx];
              res.seq[j] = seq[idx];
  
@@ -208900,7 +208952,7 @@ index 488c6cbef..776b94d38 100644
              assert(shift[idx] == 0);
          }
  
-@@ -226,10 +269,18 @@ public:
+@@ -226,10 +313,18 @@ public:
                  seq_pos_rm(i + j);
              }
  
@@ -208919,7 +208971,7 @@ index 488c6cbef..776b94d38 100644
              if (pos[idx] != -1) {
                  seq_pos_add(i + j);
              }
-@@ -257,10 +308,18 @@ public:
+@@ -257,10 +352,18 @@ public:
                  seq_pos_rm(idx);
              }
  
@@ -208938,7 +208990,7 @@ index 488c6cbef..776b94d38 100644
              if (pos[idx] != -1) {
                  seq_pos_add(idx);
              }
-@@ -275,6 +334,9 @@ public:
+@@ -275,6 +378,9 @@ public:
          assert(pos[i] != -1);
  
          seq_pos_rm(i);
@@ -208948,7 +209000,7 @@ index 488c6cbef..776b94d38 100644
          seq[i].reset();
  
          pos[i] = -1;
-@@ -292,6 +354,9 @@ public:
+@@ -292,6 +398,9 @@ public:
          assert(pos[i] != -1);
          assert(seq_id >= 0);
  
@@ -208958,7 +209010,7 @@ index 488c6cbef..776b94d38 100644
          seq[i].reset(seq_id);
          seq_pos_dec(seq_id, i);
  
-@@ -335,6 +400,9 @@ public:
+@@ -335,6 +444,9 @@ public:
  
          if (seq[i].test(seq_id)) {
              seq_pos_rm(i);
@@ -208968,7 +209020,7 @@ index 488c6cbef..776b94d38 100644
              seq[i].reset();
  
              seq[i].set(seq_id);
-@@ -345,6 +413,9 @@ public:
+@@ -345,6 +457,9 @@ public:
  
          if (seq[i].any()) {
              seq_pos_rm(i);
@@ -208978,7 +209030,7 @@ index 488c6cbef..776b94d38 100644
              seq[i].reset();
  
              pos[i] = -1;
-@@ -369,6 +440,11 @@ public:
+@@ -369,6 +484,11 @@ public:
          return seq[i].count();
      }
  
@@ -208990,7 +209042,7 @@ index 488c6cbef..776b94d38 100644
      // the full set of sequences this cell is visible to
      const seq_set_t & seq_get_all(uint32_t i) const {
          assert(i < pos.size());
-@@ -384,6 +460,23 @@ public:
+@@ -384,6 +504,23 @@ public:
          return seq[i].test(seq_id);
      }
  
@@ -209014,7 +209066,7 @@ index 488c6cbef..776b94d38 100644
      // the (pos, cell) pairs of sequence seq_id, ordered by position
      const std::set<std::pair<llama_pos, uint32_t>> & seq_pos_get(llama_seq_id seq_id) const {
          assert(seq_id >= 0);
-@@ -418,6 +511,10 @@ public:
+@@ -418,6 +555,10 @@ public:
  
          seq[i].set(seq_id);
          seq_pos_inc(seq_id, i);
@@ -209025,7 +209077,7 @@ index 488c6cbef..776b94d38 100644
      }
  
      // return the sequence id of this cell
-@@ -615,6 +712,9 @@ public:
+@@ -615,6 +756,9 @@ public:
          has_shift = true;
  
          if (pos[i] < 0) {
@@ -209035,7 +209087,7 @@ index 488c6cbef..776b94d38 100644
              seq[i].reset();
              pos[i] = -1;
              shift[i] = 0;
-@@ -679,6 +779,9 @@ private:
+@@ -679,6 +823,9 @@ private:
      // the bitset seq[i] tells us which sequences are currently occupying the i-th cell
      std::vector<seq_set_t> seq;
  
@@ -209504,10 +209556,10 @@ index 000000000..80f60dc51
 +}
 diff --git a/src/llama-kv-park.cpp b/src/llama-kv-park.cpp
 new file mode 100644
-index 000000000..aa79567f7
+index 000000000..edb2be1ec
 --- /dev/null
 +++ b/src/llama-kv-park.cpp
-@@ -0,0 +1,621 @@
+@@ -0,0 +1,627 @@
 +// The KV cache's sequence PARKING -- block 12's feature, end to end: the mechanism (park/unpark/compaction)
 +// and the entry points the cache, `common/` and the server call.
 +//
@@ -209523,8 +209575,11 @@ index 000000000..aa79567f7
 +#include "llama-impl.h"
 +#include "llama-model.h"
 +
++#include <algorithm>
 +#include <cstdlib>
 +#include <cstring>
++#include <memory>
++#include <numeric>
 +
 +// ---------------------------------------------------------------------------------------------
 +// sequence parking (patch-restructure T5: moved out of src/llama-kv-cache.cpp; T7: its own TU)
@@ -209572,8 +209627,113 @@ index 000000000..aa79567f7
 +    }
 +}
 +
++// A block copy between cells costs one synchronous round trip per layer, K/V and device, whatever its length, so a move
++// that would need more block copies than this goes through host memory instead (cells_move).
++static constexpr uint32_t LLAMA_KV_MOVE_MAX_BLOCKS = 32;
++
++// block copies park_move() needs: it never copies more cells at once than the distance they move
++static uint32_t llama_kv_move_blocks(uint32_t src, uint32_t dst, uint32_t n) {
++    const uint32_t dist = src > dst ? src - dst : dst - src;
++    return n == 0 || dist == 0 ? 0 : (n + std::min(n, dist) - 1)/std::min(n, dist);
++}
++
++// move the cells src[0], src[1], ... to [dst, dst + src.size()), in any order: every row is read before one is written,
++// with one write per tensor.  The target cells must be empty or among src.
++void llama_kv_cache::cells_move(const std::vector<uint32_t> & src, uint32_t dst) {
++    const size_t n = src.size();
++    if (n == 0) {
++        return;
++    }
++
++    // read the cells in few ranges: a short gap is cheaper to read through than another round trip, but cap the
++    // read-ahead at twice the moved rows so a widely scattered layout cannot allocate a whole-cache buffer
++    std::vector<uint32_t> sorted = src;
++    std::sort(sorted.begin(), sorted.end());
++
++    auto build_ranges = [&](uint32_t max_gap) {
++        std::vector<std::pair<uint32_t, uint32_t>> res; // [first, last)
++        for (const uint32_t i : sorted) {
++            if (res.empty() || i - res.back().second > max_gap) {
++                res.push_back({ i, i + 1 });
++            } else {
++                res.back().second = i + 1;
++            }
++        }
++        return res;
++    };
++    auto count_read = [](const std::vector<std::pair<uint32_t, uint32_t>> & r) {
++        size_t res = 0;
++        for (const auto & x : r) {
++            res += x.second - x.first;
++        }
++        return res;
++    };
++
++    auto ranges = build_ranges(256);
++    size_t n_read = count_read(ranges);
++    if (n_read > 2*n) {
++        ranges = build_ranges(0);
++        n_read = count_read(ranges);
++    }
++
++    // the row of each cell in the read buffer
++    std::vector<size_t> row(n);
++    {
++        std::vector<size_t> base(ranges.size());
++        for (size_t r = 1; r < ranges.size(); ++r) {
++            base[r] = base[r - 1] + (ranges[r - 1].second - ranges[r - 1].first);
++        }
++        for (size_t k = 0; k < n; ++k) {
++            const auto it = std::upper_bound(ranges.begin(), ranges.end(), src[k],
++                    [](uint32_t i, const std::pair<uint32_t, uint32_t> & r) { return i < r.second; });
++            row[k] = base[it - ranges.begin()] + (src[k] - it->first);
++        }
++    }
++
++    // sized before the first write, so that a failed allocation leaves the cells as they were
++    size_t rs_max = 0;
++    for (const auto & layer : layers) {
++        for (const ggml_tensor * t : { layer.k, layer.v }) {
++            rs_max = std::max(rs_max, t == nullptr ? 0 : t->nb[1]);
++        }
++    }
++    std::unique_ptr<uint8_t[]> buf_src(new uint8_t[n_read*rs_max]);
++    std::unique_ptr<uint8_t[]> buf_dst(new uint8_t[n*rs_max]);
++
++    for (const auto & layer : layers) {
++        for (ggml_tensor * t : { layer.k, layer.v }) {
++            if (t == nullptr) {
++                continue;
++            }
++            const size_t rs = t->nb[1];
++
++            size_t off = 0;
++            for (const auto & r : ranges) {
++                const size_t size = (r.second - r.first)*rs;
++                ggml_backend_tensor_get(t, buf_src.get() + off, r.first*rs, size);
++                off += size;
++            }
++            for (size_t k = 0; k < n; ++k) {
++                memcpy(buf_dst.get() + k*rs, buf_src.get() + row[k]*rs, rs);
++            }
++            ggml_backend_tensor_set(t, buf_dst.get(), dst*rs, n*rs);
++        }
++    }
++
++    v_cells[0].mv(src, dst);
++
++    kv_pool_invalidate(); // as in park_move
++}
++
 +void llama_kv_cache::park_move(uint32_t src, uint32_t dst, uint32_t n) {
 +    if (src == dst || n == 0) {
++        return;
++    }
++
++    if (llama_kv_move_blocks(src, dst, n) > LLAMA_KV_MOVE_MAX_BLOCKS) {
++        std::vector<uint32_t> idxs(n);
++        std::iota(idxs.begin(), idxs.end(), src);
++        cells_move(idxs, dst);
 +        return;
 +    }
 +
@@ -209907,8 +210067,6 @@ index 000000000..aa79567f7
 +        return true;
 +    }
 +
-+    const uint32_t bound = parked.empty() ? cells.size() : park_bound();
-+
 +    std::vector<uint32_t> src;
 +    src.reserve(n);
 +    for (const auto & [pos, i] : sp) {
@@ -209916,136 +210074,36 @@ index 000000000..aa79567f7
 +        src.push_back(i);
 +    }
 +
-+    bool identity = true;
-+    bool inc      = true;
-+    bool all_ge   = true;
-+    bool all_le   = true;
-+    for (uint32_t k = 0; k < n; ++k) {
-+        if (src[k] != k) {
-+            identity = false;
-+        }
-+        if (k > 0 && src[k] <= src[k - 1]) {
-+            inc = false;
-+        }
-+        if (src[k] < k) {
-+            all_ge = false;
-+        }
-+        if (src[k] > k) {
-+            all_le = false;
-+        }
++    // the leading cells that are in place stay there
++    uint32_t k0 = 0;
++    while (k0 < n && src[k0] == k0) {
++        ++k0;
 +    }
 +
-+    if (identity) {
-+        return true;
++    // cells in increasing order only move down: runs with consecutive source cells can move as blocks, in order
++    struct run_t { uint32_t src0; uint32_t dst0; uint32_t len; };
++    std::vector<run_t> runs;
++    uint32_t n_blocks = 0;
++    bool     blocks   = true;
++    for (uint32_t k = k0; k < n && blocks; ) {
++        uint32_t len = 1;
++        while (k + len < n && src[k + len] == src[k] + len) {
++            ++len;
++        }
++        runs.push_back({ src[k], k, len });
++        n_blocks += llama_kv_move_blocks(src[k], k, len);
++        blocks    = n_blocks <= LLAMA_KV_MOVE_MAX_BLOCKS && (k == k0 || src[k] > src[k - 1]);
++        k += len;
 +    }
 +
-+    if (!(inc && (all_ge || all_le))) {
-+        // the cell-by-cell fallback needs one free scratch cell outside the compacted range; refuse before
-+        // changing anything when the cache has none
-+        bool all_inside = true;
-+        for (uint32_t k = 0; k < n; ++k) {
-+            if (src[k] >= n) {
-+                all_inside = false;
-+                break;
-+            }
-+        }
-+        if (all_inside && bound <= n) {
-+            return false;
-+        }
-+    }
-+
-+    if (inc && (all_ge || all_le)) {
-+        // monotonic: gather runs with consecutive source and target indices and move each run as a block
-+        struct run_t { uint32_t src0; uint32_t dst0; uint32_t len; };
-+        std::vector<run_t> runs;
-+        for (uint32_t k = 0; k < n; ) {
-+            uint32_t len = 1;
-+            while (k + len < n && src[k + len] == src[k] + len) {
-+                ++len;
-+            }
-+            runs.push_back({ src[k], k, len });
-+            k += len;
-+        }
-+        if (all_ge) {
-+            for (const auto & r : runs) {
-+                park_move(r.src0, r.dst0, r.len);
-+            }
-+        } else {
-+            for (size_t i = runs.size(); i-- > 0; ) {
-+                park_move(runs[i].src0, runs[i].dst0, runs[i].len);
-+            }
++    if (blocks) {
++        for (const auto & r : runs) {
++            park_move(r.src0, r.dst0, r.len);
 +        }
 +    } else {
-+        // general permutation: fill the chains that end in an empty target cell, then rotate the cycles
-+        // through one free scratch cell (cell-by-cell moves; only non-monotonic layouts take this path)
-+        const uint32_t csize = cells.size();
-+        std::vector<int64_t> cell_tgt(csize, -1);
-+        std::vector<uint32_t> src_cell(n, 0);
-+        for (uint32_t k = 0; k < n; ++k) {
-+            cell_tgt[src[k]] = (int64_t) k;
-+            src_cell[k]      = src[k];
-+        }
-+
-+        bool progress = true;
-+        while (progress) {
-+            progress = false;
-+            for (uint32_t t = 0; t < n; ++t) {
-+                if (cells.is_empty(t)) {
-+                    const uint32_t s = src_cell[t];
-+                    if (s == t || cell_tgt[s] != (int64_t) t) {
-+                        continue;
-+                    }
-+                    park_move(s, t, 1);
-+                    cell_tgt[s] = -1;
-+                    cell_tgt[t] = (int64_t) t;
-+                    src_cell[t] = t;
-+                    progress    = true;
-+                }
-+            }
-+        }
-+
-+        // find a free scratch cell outside the compacted range
-+        uint32_t tmp = csize;
-+        for (uint32_t i = n; i < bound; ++i) {
-+            if (cells.is_empty(i)) {
-+                tmp = i;
-+                break;
-+            }
-+        }
-+        if (tmp == csize) {
-+            return false;
-+        }
-+
-+        for (uint32_t t = 0; t < n; ++t) {
-+            if (cell_tgt[t] == (int64_t) t || cell_tgt[t] < 0) {
-+                continue;
-+            }
-+            // t is in a cycle: move t to the scratch cell, then chase the inverse mapping until the data
-+            // for the first vacated target is in tmp and moves into the last vacated target
-+            const uint32_t c0 = t;
-+            const uint32_t c1 = (uint32_t) cell_tgt[c0];
-+            park_move(c0, tmp, 1);
-+            cell_tgt[c0] = -1;
-+            cell_tgt[tmp] = (int64_t) c1;
-+            src_cell[c1] = tmp;
-+
-+            uint32_t cur = c0;
-+            while (true) {
-+                const uint32_t s = src_cell[cur];
-+                if (s == tmp) {
-+                    park_move(tmp, cur, 1);
-+                    cell_tgt[tmp] = -1;
-+                    cell_tgt[cur] = (int64_t) cur;
-+                    src_cell[cur] = cur;
-+                    break;
-+                }
-+                park_move(s, cur, 1);
-+                cell_tgt[s]   = -1;
-+                cell_tgt[cur] = (int64_t) cur;
-+                src_cell[cur] = cur;
-+                cur = s;
-+            }
-+        }
++        // out of order (another sequence ran next to this one) or in many pieces
++        src.erase(src.begin(), src.begin() + k0);
++        cells_move(src, k0);
 +    }
 +
 +    v_heads[0] = n < cells.size() ? n : 0;
@@ -222703,7 +222761,7 @@ index 8a27c7af2..b48fb93ec 100644
  
  // Qwen4 MoE backbone evaluated without memory, with the clef decision head
 diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
-index 9734d2543..977454193 100644
+index 9734d2543..57364baf1 100644
 --- a/src/models/nemochonk.cpp
 +++ b/src/models/nemochonk.cpp
 @@ -1,4 +1,5 @@
@@ -222742,7 +222800,7 @@ index 9734d2543..977454193 100644
  ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il) {
      const auto & l = model.layers[il];
      const auto * cache = static_cast<const llama_memory_hybrid_idx_context *>(inp->mctx)->get_idx();
-@@ -366,8 +381,29 @@ ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_
+@@ -366,8 +381,36 @@ ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_
      weights = ggml_reshape_4d(ctx0, weights, heads, tokens, 1, streams);
  
      auto * mask = attn->self_attn_mask.raw;
@@ -222753,7 +222811,14 @@ index 9734d2543..977454193 100644
 +    // caches.  F16/F32 dense keys take the RDNA4 WMMA4 kernel on this tree (different rounding), so
 +    // those key types stay on the dense reference path under the switch.
 +    const bool indexer_topk_key_ok = keys->type != GGML_TYPE_F16 && keys->type != GGML_TYPE_F32;
-+    if (llama_nemochonk_indexer_topk_mode() != 0 && indexer_topk_key_ok) {
++    // The fused filtered op parallelises its sample/filter passes over token rows (8 tokens per
++    // block, one warp per row).  At decode/verify widths (and short ubatch tails) that collapses to
++    // a handful of blocks, each scanning the whole KV cache serially, so deep-context decode fell
++    // from ~80 t/s to ~20 t/s at 65K.  Use the dense reference indexer + generic top_k for narrow
++    // batches, where its [n_kv, tokens] score matrix is negligible; keep the fused op for prefill
++    // widths where it is the measured win.
++    const bool indexer_filtered_ok = tokens >= 64;
++    if (llama_nemochonk_indexer_topk_mode() != 0 && indexer_topk_key_ok && indexer_filtered_ok) {
 +        // WIP STEP 2: filtered/streamed indexer + exact top-k.  No full [n_kv, n_tokens] score tensor.
 +        auto * indices = ggml_lightning_indexer_top_k(ctx0, q, keys, weights, mask_f16,
 +                (int) hparams.indexer_top_k);
@@ -222774,7 +222839,7 @@ index 9734d2543..977454193 100644
      cb(scores, "indexer_score", il);
      auto * indices = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
      cb(indices, "indexer_top_k", il);
-@@ -385,25 +421,57 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+@@ -385,25 +428,57 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
      const int64_t channels = h*(d + r*(d + v));
      GGML_ASSERT(ubatch.equal_seqs() && t*s == n_tokens);
  
@@ -222841,7 +222906,7 @@ index 9734d2543..977454193 100644
  
      // decay on the first update, read on the last one
      q = ggml_pad_ext(ctx0, q, 0, 0, 0, 0, r - 1, 0, 0, 0);
-@@ -411,6 +479,8 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+@@ -411,6 +486,8 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
  
      // the delta-net kernel expects a square state
      value = ggml_pad(ctx0, value, d - v, 0, 0, 0);
@@ -222850,7 +222915,7 @@ index 9734d2543..977454193 100644
      auto * states = inp->mctx->get_s_l(il);
      auto * state = ggml_reshape_4d(ctx0, build_rs(inp, states, hparams.n_embd_s(), s), d, d, h, s);
      auto * out = build_recurrent_attn(inp, states,
-@@ -418,10 +488,27 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+@@ -418,10 +495,27 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
              ggml_reshape_4d(ctx0, k,     d, h, t*r, s),
              ggml_reshape_4d(ctx0, value, d, h, t*r, s),
              ggml_reshape_4d(ctx0, g,     1, h, t*r, s),
@@ -233072,10 +233137,65 @@ index 000000000..615dd9e1a
 +    return 0;
 +}
 diff --git a/tests/test-kv-cache.cpp b/tests/test-kv-cache.cpp
-index 0420c019b..7984c0eb0 100644
+index 0420c019b..d95a2cb6b 100644
 --- a/tests/test-kv-cache.cpp
 +++ b/tests/test-kv-cache.cpp
-@@ -82,10 +82,13 @@ int main() {
+@@ -50,6 +50,54 @@ int main() {
+         GGML_ASSERT(rows == expected);
+     }
+ 
++    {
++        // move a set of cells in bulk to a new range, including cells that overlap the source and a cycle
++        llama_kv_cells cells;
++        cells.resize(16);
++        auto add = [&](uint32_t i, llama_pos pos, llama_seq_id seq) {
++            cells.pos_set(i, pos);
++            cells.seq_add(i, seq);
++        };
++
++        add(0, 100, 1);
++        add(1, 101, 1);
++        cells.seq_add(1, 2);
++        add(5, 105, 1);
++        add(3, 103, 1);
++
++        llama_kv_cell_ext ext;
++        ext.x = 7;
++        ext.y = 8;
++        ext.tok = 42;
++        cells.ext_set(5, ext);
++        GGML_ASSERT(!cells.pos_add(5, 1));
++
++        cells.mv(std::vector<uint32_t>{ 0, 1, 5, 3 }, 2);
++
++        GGML_ASSERT(cells.is_empty(0) && cells.is_empty(1));
++        GGML_ASSERT(cells.used_min() == 2 && cells.used_max_p1() == 6);
++        GGML_ASSERT(cells.pos_get(2) == 100 && cells.pos_get(3) == 101);
++        GGML_ASSERT(cells.pos_get(4) == 106 && cells.pos_get(5) == 103);
++        GGML_ASSERT(cells.seq_count(2) == 1 && cells.seq_has(2, 1));
++        GGML_ASSERT(cells.seq_count(3) == 2 && cells.seq_has(3, 1) && cells.seq_has(3, 2));
++        GGML_ASSERT(cells.seq_count(4) == 1 && cells.seq_has(4, 1));
++        GGML_ASSERT(cells.seq_count(5) == 1 && cells.seq_has(5, 1));
++        GGML_ASSERT(cells.get_n_multi_seq() == 1);
++        GGML_ASSERT(cells.ext_get(4).x == 7 && cells.ext_get(4).y == 8 && cells.ext_get(4).tok == 42);
++        GGML_ASSERT(cells.get_has_shift() && cells.get_shift(4) == 1 && cells.get_shift(2) == 0);
++
++        const auto & sp1 = cells.seq_pos_get(1);
++        GGML_ASSERT(sp1.size() == 4);
++        auto it = sp1.begin();
++        GGML_ASSERT(it->first == 100 && it->second == 2); ++it;
++        GGML_ASSERT(it->first == 101 && it->second == 3); ++it;
++        GGML_ASSERT(it->first == 103 && it->second == 5); ++it;
++        GGML_ASSERT(it->first == 106 && it->second == 4);
++
++        const auto & sp2 = cells.seq_pos_get(2);
++        GGML_ASSERT(sp2.size() == 1 && sp2.begin()->first == 101 && sp2.begin()->second == 3);
++    }
++
+     llama_backend_init();
+ 
+     {
+@@ -82,10 +130,13 @@ int main() {
                      errors.clear();
                      llama_context * ctx = llama_init_from_model(model.get(), params);
                      GGML_ASSERT(ctx == nullptr);

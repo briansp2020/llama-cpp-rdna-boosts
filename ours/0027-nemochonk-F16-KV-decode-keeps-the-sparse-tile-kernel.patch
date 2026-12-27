@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Sun, 27 Dec 2026 10:03:54 +0000
+Subject: [PATCH 27/27] nemochonk: F16 KV decode keeps the sparse tile kernel
+
+Ubatches of up to 8 tokens per stream build the dense top-k mask, because the
+quantized KV cache has no sparse kernel at that width. An F16 K/V pair does have
+one (tile). Passing the top-k bound lets the backend gather the visible cells
+from that mask instead of scanning the whole cache.
+Nano 256K, F16 KV, 2x R9700, decode with 3 drafts at 130K / 253K tokens:
+90 / 69 -> 129 / 115 t/s.
+---
+ src/llama-graph.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 9c7c9aa7c9..195b9fca86 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -4030,6 +4030,11 @@ ggml_tensor * llm_graph_context::build_attn(
+                     // shape not eligible for the direct path; fall back to the dense mask. Also clear
+                     // the top_k source so the dense launcher path is taken.
+                     attn_sparse_topk = nullptr;
++                    // An F16 K/V pair has a sparse tile kernel at the decode/verify widths (per stream): it gathers from this mask
++                    // when that is faster, and the mask stays exact if the dense kernel runs.
++                    if (n_tokens / k->ne[3] <= 8 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16) {
++                        attn_n_kv_max = n_top;
++                    }
+                 }
+             }
+         }
+-- 
+2.53.0
+

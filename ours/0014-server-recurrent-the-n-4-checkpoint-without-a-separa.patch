@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 03:54:26 +0000
-Subject: [PATCH 14/24] server, recurrent: the n - 4 checkpoint without a
+Subject: [PATCH 14/27] server, recurrent: the n - 4 checkpoint without a
  separate pass -- short remainders in one pass, keep-tail on a replay memory
 
 * server: no checkpoint tail break when a batch starts with at most LLAMA_CKPT_SHORT_TAIL (64) prompt tokens left
@@ -369,7 +369,7 @@ index 6e71af998b..f80d66f53f 100644
      ctx->synchronize();
  
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 0032013018..7ba6799183 100644
+index 86f3b39e5c..9c7c9aa7c9 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -839,6 +839,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
@@ -413,7 +413,7 @@ index 0032013018..7ba6799183 100644
  
      return res;
  }
-@@ -4807,6 +4813,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
+@@ -4812,6 +4818,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
  
          inp->n_conv = std::max(n_conv_r, n_conv_p);
          inp->n_pend = cparams.n_rs_seq + 1;

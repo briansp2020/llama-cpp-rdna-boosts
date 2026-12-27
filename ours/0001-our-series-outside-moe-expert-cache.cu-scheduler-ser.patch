@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 02:13:28 +0000
-Subject: [PATCH 01/24] our series outside moe-expert-cache.cu -- scheduler,
+Subject: [PATCH 01/27] our series outside moe-expert-cache.cu -- scheduler,
  server, MoE / GDN / shared-expert fusions, dedup, slab allocator, the KV
  lending hooks, the checkpoint pool, the RDNA2 rows-abreast K loop
 
@@ -11,8 +11,8 @@ KV lending ends when a co-owning KV cache (the r346 two-arm server decode arm) a
 
 The strided-upload pinned-chunk fallback in set_tensor_2d uses ggml_cuda_host_stream() (r347), not cudaStreamPerThread.
 
-r542: the release's seq_compact scratch cell is checked against the KV lending line (lend_need).  The r542 prompt-room
-fallback for -b equal to -ub is in the release since r545 (issue #547) and was dropped here.
+The r542 prompt-room fallback for -b equal to -ub is in the release since r545 (issue #547) and was dropped here.
+r658: seq_compact has no scratch cell any more, so its KV lending check is gone too.
 
 At the r604 rebase: every MUL_MAT_ID consumer resolves the mmap tier's prefill fill before the release's prefill
 L1 zero-copy (MOE_PREFILL_ZERO_COPY_L1) materializes or reads its L1 slots; in the routed MMQ launch the tier's
@@ -52,7 +52,7 @@ lending from a tensor-split indexer cache, and the loader's heat-map open in --h
  src/llama-ext.h                               |   8 +
  src/llama-kv-cache.cpp                        | 176 +++++
  src/llama-kv-cache.h                          |   8 +
- src/llama-kv-park.cpp                         |   3 +
+ src/llama-kv-park.cpp                         |   2 +
  src/llama-kv-region.cpp                       |   1 +
  src/llama-memory-hybrid-idx.cpp               |   3 +
  src/llama-model-loader.cpp                    |  39 +-
@@ -63,7 +63,7 @@ lending from a tensor-split indexer cache, and the loader's heat-map open in --h
  src/models/qwen4exp.cpp                       |  21 +-
  tools/llama-bench/llama-bench.cpp             |   6 +-
  tools/server/server-context.cpp               |  33 +-
- 39 files changed, 1706 insertions(+), 260 deletions(-)
+ 39 files changed, 1705 insertions(+), 260 deletions(-)
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index b5b190090b..46cd280687 100644
@@ -3335,7 +3335,7 @@ index 6e0aadefd0..7773c1a291 100644
      // `apply()` advances.  A restore of a long sequence (prompt cache, slot load) would otherwise write every
      // restored cell past the window into new VRAM: refused at the VRAM limit, and a larger resident footprint
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index bda56c82a0..2aff87ec0e 100644
+index 10608c78a1..b41d009546 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -350,6 +350,14 @@ public:
@@ -3354,10 +3354,10 @@ index bda56c82a0..2aff87ec0e 100644
      // input API
      //
 diff --git a/src/llama-kv-park.cpp b/src/llama-kv-park.cpp
-index aa79567f72..f57d41bce3 100644
+index edb2be1ec4..bb115f9966 100644
 --- a/src/llama-kv-park.cpp
 +++ b/src/llama-kv-park.cpp
-@@ -195,6 +195,7 @@ bool llama_kv_cache::seq_park(llama_seq_id seq_id) {
+@@ -303,6 +303,7 @@ bool llama_kv_cache::seq_park(llama_seq_id seq_id) {
      if (!can_park()) {
          return false;
      }
@@ -3365,7 +3365,7 @@ index aa79567f72..f57d41bce3 100644
  
      // wip/kv-residency (TODO #118): a park MOVES cells, and park_bound() is the top of the CACHE -- above the cell
      // watermark a growable/windowed region has mapped.  The move is `ggml_backend_tensor_copy` (the copy engine),
-@@ -278,6 +279,7 @@ bool llama_kv_cache::seq_unpark(llama_seq_id seq_id) {
+@@ -386,6 +387,7 @@ bool llama_kv_cache::seq_unpark(llama_seq_id seq_id) {
      if (it == parked.end()) {
          return true;
      }
@@ -3373,14 +3373,6 @@ index aa79567f72..f57d41bce3 100644
  
      auto & cells = v_cells[0];
  
-@@ -505,6 +507,7 @@ bool llama_kv_cache::seq_compact(llama_seq_id seq_id) {
-         if (tmp == csize) {
-             return false;
-         }
-+        lend_need(tmp + 1);   // the scratch cell lies past the compacted range: it must not be a row lent to the expert cache
- 
-         for (uint32_t t = 0; t < n; ++t) {
-             if (cell_tgt[t] == (int64_t) t || cell_tgt[t] < 0) {
 diff --git a/src/llama-kv-region.cpp b/src/llama-kv-region.cpp
 index 7d45ce967e..c62e205492 100644
 --- a/src/llama-kv-region.cpp
