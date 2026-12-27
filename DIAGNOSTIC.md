@@ -1091,6 +1091,7 @@ had it, plus `test-backend-ops` at the affected op (`MUL_MAT -p type_a=q5_K`, `F
 |---|---|---|---|
 | `LLAMA_SERVER_LAZY_IDLE_SLOTS` | **on** | kill-switch | With a **unified** KV cache and `--cache-idle-slots`, an idle slot keeps its context when a new task starts instead of being saved and cleared.  When the cache runs out of room, `try_clear_idle_slots` saves the least recently used idle slot and only then clears it, and a restore that fails for want of cells moves idle slots out of the way one at a time and retries.  `0` restores the eager save-and-clear on every new task (the only mode in which a slot that is never taken over is published to the cache), and since r380 that eager pass runs **before** the launching slot's restore rather than after the launch, so a restore neither fails for want of an idle slot's cells nor lands above them (a recent, reproduced defect: `patches/README.md` block 12, `GREEDY-PURITY.md` §113).  Without a unified cache the flag only suppresses the per-task RAM copy.  A different cache history places a sequence's KV in other cells, which is the documented `--kv-unified` non-determinism (`GREEDY-PURITY.md` §38). |
 | `LLAMA_SERVER_CACHE_REUSE` | **on** | kill-switch | The buffers of restored or evicted prompt-cache states are kept and reused for the next save, so a save does not allocate and zero-fill a multi-gigabyte vector.  A spare is handed out only when it is a **reasonable fit** -- its capacity is at most 2x the state it will hold -- because resizing a `std::vector` down keeps its capacity, and a buffer picked merely for being big enough pinned the multi-GiB memory a long context left behind (issue #482).  Spares count against `--cache-ram` **in the bytes they reserve**, together with the cached states (both are counted by capacity, never by length), the smallest are trimmed first, and a fresh buffer only allocates once the pool has been trimmed to make room for it.  The footprint is printed at `-lv 4`: `cache footprint: X MiB reserved = Y MiB in N state(s) + Z MiB spare in M buffer(s), limit L MiB`, and each entry as `<S> MiB of state, <R> MiB reserved`.  `0` restores a fresh allocation per save (the reporter's workaround for #482: with no pool, `size()` equals the resident bytes).  Gate `scripts/gate-cache-ram.sh`. |
+| `LLAMA_SERVER_CACHE_KEEP` | **on** | kill-switch | A restored prompt-cache entry stays in the cache while its slot runs, so a second request on the same conversation that arrives before the first one ends (an agent that forks its history) restores the cached prefix too instead of re-processing the whole prompt.  `load()` gives the slot a `clone()` of the entry and moves it to the back of the list (the last to be evicted, so with a full cache the `update()` after the restore evicts an older conversation rather than the entry that just served it); its state buffers stay in the cache and are counted against `--cache-ram` (up to one extra saved copy per running conversation, so a nearly full cache evicts a little earlier), and the next save of the slot removes it when contained (`alloc()` recycles its buffers).  `0` restores the consume-on-restore behaviour.  The `-lv 4` line names a kept restore (`(entry kept)`); gate `scripts/gate-cache-ram.sh` (`keep` / `keepoff` / `keepfull` arms; `keepfull` is the r665 full-cache regression arm). |
 | `LLAMA_SERVER_CACHE_HUGEPAGE` | **on** | kill-switch | A **new** prompt-cache state buffer of 64 MiB or more is reserved, has its aligned part advised `MADV_HUGEPAGE`, and only then is zero-filled, so a multi-GiB slot state faults in 2 MiB pages instead of 4 KiB ones (Linux, `madvise` mode).  A recycled spare keeps the pages it has.  `0` restores 4 KiB pages.  The guard is the OS only, deliberately — a lost `<sys/mman.h>` include once compiled this branch out with no diagnostic. |
 | `LLAMA_SERVER_CKPT_REUSE` | **on** | kill-switch | Two things about a **context checkpoint**: the checkpoint the current task restored is not saved again at the position it was just restored from when nothing has been decoded since, and the buffers of erased/superseded/invalidated checkpoints are kept (up to 4) so a save is only the copy.  Cost: up to 4 retained host buffers.  `0` restores the pre-r155 behaviour.  No arithmetic and no KV cell moves, so the text is byte-identical.  Gate `scripts/gate-ckpt-reuse.sh`. |
 | `LLAMA_SERVER_SPEC_CKPT_DEVICE` | **on** | kill-switch | Where the target's **speculative checkpoint** lives: the default saves and restores it as device copies into one staging buffer per slot.  Device memory is used only when the target is on exactly one GPU, its state is offloaded, and at the slot's first checkpoint that GPU has the state's size plus 512 MiB free; otherwise (and always under `-sm tensor` or a layer split) it stays in host memory.  Decided once per slot and logged.  Cost: one buffer per slot that takes a checkpoint, not visible to `--fit`.  `0` keeps host memory always.  Gate `scripts/gate-spec-ckpt-device.sh`. |
@@ -2163,10 +2164,14 @@ census names the one that ran.
 **The transport of record is the CROSS-ARCHITECTURE COLLECTIVE MODULE, `libggml-multi-ar.so`.**  It holds the
 all-reduce pipeline, the 2-rank single-exchange form (r463's `ce` arm, r467), **the N-rank copy-engine form**
 (r468: reduce-scatter then all-gather, one direct send per peer per phase -- the arm every rank count of three or
-more takes, so the pipeline is only the decode-sized tensor's arm and the fallback) **and, since ABI 2, the two
-sequence-parallel slice forms** — the token-axis reduce-scatter and all-gather — compiled for every architecture in
-the image (46 KB of device code per arch against ~350 MB for a backend library, which is why it links where a fat
-backend cannot: `INVARIANTS.md` r401).  It is **not** a backend: the comm layer opens it privately when it is about
+more takes, so the pipeline is only the decode-sized tensor's arm and the fallback), **since ABI 2 the two
+sequence-parallel slice forms** — the token-axis reduce-scatter and all-gather — and **since ABI 3 the shared
+lossy 8-bit q8ce wire** (`GGML_CUDA_ALLREDUCE=q8ce`, selected per handle with `ggml_multi_ar_set_wire`; TODO #495)
+— compiled for every architecture in the image (46 KB of device code per arch against ~350 MB for a backend
+library, which is why it links where a fat backend cannot: `INVARIANTS.md` r401).  The q8 wire serves the
+large-tensor copy-engine forms only; the module's pipeline keeps the bf16 wire for decode-sized tensors and for a
+shape q8 cannot represent (`ne % 32 != 0`, or more ranks than one launch's peer slots), logging one WARN on the
+downgrade.  It is **not** a backend: the comm layer opens it privately when it is about
 to serve a split across libraries, checks its ABI version word, and hands it one call per collective, which the
 module serves with ONE launch per rank.  A foreign rank is launched on a comm-owned stream and ordered through that
 rank's public event interface; a rank this library owns is launched on its own compute stream, so its cost is the
@@ -2179,9 +2184,10 @@ and Qwen4-35B-A3B Q8_0 5919 against 5925 (-0.1 %), decode 0 % -- with **mean KLD
 between the two arms, and 18 % (dense) / 21 % (MoE) ahead of the pipeline it used to serve.  The pipeline remains
 the small-tensor arm and the `GGML_CUDA_AR_CE_SINGLE=0` fallback.
 
-**ABI 2 and the arch answer are two different questions.**  The **version word** is the shape of a call: a module
-that speaks 2 must serve all three collectives, because a partially-served module would silently leave a mixed
-domain on its fallback.  The **architecture list** (`ggml_multi_ar_arches`) is the module's BUILD, and it is an
+**ABI 3 and the arch answer are two different questions.**  The **version word** is the shape of a call: a module
+that speaks 3 must serve all three collectives and the wire selector (`set_wire`), because a partially-served
+module (or an ABI 2 module that has no `set_wire`) would silently leave a mixed domain on its fallback (or silently
+drop a q8 request to bf16).  The **architecture list** (`ggml_multi_ar_arches`) is the module's BUILD, and it is an
 **optional** symbol: a module that does not answer, or answers empty, keeps the pre-r467 behaviour, because a
 decline on MISSING information would take the transport away from a pair that works.  When it does answer, the comm
 layer compares it with every rank's `gcnArchName` from the public device props — the delivery's own parsed-id
@@ -2209,14 +2215,15 @@ is not, and for every remaining call after a module decline.
 |---|---|---|---|
 | `GGML_CUDA_AR_MODULE` | unset | path override, kill switch and A/B arm | Unset: the module is opened from **next to the hosting backend library** (the image puts both in `/app/lib`).  An absolute path opens that file instead.  `0` or empty disables the module for the run, so a mixed set uses `mixedce` — the non-vacuity arm of every module gate.  `force` opens the module from the default location **and also serves a HOMOGENEOUS set with it**, which is the only way to grade the module's arithmetic and rate on a shape this box supports: a mixed pair's greedy text is not reproducible across starts (`benchmarks/`, the campaign README sec 7.5).  A module whose ABI version does not match is refused whatever this variable says, and the refusal names both numbers. |
 | `GGML_CUDA_AR_MIXED_CE` | `1` | kill switch | `=0` restores the pre-campaign behaviour exactly: the Meta backend's generic per-device reduction (the "butterfly"), which is correct and slow. This is the non-vacuity arm of every mixed gate: with `=0` a run must print **no** `mixedce` census line at all, and it prints `GGML_CUDA_AR_MIXED_CE=0 -- a mixed-architecture split uses the generic per-device all-reduce (the butterfly; correct, slow)` once instead. |
-| `GGML_CUDA_AR_MIXED_CE_WIRE` | `bf16` | A/B control | `fp32` selects an fp32 wire: the same algorithm, the same ordering, double the transferred bytes and no rounding. This is the arm the wire is graded against, never a supported default: on two R9700s it reads **-17 % prefill and no decode change** (1674.80 against 2022.95 t/s pp2048; 25.06 against 25.30 tg256), and the bf16 wire's mean prefill-logit KLD against it is **0.000460**, which is the same class as the delivery's own bf16-versus-fp32 all-reduce reference (0.000474). A wire is an algorithm property, so a lossy one is never implicit and the census always names it. |
+| `GGML_CUDA_AR_MIXED_CE_WIRE` | `bf16` | A/B control | `fp32` selects an fp32 wire (mixedce only): the same algorithm, the same ordering, double the transferred bytes and no rounding. This is the arm the wire is graded against, never a supported default: on two R9700s it reads **-17 % prefill and no decode change** (1674.80 against 2022.95 t/s pp2048; 25.06 against 25.30 tg256), and the bf16 wire's mean prefill-logit KLD against it is **0.000460**, which is the same class as the delivery's own bf16-versus-fp32 all-reduce reference (0.000474). A wire is an algorithm property, so a lossy one is never implicit and the census always names it. |
 | `GGML_CUDA_AR_MIXED_CE_VERIFY` | `0` | test hook | `=1` makes every collective read its own result back and print the `verify:` line below. It drains each rank and reads the caller's tensors, so a run under this hook is **not** a timing arm. Two numbers, because they fail differently: an exchange that moves the wrong bytes, and an exchange whose arithmetic is wrong. |
 
 **What the lines say.**
 
 * Init, a mixed set served by `mixedce` (one line per comm domain, so two for a model with two of them).  The
-  module's line has the same shape and says `transport=multi-ar (libggml-multi-ar.so, ABI 2)`; on Windows the file
-  name in that line is `ggml-multi-ar.dll`:
+  module's line has the same shape and says `transport=multi-ar (libggml-multi-ar.so, ABI 3, bf16 wire)` — or
+  `ABI 3, q8ce 8-bit (LOSSY, opt-in) wire` when `GGML_CUDA_ALLREDUCE=q8ce` selected the 8-bit wire; on Windows the
+  file name in that line is `ggml-multi-ar.dll`:
 
   ```
   ggml_backend_cuda_comm_init: mixed-architecture comm domain: 3 rank(s), 2 of them owned by another backend
@@ -2307,9 +2314,12 @@ every later one.
   `GGML_BACKEND_DEVICE_TYPE_GPU` with a peer DMA, and r454's "an integrated device is not used as a collective
   rank" decline is gone;
 * `GGML_CUDA_ALLREDUCE=<arm> is not available for a split across backend libraries (this library's kernels do not
-  exist for a foreign architecture) -- using the mixed copy-engine arm, and RCCL is not involved` -- a request for
-  `ce`/`q8ce`/`internal` on a mixed set.  `GGML_CUDA_ALLREDUCE` keeps its meaning for a homogeneous set and is only
-  *reported* here;
+  exist for a foreign architecture) -- using the mixed transport, and RCCL is not involved` -- a request for
+  `ce`/`internal`/`hybrid`/`nccl` on a mixed set.  `q8ce` is NOT in this line any more: module ABI 3 selects the
+  shared q8 wire for its large-tensor forms, and the init line names `q8ce 8-bit (LOSSY, opt-in) wire`.  Without
+  the module, `GGML_CUDA_ALLREDUCE=q8ce` prints one WARN (`cannot use the 8-bit wire on a mixed-architecture split
+  without the collective module ... using the bf16 wire`) and `mixedce` runs its bf16 wire -- a downgrade, not a
+  failure;
 * `GGML_CUDA_AR_MIXED_CE=0 ...` -- the kill switch, above.
 
 None of the decline lines is an error: the split is still correct through the generic path.  A run that reports
@@ -3094,15 +3104,16 @@ have no environment variable.  The `-lv 4` census, mechanism and gate 86 (`scrip
 recorded in `patches/README.md` 261225.023, `benchmarks/2026-12-25-pr647-mmproj-host-weights.md` and `INVARIANTS.md` r641.
 
 
-## 69. (pointer) CPU-miss MoE expert pool -- opt-in, default OFF, not a default-on diagnostic
+## 69. (pointer) CPU-miss MoE expert pool -- permanently opt-in, default OFF, not a default-on diagnostic
 
 The CPU-miss MoE expert pool (`MOE_CPU_MISS_POOL` and its tuning variables, blocks `0001`/`0012`/`0016`,
-r642, contributor PR #645; hardening PR #657 at r648) ships **default OFF**, so it has no default-on
-kill switch; the mode switch and all tuning values are catalogued in
-[`ENVIRONMENT.md`](ENVIRONMENT.md) §69.  It is an opt-in arm whose active CPU/GPU arithmetic is
-intentionally not greedy-identical (`GREEDY-PURITY.md` §130); gate 87 `scripts/gate-moe-cpu-pool.sh`
-pins the default-off inertness, the opt-in mechanism/census, the auto-oracle startup bench and the
-0-ULP GPU fallback.  One diagnostic test hook lives here:
+r642, contributor PR #645; hardening PR #657 at r648; permanent opt-in validated at r662) ships
+**default OFF**: the maintainer's decision (2026-12-27) declined the default-on promotion because the
+active CPU/GPU arithmetic is intentionally not greedy-identical (`GREEDY-PURITY.md` §130; reaching KLD
+0.001368 / 98.413 %, active text differs on some shapes; `INVARIANTS.md` r662).  The mode switch and
+all tuning values are catalogued in [`ENVIRONMENT.md`](ENVIRONMENT.md) §69.  Gate 87
+`scripts/gate-moe-cpu-pool.sh` pins the default-off inertness, the opt-in mechanism/census, the
+auto-oracle startup bench and the 0-ULP GPU fallback.  One diagnostic test hook lives here:
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -3128,7 +3139,7 @@ but the shipped defaults are the ones in this table.  Retained diagnostics are l
 |---|---|---|---|
 | `LLAMA_NEMOCHONK_SPARSE_ATTN` | unset / `1` = on | **kill-switch** | `0` restores the pre-promotion dense attention path for NemoChonk DSA/MQA layers instead of the direct sparse top-k attention path (block `0004`/`0012`).  The direct path is taken at prefill widths (`n_tokens > 8`); decode/verify batches (`n_tokens <= 8`) build the dense top-k mask fallback so the q8_0 tile kernel honours top-k.  Family switch: dense greedy text differs on a near-tie (`113 chars sha=08925572e725` vs sparse `117 chars sha=77e8cc853f26`).  `LLAMA_NEMOCHONK_FILTERED_INDEXER=0` restores the dense indexer score path too. |
 | `LLAMA_NEMOCHONK_FILTERED_INDEXER` | unset / `1` = on | **kill-switch** | `0` restores the pre-promotion dense lightning-indexer path (full score rows) instead of the filtered/streamed indexer + exact top-k op (blocks `0010`/`0012`).  The fused op is used for prefill widths (`tokens >= 64`); narrow batches (decode/verify/short tails) keep the dense reference indexer + generic top_k, because the fused op's 8-token block grid collapses to one block per layer at decode and serialises the KV scan. |
-| `LLAMA_NEMOCHONK_STEP3` | unset / `3` = on | **kill-switch** | `0` disables the NemoChonk prompt-pass staging fixes (block `0012` scheduler: stage-first decision, per-pass staging/gather selection, tail chunk gather).  Any non-zero value (or unset) keeps mode 3.  Census line under `LLAMA_NEMOCHONK_STEP3_CENSUS=1`. |
+| `LLAMA_NEMOCHONK_STEP3` | unset / `3` = on | **kill-switch** | `0` disables the NemoChonk prompt-pass staging fixes (block `0012` scheduler: stage-first decision, per-pass staging/gather selection, tail chunk gather).  Any non-zero value (or unset) keeps mode 3.  Bit 0 (stage-first) requires the first wide graph to be at least 2048 tokens; a shorter first prompt keeps the gather (issue #669).  Census line under `LLAMA_NEMOCHONK_STEP3_CENSUS=1`. |
 | `GGML_CUDA_MMB_ROUTED_RDNA4` | unset / `1` = on | **kill-switch** | `0` restores stock routed MMQ for MXFP4 on RDNA4; the default runs the exact grouped INT8-WMMA routed-expert path with tail-aware tiling (`BN=128/96/64/32`, block `0006`).  Census under `LLAMA_NEMOCHONK_MXFP4_EXPERT_CENSUS=1`. |
 | `GGML_CUDA_FUSE_GDN_FRONT_PREFILL` | unset / `1` = on | **kill-switch** | `0` disables the NemoChonk GDN front fold at prefill widths (block `0016` matcher over the `0005` front kernels).  Census under `LLAMA_NEMOCHONK_STEP5_CENSUS=1` (`gdn_front_fold`). |
 | `GGML_CUDA_GDN_QKV_DIRECT` | unset / `1` = on | **kill-switch** | `0` disables the q/k/v direct-store concat fusion at prefill widths (block `0016`).  Census under `LLAMA_NEMOCHONK_STEP5_CENSUS=1` (`qkv_direct_store`). |
@@ -3138,7 +3149,7 @@ but the shipped defaults are the ones in this table.  Retained diagnostics are l
 | `GGML_CUDA_FUSE_HC_PREFILL_NORM` | unset / `1` = on | **kill-switch** | `0` disables the NemoChonk prefill hyper-connection read/write + RMS_NORM + BF16 src1 fusion (block `0007`).  Census `NEMOCHONK_STEP6_PREFILL_NORM ...` under `LLAMA_NEMOCHONK_STEP6_CENSUS=1`. |
 | `LLAMA_NEMOCHONK_DERIVED_MASK` | unset / `1` = on | **kill-switch** | `0` restores the packed dense `[n_kv, T]` kq mask (and the pre-promotion host compute-buffer margin): the default uses the derived causal kq visibility state for the indexer top-k, sparse union/membership and FA, and adds the 2 % host compute-buffer margin (blocks `0012`/`0016`).  Census `sparse FA census ... mask=0.0 MiB derived=1` vs off `mask=131.9 MiB derived=0`. |
 | `LLAMA_NEMOCHONK_INDEXER_FILTER_OPT` | unset / `1` = on | **kill-switch** | `0` disables both STEP 6 bits 4+5: the indexer filter K-tile bound from the derived visibility window and the once-per-call `half2` pre-dequant of the indexer K cache (block `0010`).  Census `filter_opt ktile_bound=1 ... k_half_predequant=1`. |
-| `GGML_SCHED_SPLIT_AFTER_DOWN` | unset / `1` = on | **kill-switch** | `0` disables the split-after-down staging prefetch (a prefill routed host-weight down projection closes its scheduler split right after the op so the next down-table fill overlaps the tail; block `0012`).  `-lv 4` line `split-after-down prefetch: 28 down-table split(s) closed after the routed op; graph has 86 splits`. |
+| `GGML_SCHED_SPLIT_AFTER_DOWN` | unset / `1` = on | **kill-switch** | `0` disables the split-after-down staging prefetch (a prefill routed host-weight down projection, identified by tensor name `ffn_down`, closes its scheduler split right after the op so the next down-table fill overlaps the tail; block `0019`).  Active only with the staging pipeline and a non-pool-backed (pinned) host master; pool-backed tables (`--host-experts pool`) skip the split (issue #669).  `-lv 4` line `split-after-down prefetch: 28 down-table split(s) closed after the routed op; graph has 86 splits`. |
 | `GGML_CUDA_RMS_NORM_NARROW` | unset / `1` = on | **kill-switch** | `0` disables the one-warp narrow RDNA4 `rms_norm_f32<32,4,false>` for `ncols <= 128` (block `0007`). |
 | `GGML_CUDA_GDN_SCAN_BV32` | unset / `1` = on | **kill-switch** | `0` restores the previous scan width; the default launches the RDNA4 BF16 chunked-GDN scan templated with `BV=32` when the real value width is 64 (`v_valid` rectangular form, block `0005`).  Census `NEMOCHONK_STEP6 gdn_scan_bv32 nv=64 S_v=128 blocks=48 threads=256`. |
 | `GGML_CUDA_GDN_TAIL_PREFILL` | unset / `1` = on | **kill-switch** | `0` disables the NemoChonk GDN prefill tail fusion (block `0007` `nc_gdn_tail_prefill_kernel`).  Census `NEMOCHONK_STEP6_TAIL_PREFILL dev=0 calls=... bf16_writes=...`. |

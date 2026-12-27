@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 03:54:06 +0000
-Subject: [PATCH 06/27] moe cache: our mmap tier on the release expert cache --
+Subject: [PATCH 06/25] moe cache: our mmap tier on the release expert cache --
  heat map, KV segment, remap and in-place prefill guards, prefill staging
 
 * moe cache: our mmap tier (moe-expert-tier*.inc), hooked into Stew's moe-expert-cache.cu
@@ -204,14 +204,13 @@ when the consumer reads in place.  A consumer that reads the whole table still g
 smallpf (8 x ~386-token prompts, prod config) +5.0 %; greedy, pdecs and midpf hashes unchanged.
 GGML_MOE_PF_TRIM_SUCC=0 restores the whole copy.
 
-At the r604 rebase: the release's sub-mirror remap (GGML_MOE_DEVREMAP_SUBMIRROR) does not take mmap-tier
-(host_sparse) tables; their remap keeps the tier path and its fences.
+The release's sub-mirror remap (GGML_MOE_DEVREMAP_SUBMIRROR) does not take mmap-tier (host_sparse) tables; their
+remap keeps the tier path and its fences.
 
-At the r624 rebase: the release's split-decision plan (r619, the prefill up+gate pair merge) decides every width
-except the prefetch-served prefill widths, where the layer grouping above runs first (with the plan's Issue #129
-ids-in-split rule).
+The release's split-decision plan (the prefill up+gate pair merge) decides every width except the prefetch-served
+prefill widths, where the layer grouping above runs first (with the plan's Issue #129 ids-in-split rule).
 ---
- ggml/src/ggml-backend.cpp                    |  100 +-
+ ggml/src/ggml-backend.cpp                    |   99 +-
  ggml/src/ggml-cuda/mm.cu                     |   15 +-
  ggml/src/ggml-cuda/mmq-moe-kq-f16.cu         |    7 +
  ggml/src/ggml-cuda/mmq.cuh                   |    3 +
@@ -220,12 +219,12 @@ ids-in-split rule).
  ggml/src/ggml-cuda/moe-expert-tier-state.inc |  110 +
  ggml/src/ggml-cuda/moe-expert-tier.inc       | 4349 ++++++++++++++++++
  tools/server/server-context.cpp              |   19 +
- 9 files changed, 4799 insertions(+), 49 deletions(-)
+ 9 files changed, 4798 insertions(+), 49 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/moe-expert-tier-state.inc
  create mode 100644 ggml/src/ggml-cuda/moe-expert-tier.inc
 
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 90180dca88..296a35f397 100644
+index 3479efc39f..8aad764250 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -1617,6 +1617,11 @@ struct ggml_backend_sched_split {
@@ -278,17 +277,16 @@ index 90180dca88..296a35f397 100644
          int cur_backend_id = split->backend_id;
          // wip/moe-expert-cache: the layer of the routed expert weights the current split already owns.
          // Used to keep the gate/up/down (and the GLU between them) of ONE layer in one split - see the
-@@ -2715,6 +2744,9 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2722,6 +2751,8 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                      node_backend_id < sched->n_backends - 1 &&
                      ggml_backend_sched_is_host_weight(node->src[0]) &&
-                     node->src[0]->ne[0] > node->src[0]->ne[1] &&
-+                    // K > N is also a gate / up table when n_ff < n_embd (Flash-Next, 2560 x 640): go by the name too,
-+                    // and leave a layer the prefill prefetch keeps in one split (sched_moe_pf_merge_width) whole
-+                    strstr(node->src[0]->name, "ffn_down") != NULL && !sched_moe_pf_merge_width(node) &&
-                     node->ne[2] > sched_moe_cache_band(sched->backends[node_backend_id]);
- 
-             // check if we should start a new split based on the sources of the current node
-@@ -2732,6 +2764,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+                     strstr(node->src[0]->name, "ffn_down") != NULL &&
++                    // a layer the prefill prefetch keeps in one split stays whole
++                    !sched_moe_pf_merge_width(node) &&
+                     node->ne[2] > sched_moe_cache_band(sched->backends[node_backend_id]) &&
+                     !(sched->backends[node_backend_id]->iface.moe_cache_pool_backed != NULL &&
+                       sched->backends[node_backend_id]->iface.moe_cache_pool_backed(
+@@ -2742,6 +2773,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
              // start a new split at the next host-weight op (otherwise it would merge the next up table
              // into the tail split).
              int  next_moe_layer = -1;
@@ -296,7 +294,7 @@ index 90180dca88..296a35f397 100644
              if (node_backend_id == cur_backend_id &&
                      (split->n_inputs > 0 || (split_after_down && split->i_start < i))) {
                  for (int j = 0; j < GGML_MAX_SRC; j++) {
-@@ -2793,26 +2826,41 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2803,26 +2835,41 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                                      }
                                  }
                              }
@@ -358,7 +356,7 @@ index 90180dca88..296a35f397 100644
                              }
                              break;
                          }
-@@ -2861,6 +2909,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2871,6 +2918,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                  }
              }
  
@@ -369,7 +367,7 @@ index 90180dca88..296a35f397 100644
              if (node_backend_id != cur_backend_id || need_new_split) {
                  split->i_end = i;
                  if (forced_split && split->i_end > split->i_start) {
-@@ -2882,6 +2934,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2892,6 +2943,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                  split->i_start = i;
                  split->n_inputs = 0;
                  split->n_tokens_hc = -1;
@@ -377,7 +375,7 @@ index 90180dca88..296a35f397 100644
                  cur_backend_id = node_backend_id;
                  cur_moe_layer = next_moe_layer;   // -1 unless this split starts at a routed op
                  cur_moe_src1 = NULL;
-@@ -3839,6 +3892,11 @@ static size_t sched_stage_tensor_alloc_size(ggml_backend_t backend, const struct
+@@ -3849,6 +3901,11 @@ static size_t sched_stage_tensor_alloc_size(ggml_backend_t backend, const struct
  // Does this split carry a host-resident weight that would be STAGED (a gatherable input is left to the gather)?
  static int sched_pipe_split_set(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split,
                                size_t * bytes) {
@@ -389,7 +387,7 @@ index 90180dca88..296a35f397 100644
      int n = 0;
      size_t total = 0;
      ggml_backend_t split_backend = sched->backends[split->backend_id];
-@@ -4894,7 +4952,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4909,7 +4966,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
          // wip/flash-next-prefill: in PIPELINE mode the split input IS an offset inside the current buffer -- wait
          // for that buffer's fill, point the input at it, and consume it in place.  No lookup, no drain, and the
          // capture-safety width check below.

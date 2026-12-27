@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 26 Dec 2026 16:50:41 +0000
-Subject: [PATCH 23/27] ggml-cuda: keep the expert ids alive for the down +
+Subject: [PATCH 23/25] ggml-cuda: keep the expert ids alive for the down +
  weighted reduction fold
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH 23/27] ggml-cuda: keep the expert ids alive for the down +
  1 file changed, 4 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 19ede8c7c7..7f091d2de5 100644
+index 21033c7ae2..7366d5b36f 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -14539,6 +14539,10 @@ static void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx
+@@ -14290,6 +14290,10 @@ static void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx
              if (ggml_match_moe_weighted_reduction(cgraph, i, match)) {
                  params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(match.experts), match.dst);
                  params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(match.weights), match.dst);

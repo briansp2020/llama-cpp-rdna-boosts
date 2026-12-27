@@ -1,33 +1,22 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 18 Dec 2026 22:43:05 -0800
-Subject: [PATCH 19/27] ggml-cuda: Muse Glimmer sandwich norms, post norm +
+Subject: [PATCH 19/25] ggml-cuda: Muse Glimmer sandwich norms, post norm +
  residual + next input norm in one launch
 
 Muse Glimmer's post-attention and post-FFN norms (RMS_NORM MUL ADD) are each followed by the next
-input norm (RMS_NORM MUL) whose output feeds a quantized GEMV.  Today that is two launches per norm
-pair: the fused RMS_NORM MUL ADD (rms_norm_f32, 1024-thread scalar form) and rms_norm_q8_1_f32.
-rms_norm_post_pre_f32 does both in one launch, one row per block (decode and the speculative
-verify band, up to 8 rows): each half is the code of the launch it replaces (same per-thread
-column order, block_reduce and expressions, then rms_norm_q8_1's per-warp quantize), so the ADD
-output, the norm output and its Q8_1 rows are bit-identical to the two launches.
+input norm (RMS_NORM MUL) whose output feeds a quantized GEMV: two launches per norm pair, the fused
+RMS_NORM MUL ADD and rms_norm_q8_1_f32.  rms_norm_post_pre_f32 does both in one launch, one row per
+block, up to 8 rows.  Each half is the code of the launch it replaces, so the output is bit-identical.
 
-The matcher runs inside the RMS_NORM MUL ADD arm, refuses when the float4 norm grouping is on,
-needs a quantized-GEMV consumer for the second norm (norm_q8_1_match) and takes the Q8_1 cache
-entry last, with ggml_cuda_op_rms_norm_q8_1's key.
+The matcher runs inside the RMS_NORM MUL ADD arm, refuses when the float4 norm grouping is on, needs a
+quantized-GEMV consumer for the second norm (norm_q8_1_match) and takes the Q8_1 cache entry last,
+with ggml_cuda_op_rms_norm_q8_1's key.
 
-GGML_CUDA_FUSE_NORM_PP: unset = RDNA3_0 and RDNA4 (bit-compared there), 1 = every arch, 0 = off.
+GGML_CUDA_FUSE_NORM_PP: unset = RDNA3_0 and RDNA4, 1 = every arch, 0 = off.
 GGML_CUDA_FUSE_NORM_PP_CENSUS=1 logs each fused / refused chain once.
 
-gfx1100 (7900 XTX), Muse-Glimmer-1.5-30B UD-Q4_K_XL: 102 of 726 launches per decode token fold;
-logits probe, greedy chat hashes, DFlash-2 acceptance and a 2K-context depth test identical on vs
-off; Qwen4-35B-A3B and gemma-4-26B never match (hashes unchanged).  Decode +1.4 to +2.3 % without
-and with the DFlash-2 drafter (off on on off).
-
-gfx1201 (R9700, one GPU), same model: 205 fused / 102 refused chains (census); logits probe, greedy
-chat hashes, DFlash-2 acceptance and the depth test identical on vs off; Qwen4-35B-A3B (MTP), gemma-4-26B
-and Qwen3.8-Flash-Next (-sm tensor, MTP) never match (hashes unchanged).  Decode +2.2 % base
-(36.7 -> 37.5 t/s), +1.3 to +1.4 % with the DFlash-2 drafter (off on on off, CPU clock fixed).
+Muse-Glimmer-1.5-30B UD-Q4_K_XL, one R9700: decode +2 %.
 ---
  ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu |   4 +
  ggml/src/ggml-cuda/norm.cu               | 201 +++++++++++++++++++++++

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 17 Dec 2026 16:51:44 +0000
-Subject: [PATCH 18/27] common: opt-in per-request n-gram draft gate
+Subject: [PATCH 18/25] common: opt-in per-request n-gram draft gate
  (LLAMA_SPEC_NGRAM_GATE) and draft step log (LLAMA_SPEC_STEPLOG)
 
 LLAMA_SPEC_NGRAM_GATE=1 verifies an ngram-mod draft only while it has been beating
@@ -15,8 +15,8 @@ accepted, draft-to-accept time) for offline analysis.
 
 Both are off by default.
 
-At the r604 rebase: the release's hybrid n-gram arbiter (r600, LLAMA_SPEC_HYBRID_ARBITER) stands down while
-LLAMA_SPEC_NGRAM_GATE=1 (both would gate the same n-gram draft); without the gate it runs as released.
+The release's hybrid n-gram arbiter (LLAMA_SPEC_HYBRID_ARBITER) stands down while LLAMA_SPEC_NGRAM_GATE=1 (both
+would gate the same n-gram draft); without the gate it runs as released.
 ---
  common/speculative.cpp | 235 ++++++++++++++++++++++++++++++++++++++++-
  1 file changed, 234 insertions(+), 1 deletion(-)

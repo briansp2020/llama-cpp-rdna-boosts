@@ -1,11 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 08:58:12 -0800
-Subject: [PATCH 07/27] ggml-cuda: one-token GLU -> Q8_1 with the exact
+Subject: [PATCH 07/25] ggml-cuda: one-token GLU -> Q8_1 with the exact
  quantize_q8_1 bytes on RDNA3_0 / RDNA4
-
-The three gemma4 decode fusions this patch carried as rdna-boosts PR #402 (the attention-tail norm hub, the V
-path with the Q / K launches, the next layer's input norm in the rms_norm3 launch) are in the release since r428.
 
 * ggml-cuda: one-token GLU -> Q8_1 with the exact quantize_q8_1 bytes on RDNA3_0 / RDNA4: expert down input, dense shared-MLP down input, merged expert gate_up + GLU
 
@@ -48,8 +45,8 @@ sum).  Every other launch keeps its kernel.  GEGLU and SWIGLU only.
 gemma-4-26B-A4B MXFP4_MOE decode, 7900 XTX: 416 -> 386 launches per token, tg128 +0.6 %.
 GGML_CUDA_MOE_MERGED_GLU: unset = RDNA3_0 and RDNA4 (bit-compared there), 1 = every arch, 0 = off.
 
-r542: the non-exact (verify-width) arm of the dense GLU -> Q8_1 publish also stores d * integer sum, as the release's
-own publish does since r537 (#513).
+The non-exact (verify-width) arm of the dense GLU -> Q8_1 publish also stores d * integer sum, as the release's
+own publish does (#513).
 ---
  ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu | 92 ++++++++++++++++++++++++
  ggml/src/ggml-cuda/mm.cuh                |  4 ++

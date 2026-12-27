@@ -1,10 +1,10 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 17:50:41 -0800
-Subject: [PATCH 15/27] ggml-cuda: the concat row split steps off the gfx1201
+Subject: [PATCH 15/25] ggml-cuda: the concat row split steps off the gfx1201
  dispatch-stall grid sizes
 
-Stew's r465 port of the few-rows concat split (PR #444) has no grid-stall check.  A split grid that lands on a
+The release's few-rows concat split (PR #444) has no grid-stall check.  A split grid that lands on a
 gfx1201 dispatch-stall size (ggml_cuda_grid_stall_pad) now takes one block less per row instead; the kernel's row
 index is blockIdx.x / nsplit, so it cannot take a padding block.  A copy, so bit-identical.
 ---

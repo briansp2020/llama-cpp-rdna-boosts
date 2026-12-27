@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 03:54:26 +0000
-Subject: [PATCH 14/27] server, recurrent: the n - 4 checkpoint without a
+Subject: [PATCH 14/25] server, recurrent: the n - 4 checkpoint without a
  separate pass -- short remainders in one pass, keep-tail on a replay memory
 
 * server: no checkpoint tail break when a batch starts with at most LLAMA_CKPT_SHORT_TAIL (64) prompt tokens left
@@ -33,9 +33,9 @@ that pass (LLAMA_STATE_SEQ_FLAGS_RS_COMMITTED: committed position, nothing pendi
 Qwen4 MTP-3 on 2 x R9700 -sm tensor: prompt time -22 ms per request from 64 words up, Flash-Next
 -38..-42 ms; decode cost per step unchanged. Outputs change like any ubatch-split change.
 
-At the r604 rebase: the deep replay rule (llama_rs_replay_keep, r597) applies to ubatches without a keep-tail
-request only; the graph reads n_keep from find_slot (one decision), and the deep form reads the cache rows in
-place (from_cache) only when nothing is stored (n_keep == 0).
+The deep replay rule (llama_rs_replay_keep) applies to ubatches without a keep-tail request only; the graph reads
+n_keep from find_slot (one decision), and the deep form reads the cache rows in place (from_cache) only when nothing
+is stored (n_keep == 0).
 ---
  ggml/include/ggml.h                   |   8 +-
  ggml/src/ggml-cpu/ggml-cpu.c          |   3 +-

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 20:41:03 +0000
-Subject: [PATCH 04/27] server / llama: checkpoint and state copies --
+Subject: [PATCH 04/25] server / llama: checkpoint and state copies --
  verify-shape checkpoint tail, ubatch data block reuse, state copies in rounds
 
 * server: checkpoint tail with the verify shape (LLAMA_CKPT_TAIL_OUTPUTS)
@@ -28,18 +28,14 @@ set, both first-token sets).
 * llama: a state copy larger than the stage limit (LLAMA_STATE_ASYNC_MAX_MIB, 256) runs the batched pinned copy in rounds of the limit instead of tensor by tensor through pageable memory: 350 MiB prompt-cache save 52-68 -> 20-37 ms, its load -26..-32 ms, same bytes (LLAMA_STATE_ASYNC_ROUNDS=0: off)
 
 * server: prompt cache -- a fresh large state buffer gets n/16 extra capacity so a growing conversation's next saves reuse it instead of mapping and faulting in a new ~2 GiB buffer each turn (2x125K agents: 4 KiB pages 0.33-0.37 s per save, THP 2-11 s of direct compaction once page cache fills RAM) (LLAMA_SERVER_CACHE_SLACK=0: exact capacity)
-
-At the r624 clean-up the deferred checkpoint copy (LLAMA_CKPT_ASYNC: llama_state_seq_get_data_deferred,
-llama_state_finish) is removed.  No batched state save had read the deferral flag since at least r507, so every
-checkpoint was copied synchronously anyway; outputs and timing are unchanged.
 ---
  src/llama-batch.cpp                | 71 ++++++++++++++++++++++--
  src/llama-batch.h                  |  4 ++
  src/llama-context.cpp              | 89 ++++++++++++++++++++++++++++++
  src/llama-context.h                |  1 +
  tools/server/server-context.cpp    | 17 ++++++
- tools/server/server-slot-sched.cpp | 47 +++++++++++++---
- 6 files changed, 215 insertions(+), 14 deletions(-)
+ tools/server/server-slot-sched.cpp | 48 ++++++++++++----
+ 6 files changed, 214 insertions(+), 16 deletions(-)
 
 diff --git a/src/llama-batch.cpp b/src/llama-batch.cpp
 index f23de8109d..0b898194bf 100644
@@ -319,10 +315,10 @@ index 6e4f332554..f9fa7da886 100644
                          for (const int32_t pos : slot.task->decision.label_pos) {
                              batch.set_output(batch.size() - slot.task->n_tokens() + pos, true);
 diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
-index fabbf31474..dc1e792f4c 100644
+index 6b746229aa..c91e0a9161 100644
 --- a/tools/server/server-slot-sched.cpp
 +++ b/tools/server/server-slot-sched.cpp
-@@ -951,6 +951,19 @@ static bool prompt_cache_hugepage() {
+@@ -965,6 +965,19 @@ static bool prompt_cache_hugepage() {
  }
  #endif
  
@@ -342,22 +338,24 @@ index fabbf31474..dc1e792f4c 100644
  common_state_data server_prompt_cache::take(size_t n) {
      // a spare is handed out only when it is a REASONABLE fit for the state it will hold, never because it is merely big
      // enough: resizing a vector down keeps its capacity, so a spare picked for a short prompt pinned the multi-GiB buffer
-@@ -974,32 +987,48 @@ common_state_data server_prompt_cache::take(size_t n) {
+@@ -988,35 +1001,48 @@ common_state_data server_prompt_cache::take(size_t n) {
              best = i;
          }
      }
 -
 -    if (best < spare.size()) {
+-        const size_t cap = spare[best].capacity();
 +    const bool   large = n >= (64u << 20);
 +    const bool   reuse = best < spare.size();
 +    // ours: a fresh large buffer gets n/16 of slack so the next turns' slightly larger saves reuse it (LLAMA_SERVER_CACHE_SLACK)
 +    size_t       cap   = large && prompt_cache_slack() ? n + n/16 : n;
 +    if (reuse) {
-+        if (large) {
-+            SRV_TRC(" - state buffer of %.3f MiB: reusing a spare of %.3f MiB\n", n / (1024.0 * 1024.0), spare[best].capacity() / (1024.0 * 1024.0));
-+        }
++        const size_t have = spare[best].capacity();
          buf = std::move(spare[best]);
          spare.erase(spare.begin() + best);
+         SRV_TRC(" - prompt cache spare buffer reused: %.3f MiB of %.3f MiB reserved\n",
+-                n / (1024.0 * 1024.0), cap / (1024.0 * 1024.0));
++                n / (1024.0 * 1024.0), have / (1024.0 * 1024.0));
      } else {
 -        // a fresh buffer of n bytes has to FIT.  No spare can serve this state, so they are memory the cache would hold
 -        // for nothing: drop the smallest until the new buffer is within the limit (issue #482)

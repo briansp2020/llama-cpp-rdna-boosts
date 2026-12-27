@@ -1,16 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 4 Dec 2026 04:44:58 +0000
-Subject: [PATCH 13/27] graph: conv-state rollback windows -- the replay guard
+Subject: [PATCH 13/25] graph: conv-state rollback windows -- the replay guard
  and one slot order per (graph, device)
 
-r438 (TODO #425) restored the K = n_rs_seq + 1 rollback windows of build_conv_state_store that r417 had removed
-with the GDN snapshot engine, so the SSM-form archs that roll back (inkling2 / inkling2_loop, lfm2 / lfm2moe /
-lfm3, nemotron_h / nemotron_h_moe) store their short-conv state with a drafter again.  Two parts of our earlier
-restore stay on top of the release's:
+The release's rollback windows (K = n_rs_seq + 1, build_conv_state_store) let the SSM-form archs that roll back
+(inkling2 / inkling2_loop, lfm2 / lfm2moe / lfm3, nemotron_h / nemotron_h_moe) store their short-conv state with a
+drafter.  Two additions:
 
 - a replay context (cparams.rs_replay: the delta-net and KDA families, which keep their conv history through
-  build_conv_state_replay) returns before the windows, as r417 did;
+  build_conv_state_replay) returns before the windows;
 - the slot order {K-1, ..., 0} is built once per (graph, device) and each conv layer takes its tail as a view
   (share_slot_rev), instead of arange + scale_bias + cast per conv layer: 3 nodes and 3 launches per layer per
   graph (issue #291).  LLAMA_SHARE_SLOT_REV=0: per layer, as the release builds it.

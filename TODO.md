@@ -39,8 +39,6 @@ item: it has no row and no detail section, and the number is a real handle the m
 | **378** | the two-arm server corrupts output under heavy concurrent load | beta candidate / correctness | **OPEN** — suspect 1 (the attendance pool's stale pages) is fixed at r363; suspect 2 (the pair itself) still needs a reproducer — §378 |
 | **441** | a `promote-patch.py` tool that executes a promotion re-cut's mechanics from a hand-written placement table | tooling / parked | **PARKED** — the placement judgement stays manual; two automation attempts failed on it — §441 |
 | **472** | native FP8 E4M3 for RDNA4: an FP8 weight type (`GGML_TYPE_F8_E4M3`) plus its WMMA GEMM, the activation staging, `GET_ROWS` and the HF conversion path | parked project (feature) (`wip/fp8-support/`) | **PARKED** — builds and is RDNA4-gated, gate 2 fails (0.69x Q8_0); nothing in `patches/` — §472 |
-| **495** | evaluate a lossy 8-bit wire for mixed-architecture all-reduce (`q8ce` equivalent for the `mixedce`/`multi-ar` mixed path) or record it as an accepted limitation | feature decision / mixed-arch all-reduce | **OPEN (deferred on mixed-pair hardware)** — reporter suggested enabling q8ce on multi-arch all-reduce; the mixed domain currently runs `multi-ar` or `mixedce` with bf16 (or `GGML_CUDA_AR_MIXED_CE_WIRE=fp32`), and `GGML_CUDA_ALLREDUCE` arms are refused there; assessment 2026-12-22: mixedce fallback cannot host q8 without new generic backend ops, a module-only q8 port needs mixed-pair validation; keep exact-wire for now, and develop/validate the module-side q8 wire later when the 7900 XTX (gfx1100) is moved into the single-R9700 box for a real mixed pair (not now) — §495 |
-| **501** | Linux-side validation of the CPU-miss MoE expert pool before default-on promotion (PR #657 follow-up) | validation / feature default-on promotion | **OPEN** — `MOE_CPU_MISS_POOL` is opt-in default OFF at r648; Linux-side matrix (128K coherence, two-slot/server concurrency, `-sm layer`/`-sm tensor`, MTP parity, prefill role, default-on records/gate) is ours to run; Windows arms stay with the submitter; combine results before the default flip — §501 |
 
 **Two allocation mistakes are on the record, and both are left in place because renumbering would break the dated
 records** (the commit messages that cite them are immutable).  The r187-r189 sessions allocated `#190`-`#196` (and
@@ -160,118 +158,6 @@ supersede it.
 **Record.**  This section replaces the deleted `#116` body (2026-12-11, no `WORKLOG` entry); re-issued as **`#472`**
 at the maintainer's instruction 2026-12-13 (`WORKLOG.md` 261213.002) — the subject is parked, not dead.  The
 campaign record lives in the `wip/fp8-support/` directory, which `AGENTS.md`'s WIP rules keep out of the delivery.
-
----
-
-### 495. evaluate a lossy 8-bit wire for mixed-architecture all-reduce (`mixedce`/`multi-ar`)
-
-**What the row is.**  The reporter noted that `q8ce` is a no-op on their mixed-architecture `-sm tensor` build and
-suggested either updating `HIGH-SPEED.md` or enabling q8ce for multi-architecture all-reduce.  Today the mixed-arch
-comm domain (`patches/0016`, r454/r461) runs the `multi-ar` module when available, else `mixedce` over a peer DMA
-with a bf16 wire (`GGML_CUDA_AR_MIXED_CE_WIRE=fp32` selects FP32); `ce`/`q8ce`/`internal` are refused on a mixed
-set because their kernels do not exist for a foreign architecture.  A mixed-arch lossy 8-bit wire would need its
-own implementation (the `q8ce` Hadamard/`q8_0` wire lives in the hosting library's copy-engine path) and a
-cost-record gate, or an explicit decision to keep the mixed path exact-only.
-
-**Next action.**  Decide whether to prototype/measure a q8 wire for `mixedce` (and/or the `multi-ar` module) against
-the mixed FP32/bf16 arms with a cost-record gate (KLD + pp2048 on a homogeneous oracle, since mixed greedy text is
-not reproducible), or record the mixed-arch exact-only wire as an accepted limitation.  Until a decision, keep
-`HIGH-SPEED.md` explicit that `GGML_CUDA_ALLREDUCE=q8ce` does not cover mixed-architecture splits
-(documented there in the #492 correction).
-**Assessment (2026-12-22, no mixed-architecture pair in the current build; WORKLOG.md 261222.017,
-`benchmarks/2026-12-22-mixed-ar-wire-assessment.md`).**
-
-* Fresh r593 sanity on 2x gfx1201 (`Qwen3.8-27B Q8_0`, `-sm tensor`, pp2048/tg64) with the documented
-  homogeneous diagnostic `GGML_CUDA_AR_COMM_STREAM=1 GGML_CUDA_AR_MODULE=0`: mixedce bf16 2721.96 / 29.33 t/s
-  and mixedce fp32 2367.14 / 29.32 t/s vs default chain 2749.12 / 36.17 t/s.  The bf16 wire is worth ~13 %
-  prefill over fp32 and is decode-neutral; mixedce's decode gap is structural (per-rank public-API dispatches),
-  not wire bytes.
-* The `mixedce` fallback stages and sums each foreign rank through the public backend API: `ggml_cpy`
-  f32↔bf16 and `ggml_add` bf16.  There is no generic q8_0/Hadamard add op shared by every backend, so a q8 wire
-  cannot be implemented in `mixedce` itself without new cross-backend ops (out of the AMD-only scope).
-* A q8 mixed wire is therefore module-only (`libggml-multi-ar.so`).  The q8ce kernels live in `ggml-cuda.cu`
-  static device functions, while the module compiles `ggml/src/ggml-hip/multi-ar.cu` + `allreduce-hip.cu`; adding
-  q8 requires moving/porting the kernels into the module source, extending/wire-selecting the module ABI
-  (currently ABI 2 has no wire parameter), covering all three collective forms and q8's `ne % 32`/rank/size
-  fallbacks, a cost-record gate, and mixed-pair validation.  None of that can be validated here now: the current
-  build is gfx1201-only and the box has no usable mixed pair (the gfx1036 iGPU is not served by this build).
-* q8 is lossy and opt-in even on homogeneous sets (`q8ce`); mixedce's shipped bf16 wire is already the same
-  rounding class as the homogeneous bf16 wire (`0.000460` KLD vs fp32, comparable to `0.000474` for ce-bf16 vs
-  fp32).  A mixed q8 wire would be an opt-in high-speed arm, not a default.
-* Recommendation: keep the mixed-architecture path exact-wire (bf16 default, fp32 control) and record this as
-  an accepted limitation rather than porting q8 kernels without mixed hardware to validate/cost-record them.
-  **Future plan (maintainer, 2026-12-22):** at a later date the 7900 XTX (gfx1100) card will be moved back into
-  the single-R9700 box, giving a real gfx1201 + gfx1100 mixed pair; the module-side q8 wire can then be developed
-  and validated there (not now).  Re-entry: that mixed pair becomes available, a per-arch gfx1036/gfx1100/gfx1201
-  pair plus module is built, or a validated contributor patch arrives with a cost record and gate.
-
-**Re-entry:** any change to the mixed comm transport or its wire, or a reporter request for a lossy mixed-arch
-arm.
-
-**Record.**  `TODO.md` #495 (filed 2026-12-22 with maintainer approval; assessed and deferred 2026-12-22);
-discussion #600 (#discussioncomment-20628333); `benchmarks/2026-12-22-mixed-ar-wire-assessment.md`;
-`patches/0016` (mixed-architecture comm domain); `ENVIRONMENT.md` §6 / §46; `DIAGNOSTIC.md` §46; `WORKLOG.md`
-261222.014 / 261222.017 / 261222.018.
-
----
-
-### 501. Linux-side validation of the CPU-miss MoE expert pool before default-on promotion (PR #657 follow-up)
-
-**What the row is.**  PR #657 (`@zhq445078388`) landed the CPU-miss MoE pool hardening in release
-`v20-9c6a37dab-r648` (tree `508e9488310edcfae0b9c97e51d5e534a04b7bef`, derived tip `a2d3e5a0d`, blocks
-`0001`/`0012`/`0016`); `MOE_CPU_MISS_POOL` remains **opt-in, default OFF**.  The remaining work before a
-default-on promotion is split between the Linux-side validation we run here and the Windows-side
-re-validation the submitter runs on their 2x R9700; the split is recorded on PR #657
-(https://github.com/stew675/llama-cpp-rdna-boosts/pull/657#issuecomment-8095716005) and in
-`wip/moe-cpu-overlap/README.md` -> "Before promoting to default on (remaining after r648)".  This handle
-tracks **our Linux side**; the submitter's Windows arms are tracked by them and should be combined here
-before the default flip.
-
-**Our Linux-side scope (gfx1201 + gfx1100, gfx1151 APU dormant check).**
-1. 128K and 32K long-horizon coherence with `MOE_CPU_MISS_POOL=auto` on host-expert MoE shapes (`-ncmoe`,
-   `q8_0` KV): coherent output / no garble, `gpu_timeouts=0`, `gpu_overflows=0`, healthy
-   `gpu_fallbacks=0`, and the `-lv 4` census (`graph_invalidations`, `l2_fence_fallbacks`).
-2. Full gate 87 and release ladder (current r648 tree and the default-on candidate tree):
-   `test-moe-cpu-pool` + `--falsify`, 3-arch compile, `gate-host-pool.sh`,
-   `gate-moe-devremap-partial.sh`, `gate-moe-promise.sh`, `gate-moe-residency-repro.sh --quick`,
-   `gate-mwr-exact.sh`, `gate-prefill-logits.sh` (canonical and default-on reaching point),
-   `check-offline-tests.sh`, `check-shlib-symbols.sh`, `check-gen-docs.sh`.
-3. Two-slot acceptance purity and server concurrency on Linux: `llama-server -np 4` and sequential
-   two-slot arms (one slot parked/prefilled while the other decodes), 1 GPU and 2+ GPUs; use the
-   sequential two-slot arm as the text oracle and never a co-batched two-slot text diff
-   (`GREEDY-PURITY.md` §38/§82).
-4. Full `-sm layer` / `-sm tensor` acceptance matrix at 1, 2 and 3 devices, short (~256-token) and long
-   decode; specifically measure the 2x `-sm tensor` 256-token short-run probe amortization the submitter
-   reported at -10.8 % and decide whether default-on needs a short-run guard or the current warmup/backoff
-   is acceptable.
-5. MTP / speculative acceptance parity with `MOE_CPU_MISS_POOL=auto`: draft acceptance counts/mean length
-   and exact output parity versus `MOE_CPU_MISS_POOL=0` on embedded-MTP and sidecar-MTP shapes at 1 and
-   2+ devices.
-6. Prefill-side role: long-prompt CPU pool measurements with default-on, whether prefill delegation needs
-   its own cap/policy, and confirmation of no prefill-logit regression on the default-on path.
-7. Default-on policy and records once the combined Linux/Windows results are green: flip the default in
-   `moe_cpu_pool_parse_config()`, extend gate 87 for the default-on contract (unset arms/runs,
-   `MOE_CPU_MISS_POOL=0` remains the inert kill switch), add the default-on
-   `scripts/numeric-defaults.tsv` row and update `GREEDY-PURITY.md` §130 / `ENVIRONMENT.md` /
-   `DIAGNOSTIC.md` §69, then get the maintainer's default-on decision and cut the release.
-   The Windows-side counterpart (re-validation of 4/4 fault-injection 0-ULP, 32K coherence, `IQ3_S` MTP
-   parity, `-np 4`, `-sm layer`/`-sm tensor`, MSVC host tests, Windows long-horizon/two-slot checks and
-   `GGML_CUDA_SLAB=1` if available) stays with the submitter.
-
-**Next action.**  Run the Linux matrix and gate list on the current r648 tree / a default-on candidate
-tree as agreed on the PR, post the commands, hashes/census and faults to PR #657, and combine them with
-the submitter's Windows results before the default-on decision.  No default flip until both sides are
-green on the same tree and the maintainer signs off.
-
-**Re-entry:** a Linux validation window on gfx1201/gfx1100 (and gfx1151 dormant check), the submitter's
-Windows results on the same tree, or any code change suggested by the matrix.
-
-**Record.**  `TODO.md` #501 (filed on the maintainer's request 2026-12-26); `WORKLOG.md` 261226.004,
-261226.005, 261226.006; `wip/moe-cpu-overlap/README.md`; `INVARIANTS.md` r648;
-`benchmarks/2026-12-26-pr657-moe-cpu-overlap-hardening.md`; PR #657 follow-up comment
-https://github.com/stew675/llama-cpp-rdna-boosts/pull/657#issuecomment-8095716005.
-
----
 
 ---
 

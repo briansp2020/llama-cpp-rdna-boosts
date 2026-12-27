@@ -53,6 +53,215 @@ tree equals `release.json.tree` on the strict path.  `beta/` is empty at r420 (t
 `archive/work/prefill-decode-arms/artifact-r382/` and is never applied — its campaign is
 `wip/prefill-decode-arms-v2/`; the Qwen4 candidate was promoted to `0301`).
 
+### 261227.013 amendment (r665, contributor PR #670, register @briansp2020): a restored prompt kept in the prompt cache is the last to be evicted (`0016`)
+
+**What it carries.**  The r666 keep path (`LLAMA_SERVER_CACHE_KEEP`, default on) kept the restored prompt-cache
+entry while its slot ran, but spliced it to the FRONT of `states` ("the first to be evicted").  With a full
+cache, `update_prompt_cache()` calls `prompt_cache->update()` right after the restore, and its
+`capacity() > limit_size` loop pops `states.front()` -- so the kept entry was evicted at once and a second
+request on the same conversation still re-processed the whole prompt.  `server_prompt_cache::load()` now splices
+the kept entry to `states.end()` (the last to be evicted): the update evicts the oldest other conversation and
+the kept entry serves the second request.  This is plain LRU order (a restored entry is the most recently used);
+the disclosed cost is that a full cache drops an older conversation instead of the just-restored clone, still
+bounded by `--cache-ram`.  `tools/server/tests/unit/test_kv_keep_only_active.py` gains
+`test_restored_prompt_stays_in_full_cache` (the contributor's own test, kept verbatim), and gate 62
+`scripts/gate-cache-ram.sh` gains the non-vacuous `keepfull` arm: default 4B at `-c 8192` (a 600-token state
+reserves ~170 MiB), `--cache-ram 400` holds two states and not three; three sequential 600-token prompts leave A
+and B cached, continuing A saves C (with A held out, two states fit) and restores A kept, then the update sees
+three states and must evict an older conversation (`cache size limit reached` must fire, second request
+`cache_n >= 599`).  The front splice passes `keep` (which has room) and FAILS `keepfull` (`cache_n=0`,
+`prompt_n=603`); the back splice PASSES (`cache_n=600`, `prompt_n=3`, 2 restores, 2 kept, 1 full-cache eviction).
+
+**Placement and records.**  Block `0016` lines only (`tools/server/server-slot-sched.cpp`, the keep comment and
+`splice`; `tools/server/tests/unit/test_kv_keep_only_active.py`); no block added, renumbered or retired; no new
+env var, CLI option, `#define`, arithmetic change or numeric register row (`LLAMA_SERVER_CACHE_KEEP=0` still
+turns the feature off).  `DIAGNOSTIC.md` §15's `LLAMA_SERVER_CACHE_KEEP` row now names the back-of-list order
+and the `keepfull` arm; `MANIFESTS.md` gate 62 and `scripts/README.md` carry the sixth arm.  `CONTRIBUTORS.md`
+PR #670 row (`register`); submission archived at `archive/work/pr-670-prompt-cache-keep-last-r662/` with
+`RESOLUTION.md`.  PR #670 was merged into `main` (`33e16984`) for the formal merged-PR acknowledgement, then the
+change was folded into block `0016` and its commit message carries the r665 note.  `patches/0016`..`0300` and
+`rdna-boosts-all.patch` regenerated; `release.json` derived (`v20-9c6a37dab-r665`, tree
+`0fe53d25116996fc944bab6c54f8cc39840997c0`, derived tip `f610b2f7c`).
+
+**Evidence (tree `0fe53d25116996fc944bab6c54f8cc39840997c0`, derived tip `f610b2f7c`, release `v20-9c6a37dab-r665`).**
+Pre-fix (r664 tree) reproduces: the new unit test FAILS (`second request cache_n=0`) and `keepfull` FAILS
+(`cache_n=0 prompt_n=603`).  Fixed: `test_kv_keep_only_active.py` 9/9 PASS, `keepfull` PASS (`cache_n=600
+prompt_n=3`, 2 rests / 2 kept / 1 full-cache eviction); gate 62 full PASS (6 arms: `limit` worst 2044.1/2048
+MiB, `evict` 870.0/1024 MiB with 30 evictions, `reuseoff` 2043.3/2048 MiB, `keep` `cache_n=600 prompt_n=3`,
+`keepoff` `cache_n=0 prompt_n=603`, journal clean); `gate-cache-disk` 18/18; `gate-park-idle-slots`,
+`gate-ckpt-reuse` (3 kept, 5 vs 8 created, A1-A4 identical), `gate-server-text-reuse` 20/20 and `gate-kv-admit`
+(10 restores) PASS; canonical `gate-prefill-logits` **0.000000 / 100.000 %** (Qwen3.8-27B Q8_0, journal clean);
+coherence Qwen3.5-4B Q8_0 `111 chars sha=7e6229b260f6` (1 GPU and 3-GPU tensor), gfx1100 9B `116 chars
+sha=0fcee4c7c9cb`, gfx1151 4B `111 chars sha=7e6229b260f6`; `validate-set.sh` PASS (strict 21/21, tree match,
+whitespace check 15, closure 17 within ratchet 32, block syntax 73 within 76, rung 0 unexplained, hub churn 0,
+credit 66 handles / 252 rows / 0 debt, numeric register 63 rows); whole-set `all` build rc 0 on gfx1201,
+gfx1100 (`fingon`) and gfx1151 (`halo`); `check-gen-docs`, `check-shlib-symbols` 16/16, `check-offline-tests`
+(4 environment-exempt), Windows/macro/system-header/tree-hygiene checks, `build-containers.sh --check-module`
+(11 arches) and `gate-optional-build` SKIP PASS.
+
+### 261227.011 amendment (r664, GitHub issue #669, register @DanoPTT + @briansp2020): split-after-down and STEP3 stage-first no longer regress host-expert prefill (`0012` + `0019`)
+
+**What it carries.**  Two scheduler-only fixes for the r656 prefill switches, both exact:
+
+* **`LLAMA_NEMOCHONK_STEP3` bit 0 (stage-first, block `0012`).**  `sched_stage_exposure_decides()` now allows the
+  unmeasured first wide graph to stage only when it is at least **2048 tokens**; a short first prompt keeps the
+  gather.  On the reporter's 444-token Flash-Next request (IQ4_XS, 1 x R9700, `--host-experts pool`, draft-mtp 3)
+  the first unmeasured graph staged the whole host table set for a tiny compute; the gather was far cheaper.  Bit 1
+  (the short-tail device gather) is unchanged.
+* **`GGML_SCHED_SPLIT_AFTER_DOWN` (block `0019`).**  The down table is identified by **name** (`ffn_down`), not
+  `K > N`: Flash-Next has `n_ff < n_embd`, so the old test split after gate/up and never after the real down table
+  (about 18 % prefill loss at 13.9k).  The forced split now also requires the staging pipeline and a
+  **non-pool-backed (pinned) host master**; pool-backed tables (`--host-experts pool`) regressed about 35 % on a
+  single R9700 with the split on, while the pinned-master staging path is the one the split was tuned for.
+  (The r656 promotion note named block `0012`; current line ownership of the split-graph pass is block `0019`, and
+  the stage-first decision is block `0012`.)
+
+**Placement.**  No block added, renumbered or retired; no new env var, option, `#define` or numeric register row.
+Block `0012` carries the 2048-token first-stage threshold; block `0019` carries the name-based down detection,
+the pipeline guard and the pool-backed skip.  Block closure 17 within ratchet 32, block syntax 73 within 76,
+whitespace OK, hub churn 0, rung reconciliation 0 unexplained.
+
+**Measurements (gfx1201 / ROCm 10.2, 1 x R9700).**
+- Repro arm: Flash-Next IQ4_XS, reporter's exact server config (`--host-experts pool -ncmoe 47`,
+  `-ot per_layer_token_embd.*=CPU`, `--spec-type draft-mtp --spec-draft-n-max 3`, mmproj on CPU,
+  `GGML_CUDA_SLAB_HEADROOM_MIB=2048`, `MOE_HOST_POOL_RAM_PCT=85 MOE_HOST_LIMIT_FRAC=85 MOE_GATHER_NSPLIT=4
+  ROCBLAS_USE_HIPBLASLT=1 GPU_MAX_HW_QUEUES=2`), first request 58 tokens then 460 tokens: pre-fix default
+  **65.1 / 425.9 t/s**; pre-fix `LLAMA_NEMOCHONK_STEP3=0` **73.6 / 552.4 t/s**; fixed default **74.7 / 557.7 t/s**
+  (+30.9 % on the 460-token request, matching the reporter's 102 -> 156 t/s).  The fixed default log has no
+  `split-after-down prefetch` line on the pool-backed compute graph and gathers on the 460-token first graph; a
+  pinned-master arm still logs the 28 down splits.
+- Exactness: NemoChonk UD-Q4_K_XL (1 GPU, `--n-cpu-moe 40 --host-experts pool`, prompt 3618 tokens, `-n 20 --seed
+  42 --temp 0`) default vs `LLAMA_NEMOCHONK_STEP3=0` both `109 chars sha=faa959fc2aed`; pinned-master
+  `GGML_SCHED_SPLIT_AFTER_DOWN=1` vs `=0` both `109 chars sha=faa959fc2aed`.  NemoChonk Q4_K_XL server 15.2k
+  prompt, 2 reps: pre-fix default **4079 / 4095 t/s**; the reporter's 35 % NemoChonk split regression did not
+  reproduce on this box's faster PCIe 5 fill (~50 GB/s link against the reporter's PCIe 4 box), so the fix removes
+  the pool-backed split path from the code and keeps the pinned path verified in the log.
+
+**Validation (tree `5387577617c48b9819f453cb226ede5f13277d10`, derived tip `1bc750ab7`, release `v20-9c6a37dab-r664`).**
+`scripts/validate-set.sh` PASS (strict 21/21 fresh-tarball apply, tree match, whitespace OK, closure 17 within
+ratchet 32, block syntax 73 within 76, rung 0 unexplained, hub churn 0, credit 0 debt, numeric policy 63 rows);
+`check-gen-docs.sh` OK; `check-shlib-symbols.sh` 16/16; `check-offline-tests.sh` PASS (4 environment-exempt);
+canonical `gate-prefill-logits.sh` **0.000017 / 99.922 % PASS** (base Qwen3.8-27B Q8_0 rocm-10.2, journal clean);
+whole-set `all` build rc 0 at the release tree on gfx1201, gfx1100 (`fingon`) and gfx1151 (`halo`); coherence
+Qwen3.5-4B Q8_0 `111 chars sha=7e6229b260f6` (1 GPU), gfx1100 9B `116 chars sha=0fcee4c7c9cb`, gfx1151 4B
+`111 chars sha=7e6229b260f6`.  Record: `WORKLOG.md` 261227.011; `INVARIANTS.md` r664;
+`benchmarks/2026-12-27-issue669-split-after-down-step3.md`; `CONTRIBUTORS.md` issue #669; `DIAGNOSTIC.md` §70;
+`scripts/numeric-defaults.tsv` `r656-nemochonk-step3-staging` / `r656-nemochonk-split-after-down`.
+
+### 261227.009 amendment (r663, TODO #495): the mixed-architecture all-reduce gets the shared q8ce 8-bit wire (module ABI 3, `0016`)
+
+**What it carries.**  `GGML_CUDA_ALLREDUCE=q8ce` now selects the q8_0/Hadamard wire on the collective module for a
+mixed-architecture `-sm tensor` split.  The q8 kernels moved to the shared `ggml/src/ggml-cuda/allreduce-q8.cuh`,
+and the 2-rank single-exchange and N-rank reduce-scatter+all-gather q8 forms are shared raw entries in
+`allreduce-hip.cu` called by both the delivery's homogeneous q8ce chain and the module.  `allreduce-module.h` and
+`multi-ar.cu` carry **ABI 3** with `ggml_multi_ar_set_wire` (`GGML_MULTI_AR_WIRE_BF16` / `_Q8`), a per-handle wire
+flag and teardown census (`the 8-bit wire ran: N call(s)`); `ggml-cuda.cu` resolves `set_wire`, passes the wire
+request from `GGML_CUDA_ALLREDUCE=q8ce` (mixed and `GGML_CUDA_AR_MODULE=force`), calls the shared raw forms from the
+homogeneous q8ce block, and warns once when `q8ce` is requested on a mixed split without the module (`mixedce` has
+no cross-backend q8_0 add, so it keeps its bf16 wire).  The module uses the same size boundary as the homogeneous
+copy-engine arm (`ggml_cuda_ar_ce_q8_min_bytes`: 131072 elements for 2-3 ranks, 262144 for 4+); decode-sized
+tensors stay on the module's bf16 pipeline.  No new block, option or environment variable; q8 remains opt-in lossy
+and bf16 is the default wire.  Also fixed along the way: `scripts/module-bytes-probe.cpp` now drains each device
+before its readback (the module leaves kernels on its own streams; the old read raced the 4 MB q8 kernel).
+
+**Placement.**  All six source paths fold into existing block `0016` (the module/mixed-comm layer); chain rebuilt
+minimally from `9c6a37dab` preserving `0000`-`0015` ownership and replaying `0017`-`0300`.  Block closure stays 17
+within ratchet 32, block syntax 73 within 76, rung reconciliation 0 unexplained / 5 new (the new header's 4 defines
+plus 1 env reading), hub churn 0, credit 0 debt.
+
+**Validation (tree `0e481ed60689f90ed7303c5452b7f9ab5f9da32a`, derived tip `fe4ddc0af`, release
+`v20-9c6a37dab-r663`).**  `validate-set.sh` PASS (strict 21/21, whitespace OK, checks above, numeric policy 63
+rows); whole-set `all` build rc 0; module cross-compile `gfx1036 gfx1100 gfx1151 gfx1201`; `check-shlib-symbols.sh`
+16/16 (build-rocm) and 33/33 (build-dl); `check-gen-docs.sh` OK; `check-offline-tests.sh` PASS (4 environment-
+exempt); canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; `scripts/gate-mixed-q8-wire.sh` (gate **90**)
+**PASS 34/34**: homogeneous module vs delivery exactness KLD -0.000000 / 100.000 % at 2 ranks and -0.000001 /
+100.000 % at 3 ranks (1e-6 run-to-run floor exists on the pre-change build too; gate uses |KLD| <= 0.000002),
+mixed pair gfx1036+gfx1201 q8 census/form/teardown and bf16 control, `AR_CE_SINGLE=0` N-rank form, `MODULE=0`
+fallback WARN + `mixedce` bf16, mixed-probe exact CPU q8 expectation 1,048,576/1,048,576 matched, 0 neither,
+`ranks-identical differing=0`; GPU journal clean.  Mixed-pair cost KLD **0.000640 / 98.824 %** vs bf16 (base PPL
+5.9856).  Rate (dynamic-loading build-dl, 2 x R9700, 27B Q8_0, `-p 2048 -n 64 -r 3`): default pp2048 2665.32,
+`ce` 2658.35, `q8ce` **2724.09** (+2.2 % / +2.5 %), tg64 flat; module q8 2741.23 vs module bf16 2641.76 (+3.8 %),
+decode flat.  gfx1036+gfx1201 mixed pair is compute-bound by the iGPU so its rate is flat.  Coherence Qwen3.5-4B
+Q8_0 3-GPU tensor `111 chars sha=7e6229b260f6`.  Record: `WORKLOG.md` 261227.009; `INVARIANTS.md` r663;
+`benchmarks/2026-12-27-mixed-ar-q8-wire.md`; `DIAGNOSTIC.md` §46; `ENVIRONMENT.md` §6; `HIGH-SPEED.md`;
+`BUILDING.md`; `CONTAINERS.md`; `TODO.md` #495 retired.
+
+### 261227.005 amendment (r661, contributor PR #667, register @briansp2020): few-row WMMA Q4_K/Q5_K scale multiply uses `ggml_cuda_mul_small` (`0007`)
+
+**What it carries.**  `mmq_few_wmma_vec_dot_q45_K()` in `ggml/src/ggml-cuda/mmq-few.cu` (block `0007`) scaled the
+int32 WMMA accumulator `C.x[v]` by the 6-bit block scale `ls` with a plain 32-bit multiply (`float(C.x[v]*ls)`),
+which emits the quarter-rate `v_mul_lo_u32` on AMD.  It now calls `ggml_cuda_mul_small(C.x[v], ls)` (signed 24-bit
+`__mul24` on HIP, plain multiply on NVIDIA), already used by the MMVQ dot products.  The operands stay inside the
+24-bit range: 32 int8 products of at most 31 have magnitude <= 126,976 (< 2^17) and the unpacked 6-bit scale is
+<= 63 (< 2^6), so the product magnitude is < 2^23 and the multiply is exact.  **Bit-identical:** direct hashes of
+the GPU `MUL_MAT` output at 9 and 16 columns (Q4_K/Q5_K, `LLAMA_TEST_SEED=12345`) match stock and patched builds on
+gfx1201/gfx1100/gfx1151, and the reaching 16-column prefill-logit point on Glimmer Q4_K_XL (`--ctx 64 --chunks 4
+--ub 16`, pin `ROCBLAS_USE_HIPBLASLT=0`) reads **0.000000 / 100.000 %** against a base recorded from the
+pre-change build (base PPL 10.5448).
+
+**Measurements.**  `test-backend-ops perf` at 79872x6656, 9/12/16 columns, single launch, stock -> patched:
+gfx1201 Q4_K 558.9/581.4/589.7 -> 527.3/549.3/554.4 us (-5.7 / -5.5 / -6.0 %), Q5_K 647.7/669.7/674.1 ->
+622.5/640.7/644.8 us (-3.9 / -4.3 / -4.3 %); gfx1100 (`fingon`, ROCm 10.2) Q4_K 426.9/436.9/443.9 ->
+410.2/419.2/427.1 us (-3.9 / -4.1 / -3.8 %), Q5_K 495.5/505.3/514.4 -> 487.6/495.8/505.1 us (-1.6 / -1.9 /
+-1.8 %); gfx1151 (`halo`) flat (Q4_K -0.2..-0.3 %, Q5_K >8 columns is not on the WMMA path there) and <=8
+columns unchanged on every arch.  The contributor's 7900 XTX ROCm 10.1 numbers were -7 % Q4_K / -4..-5 % Q5_K;
+the direction reproduces on ROCm 10.2 with a smaller delta on gfx1100 there.  Whole-model `llama-bench
+-p 9,12,16 -n 0` on Glimmer gfx1201 is noisy but directionally positive (see the benchmark record); the
+single-launch measurement is the claim.
+
+**Placement.**  Block `0007` only (`mmq-few.cu`, the layer that owns the few-row WMMA code).  No block added,
+renumbered or retired; no new env var, CLI option, `#define`, namespace header or numeric knob; closure stays 17
+within ratchet 32, block syntax 73 within 76, rung reconciliation 0 unexplained.  `scripts/numeric-defaults.tsv`
+row `r661-few-row-wmma-mul24` (exact, `--record`, 0.000000 / 100.000 %, base PPL 10.5448); `CONTRIBUTORS.md`
+PR #667 row (`register`); submission archived under `archive/work/pr-667-few-row-wmma-mul24-r657/`.
+
+**Evidence (tree `d43af4a86194377214d2a031c43d3793df15eb6e`, derived tip `c0df3ced6`, release
+`v20-9c6a37dab-r661`).**  `scripts/validate-set.sh` PASS; whole-set `all` build rc 0 at tree `d43af4a8` on
+gfx1201, gfx1100 (`fingon`) and gfx1151 (`halo`); gates 80 and 85 PASS on all three (DFlash W=16 greedy text
+`9c7d38614880` identical, width probe arm hashes identical, op matrices on/off, GPU journal clean); canonical
+`gate-prefill-logits.sh` **-0.000000 / 100.000 %** (NemoChonk MXFP4 2-device tensor q8_0 `--ctx 512 --chunks 2
+--ub 2048`, pinned); reaching ub16 point **0.000000 / 100.000 %** (base PPL 10.5448); coherence Qwen3.5-4B Q8_0
+`111 chars sha=7e6229b260f6` (1 GPU and 3-GPU tensor), gfx1100 9B `116 chars sha=0fcee4c7c9cb`, gfx1151 4B
+`111 chars sha=7e6229b260f6`; `check-gen-docs.sh`, `check-shlib-symbols.sh` 16/16, `check-offline-tests.sh`
+(4 environment-exempt), Windows/system-header/macro-brace/tree-hygiene checks, `build-containers.sh --check-module`
+(11 arches) and `gate-optional-build.sh` SKIP PASS; full `MUL_MAT` 3796/3796 on gfx1201 and gfx1100 (`fingon`).
+
+### 261227.003 amendment (r660, contributor PR #666, register @briansp2020): a restored prompt stays in the prompt cache while its slot runs (`0016`)
+
+**What it carries.**  `server_prompt_cache::load()` moved the matching entry out of the cache (`prompt = std::move(it_best->prompt)` + `states.erase` + `recycle` of its state buffers).  A second request on the same conversation arriving while the first request's slot still ran therefore found nothing and re-processed the whole prompt (the contributor's agent log: 148,690 tokens / 412 s; their 7900 XTX Muse-Glimmer-1.5-30B measurement: second request 56,676 tokens / 47.8 s -> 23 tokens / 0.6 s).  With the change `load()` hands the slot `it_best->prompt.clone()` and splices the entry to the front of `states` (the first to be evicted), keeping its state buffers in the cache and counted against `--cache-ram`; the next save of the slot removes the entry when contained (`alloc()` recycles its buffers).  Default **on**; `LLAMA_SERVER_CACHE_KEEP=0` restores consume-on-restore.  The `-lv 4` restore line names the kept form (`(entry kept)`), and `take()` logs `prompt cache spare buffer reused` so `gate-cache-ram.sh` can prove the reuse pool ran even when keep (default on) leaves recycle and `take()` inside one save.  `tools/server/tests/unit/test_kv_keep_only_active.py` gains `test_restored_prompt_serves_second_request` (`keep=1` restores the second request, `keep=0` reads all 400 prompt tokens).  No new block, CLI option, `#define`, arithmetic change or numeric register row.  Gate **62** `scripts/gate-cache-ram.sh` gains `keep` / `keepoff` arms; `scripts/gate-server-text-reuse.sh`'s multi-slot isolation assertion accepts a shared prompt-cache restore on the pinned slot (the old "must read the full canonical prompt" assumed the entry was consumed by the first request; the text-reuse splice itself is still rejected by `prompt_n > tail + 2`).
+
+**Placement.**  Block `0016` lines only (`tools/server/server-slot-sched.cpp`, `tools/server/tests/unit/test_kv_keep_only_active.py`); block closure stays 17 within ratchet 32, block syntax 73 within 76, hub churn 0, rung reconciliation 1 new env (`LLAMA_SERVER_CACHE_KEEP`, documented in `DIAGNOSTIC.md` §15).  `CONTRIBUTORS.md` PR #666 row (`register`); submission archived under `archive/work/pr-666-prompt-cache-keep-restored-r657/`.
+
+**Evidence (tree `dd3dec988ebb718113901efdf5326fbc885f6e81`, derived tip `7b94f9c5d`, release `v20-9c6a37dab-r660`).**  `scripts/validate-set.sh` PASS (strict 21/21 fresh-tarball apply, tree match, whitespace check 15, closure 17 within ratchet 32, block syntax 73 within 76, rung 0 unexplained / 1 new env, hub churn 0, credit 66 handles / 247 rows / 0 debt, numeric register 62 rows); whole-set `all` build rc 0 at derived tip `7b94f9c5d` on gfx1201, gfx1100 (`fingon`) and gfx1151 (`halo`), each applying tree `dd3dec988ebb718113901efdf5326fbc885f6e81`; `scripts/gate-cache-ram.sh` full PASS (5 arms: `limit` worst reserved 2016.4/2048 MiB, `evict` 983.6/1024 MiB with 28 evictions, `reuseoff` 1622.6/2048 MiB, reuse census 5/7/0, `keep` second request `cache_n=600 prompt_n=3`, `keepoff` `cache_n=0 prompt_n=603`, journal clean); `scripts/gate-cache-disk.sh` PASS 18/18; `scripts/gate-park-idle-slots.sh` PASS (3-GPU tensor default: 8 park / 6 unpark, post-concurrency compaction, E == lazyoff, journal clean); `scripts/gate-ckpt-reuse.sh` PASS (3 restored kept, 5 vs 8 created, A1-A4 identical); `scripts/gate-server-text-reuse.sh` PASS 20/20 (multi-slot pin1 9 of 3058, no splice); `scripts/gate-kv-admit.sh` PASS (10 prompt-cache restores, journal clean); canonical `gate-prefill-logits.sh` **-0.000000 / 100.000 %** (NemoChonk MXFP4 2-device tensor q8_0 `--ctx 512 --chunks 2 --ub 2048`, pinned, base `r657-prefill-r656.kld`, journal clean); coherence Qwen3.5-4B Q8_0 `111 chars sha=7e6229b260f6` (1 GPU and 3-GPU tensor), gfx1100 9B `116 chars sha=0fcee4c7c9cb`, gfx1151 4B `111 chars sha=7e6229b260f6`; `check-gen-docs.sh` PASS, `check-shlib-symbols.sh` 16/16, `check-windows-paths.sh` (8165 paths) / `check-windows-portability.sh` PASS, `build-containers.sh --check-module` covers all 11 image arches, `gate-optional-build.sh` SKIP (0 optional artifacts), `check-offline-tests.sh` PASS (4 environment-exempt).  Submission archived at `archive/work/pr-666-prompt-cache-keep-restored-r657/`.
+
+### 261227.001 amendment (r659, GitHub issue #668, register @geekyjackson): `pool_stack_push` records the pool's `actual_size`, not the requested byte count (`0000` + `0006` + `0012` + `0014` + `0016`)
+
+**What it carries.**  `ggml_backend_cuda_context::pool_stack_push()` stored the requested byte count, but the
+pool rounds each allocation to its own extent (`ggml_cuda_pool_vmm` 128 B, legacy look-ahead, wide band the
+request) and returns that extent as `ggml_cuda_pool_alloc::actual_size`; `is_newest()` compares `ptr + size`
+with the pool top and `free()` subtracts `actual_size`.  The MMB k-quant activation cache
+(`mmb_fp8_act_acquire()`) computes `total_bytes = align256(T*K) + (K>>6)*T*8`, which for K=6656 is `7488*T`:
+an odd prefill batch leaves 64 B modulo 128, so `is_newest()` failed and killed cache blocks never popped
+(issue #668: 131 dead allocations / 1522.6 MiB at batch 923 and 3343.7 MiB at 2027 on gfx1100, then OOM in
+`q8_1_cache_get`; `GGML_CUDA_MMB_KQUANT_I8=0` avoided the cache).  Every call site now passes `buf->actual_size`:
+`mmb_fp8_act_acquire` (`0006`), the hyper-conn base copy in `hyperconn.cu` (`0012`), `bf16_src1_cache_put` and
+the contract comment on `pool_stack_push` (`0014`), and `mmb_cache_insert` / `ggml_cuda_mmb_slot_reserve`
+(`0016`).  Block `0000` also drops the trailing blank line at EOF from
+`ggml/src/ggml-cuda/gated_delta_net_chunked_bf16.cu` (block `0005`'s hunk context follows): that tree made
+`git am` warn `new blank line at EOF`, and `scripts/check-patch-whitespace.sh` is now `validate-set.sh`
+check 15 and a `make-patches.sh` gate so a whitespace warning cannot ship again.  No new block, env var, CLI
+option, `#define` or numeric register row.
+
+**Evidence (tree `9dc4b25ed16414e8d4f1988fda0c331a4810b83f`, derived tip `2580f1885`, release
+`v20-9c6a37dab-r659`).**  Reproduced on gfx1201 with Glimmer 1.5 30B UD-Q4_K_XL (859-token prompt, server
+splits 146 + 709 odd): `POOL_STACK_CENSUS dev=0 live=2 dead=139/1210.1 bytes=1230.3 MiB | ... mmb=2/20.3`
+pre-fix, and `dead=0/0.0 bytes=20.3 MiB` after the fix; an even 960-token prompt (810-token second graph) read
+`dead=0` before the fix.  Default and `GGML_CUDA_MMB_KQUANT_I8=0` read one greedy text (`72 chars
+sha=11feb1a77b52`) on Glimmer; coherence Qwen3.5-4B `111 chars sha=7e6229b260f6`; canonical prefill-logit gate
+vs the recorded r656 base **0.001165 / 99.216 % PASS** (journal clean).  Whole-set `all` build rc 0 at derived tip `2580f1885` on gfx1201, gfx1100 (`fingon`) and gfx1151 (`halo`); the same Glimmer 859-token prompt (odd 709-token graph) read `dead=0/0.0 bytes=20.3 MiB` on all three; coherence gfx1100 9B `116 chars sha=0fcee4c7c9cb`, gfx1151 4B `111 chars sha=7e6229b260f6`.  Records:
+`WORKLOG.md` 261227.001, `INVARIANTS.md` r659, `CONTRIBUTORS.md` issue #668,
+`benchmarks/2026-12-27-r659-pool-stack-actual-size.md`.
+
 ### 261226.028 amendment (r658, contributor PR #665, register @briansp2020): unified-KV out-of-order compaction moves cells in bulk (`0012` + `0014`)
 
 **What it carries.**  Block `0012` (`src/llama-kv-park.cpp`, `src/llama-kv-cells.h`, `src/llama-kv-cache.h`,
@@ -2222,7 +2431,7 @@ Sizes are `git diff` line counts against the block's parent (what that one commi
 | `0013` | F5/F6 | the MTP draft family: adaptive draft depth, the draft vocabulary subset, the draft reserve | +2106 / −136 | 14 | old 02 43 %, 13 31 % |
 | `0014` | F6 | the streamed KV: the growable region, the fixed-VRAM window, the attendance pool, the MTP draft ring, the overlapped stage | +7124 / −125 | 34 | old 14 39 %, 12 22 % |
 | `0015` | F6 | the UMA GTT expert store and the `-lme` host-expert budget | +962 | 4 | old 15 13 %, 09 5 % |
-| `0016` | F6 | the server: prompt admission, the KV full stop, fair share/duty, idle-slot parking, the Meta backend's per-context view slot, and **`/embedding` sizing its row by the filled width (r486, `TODO` #394)** | +12815 / −837 | 56 | old 16 91 %, 00 2 % |
+| `0016` | F6 | the server: prompt admission, the KV full stop, fair share/duty, idle-slot parking, the Meta backend's per-context view slot, **restored-prompt retention (`LLAMA_SERVER_CACHE_KEEP`, r666)**, and **`/embedding` sizing its row by the filled width (r486, `TODO` #394)** | +12815 / −837 | 56 | old 16 91 %, 00 2 % |
 | `0017` | F6/F7 | the CLI/args surface (the preset-only `env` included), the two catalogues and the three generated docs | +795 / −51 | 16 | old 12 6 %, 03 8 % |
 | `0018` | F7 | the load-time model scan: data a GGUF loader never reads (tail, padding, metadata) and a chat template that injects commands; **opt-in since r472, one switch per half, the template half graded**, and since r534 **the CPU multimodal-projector file mapping (`MTMD_MMAP`)** | +1767 / −24 | 28 | new in r469 (PR #419), amended r472 (issue #468) and r481 (issue #478) |
 | `0019` | F5/F6 | the two-lane prefill (`--two-lane-prefill` / `-tlp`, **default off**): a second scheduler and interleaved consecutive prefill ubatches, the sub-ubatch split, per-lane output extraction, and the arm gate's refusals/warnings | +1301 / −131 | 17 | promoted from optional `0100` at r535 (PRs #268/#279/#284/#296/#301, @slavap) |

@@ -24,6 +24,70 @@ gamut; the **v1** record (curl + `/completion`) is preserved for history.
 > clean-apply build; depth-16384 3-GPU hybrid 38.71 t/s unpinned) and the
 > benchy depth-16384 protocol in `wip/HANDOFF.md`.
 
+## 2026-12-27 — PR #670 restored prompt kept in the prompt cache is the last to be evicted (r665)
+
+**`WORKLOG.md` 261227.013** + [`2026-12-27-pr670-prompt-cache-keep-last.md`](2026-12-27-pr670-prompt-cache-keep-last.md) —
+the r666 keep path spliced the restored prompt-cache entry to the front of `states`, so with a full cache the
+`update()` right after the restore evicted it and a second request on the same conversation still re-processed
+the whole prompt.  `server_prompt_cache::load()` now splices it to `states.end()` (last to be evicted): an older
+conversation is evicted instead.  Pre-fix fails the contributor's new `test_restored_prompt_stays_in_full_cache`
+(second request `cache_n=0`) and the new gate-62 `keepfull` arm (`cache_n=0 prompt_n=603`); fixed passes both
+(pytest module 9/9; `keepfull` `cache_n=600 prompt_n=3`, 2 restores / 2 kept / 1 full-cache eviction; full 6-arm
+gate 62 PASS).  `gate-cache-disk`, `gate-park-idle-slots`, `gate-ckpt-reuse`, `gate-server-text-reuse` (20/20),
+`gate-kv-admit`, canonical prefill-logit (0.000000 / 100.000 %) PASS; coherence unchanged on
+gfx1201/gfx1100/gfx1151; strict 21/21 validate-set and whole-set builds rc 0 on all three arches.
+
+## 2026-12-27 — issue #669 split-after-down and STEP3 stage-first fixes (r664)
+
+**`WORKLOG.md` 261227.011** + [`2026-12-27-issue669-split-after-down-step3.md`](2026-12-27-issue669-split-after-down-step3.md) —
+`LLAMA_NEMOCHONK_STEP3` bit 0 now requires a first wide graph of >= 2048 tokens (Flash-Next 444-token request
+425.9 -> 557.7 t/s with the fix); `GGML_SCHED_SPLIT_AFTER_DOWN` identifies the down table by `ffn_down` name
+(Flash-Next `n_ff < n_embd` mis-ID) and is limited to the staging pipeline + non-pool-backed pinned host masters
+(the pool-backed path regressed ~35 % on the reporter's 1 x R9700).  Scheduler-only/exact; NemoChonk default vs
+STEP3=0 and pinned split on/off `109 chars sha=faa959fc2aed`; canonical prefill-logit 0.000017 / 99.922 % PASS;
+strict 21/21 validate-set, gfx1201/gfx1100/gfx1151 builds and coherence.
+
+## 2026-12-27 — mixed-architecture q8 all-reduce wire (TODO #495, r663)
+
+**`WORKLOG.md` 261227.009** + [`2026-12-27-mixed-ar-q8-wire.md`](2026-12-27-mixed-ar-q8-wire.md) —
+`GGML_CUDA_ALLREDUCE=q8ce` on a mixed-architecture `-sm tensor` split through the collective module (ABI 3): the
+shared q8_0/Hadamard kernels and raw forms live in `allreduce-q8.cuh`/`allreduce-hip.cu` (delivery and module one
+implementation), `GGML_CUDA_AR_MODULE=0` downgrades to `mixedce` bf16 with a WARN, and `gate-mixed-q8-wire.sh`
+(gate 90) passes 34/34: homogeneous module==delivery exactness KLD 0.000000/100 % at 2 and 3 ranks, mixed-pair
+census/form/fallback, and the exact CPU q8 expectation on gfx1036+gfx1201 (1,048,576/1,048,576 matched, 0 neither,
+ranks identical).  Mixed-pair cost KLD 0.000640 / 98.824 % vs bf16; homogeneous dynamic-loading pp2048 +2.2 % vs
+default / +3.8 % module (27B Q8_0), decode flat; mixed pair is gfx1036-compute-bound so its rate is flat.
+
+## 2026-12-27 — TODO #501 CPU-miss MoE expert pool Linux validation; stays opt-in (r662)
+
+**`WORKLOG.md` 261227.007** + [`2026-12-27-todo501-moe-cpu-pool-linux-validation.md`](2026-12-27-todo501-moe-cpu-pool-linux-validation.md) —
+Linux validation matrix for the opt-in CPU-miss pool (128K/32K coherence on gfx1201/gfx1100, 1/2/3-device
+`-sm layer`/`-sm tensor` short/long decode, `-np 4` and parking server arms, MTP embedded/sidecar parity,
+prefill role, gate 87 + release ladder).  The mechanism is faster and fault-free when active, but CPU and
+GPU arithmetic are not bit-identical (reaching KLD 0.001368 / 98.413 %; active greedy/MTP text differs on
+some shapes), so the maintainer's decision is to keep **`MOE_CPU_MISS_POOL` permanently opt-in, default
+OFF**; no default-on promotion.
+
+## 2026-12-27 — PR #667 few-row WMMA Q4_K/Q5_K scale multiply uses `ggml_cuda_mul_small` (r661)
+
+**`WORKLOG.md` 261227.005** + [`2026-12-27-pr667-few-row-wmma-mul24.md`](2026-12-27-pr667-few-row-wmma-mul24.md) —
+the 9..16-column few-row WMMA Q4_K/Q5_K scale multiply uses the 24-bit `ggml_cuda_mul_small` helper (exact:
+accumulator < 2^17, 6-bit scale < 2^6, product < 2^23), bit-identical; direct GPU output hashes equal across
+gfx1201/gfx1100/gfx1151, reaching ub16 prefill-logit 0.000000 / 100.000 %, canonical -0.000000 / 100.000 %.
+Per-launch `test-backend-ops perf` 79872x6656 at 9/12/16 columns: gfx1201 Q4_K -5.5..-6.0 % / Q5_K
+-3.9..-4.3 %; gfx1100 Q4_K -3.8..-4.1 % / Q5_K -1.6..-1.9 %; gfx1151 flat; n=8 unchanged.  Gates 80/85 PASS on
+all three arches; full `MUL_MAT` 3796/3796; coherence unchanged.
+
+## 2026-12-27 — PR #666 restored prompts stay in the prompt cache (r660)
+
+**`WORKLOG.md` 261227.003** + [`2026-12-27-pr666-prompt-cache-keep.md`](2026-12-27-pr666-prompt-cache-keep.md) —
+a restored prompt-cache entry stays in the cache at the front of the eviction list while its slot runs, so a
+second request on the same conversation restores the cached prefix (`keep`: 600 of 600 tokens, prompt_n 3 vs
+`keepoff`: 0, prompt_n 603 on the 4B gate arm).  Default on, `LLAMA_SERVER_CACHE_KEEP=0` restores consume-on-
+restore; gate 62 gains `keep` / `keepoff` arms.  `gate-cache-ram`, `gate-cache-disk` (18/18),
+`gate-park-idle-slots`, `gate-ckpt-reuse`, `gate-server-text-reuse` (20/20), `gate-kv-admit` and prefill-logit
+(-0.000000 / 100.000 %) PASS; coherence unchanged on gfx1201/gfx1100/gfx1151.
+
 ## 2026-12-26 — PR #665 unified-KV out-of-order bulk compaction (r658)
 
 **`WORKLOG.md` 261226.028** + [`2026-12-26-pr665-kv-park-bulk-move.md`](2026-12-26-pr665-kv-park-bulk-move.md) —

@@ -1,19 +1,20 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 21:23:03 +0000
-Subject: [PATCH 05/27] ggml-cuda MMB on RDNA4: NVFP4 dense
+Subject: [PATCH 05/25] ggml-cuda MMB on RDNA4: NVFP4 dense
  (GGML_CUDA_MMB_NVFP4)
 
-Dense NVFP4 GEMMs run on MMB on RDNA4 too.  The MXFP4 register-table dequant this patch carried is in the release
-since r411.  The routed half this patch had (MUL_MAT_ID and the fused GLU) is gone: since r604 the release's
-routed MMB is its RDNA3-only exact IQ4_NL / IQ4_XS / MXFP4 path, so NVFP4 experts never got past it and stay on
-MMQ (removed at the r624 clean-up).
+Dense NVFP4 GEMMs run on MMB on RDNA4 too.  NVFP4 experts (MUL_MAT_ID) stay on MMQ.
+
+Qwen3.8-27B-NVFP4-QAD, one R9700: pp512 / pp2048 +7.1 / +4.1 % at ubatch 512,
++5.0 / +10.5 % at ubatch 2048.  Output changes at rounding level (bf16 activations
+instead of q8_1).  GGML_CUDA_MMB_NVFP4=0 keeps NVFP4 on MMQ.
 ---
  ggml/src/ggml-cuda/mmb.cu | 14 ++++++++++++--
  1 file changed, 12 insertions(+), 2 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index 4d8d218032..86b21d4cf2 100644
+index ee77267ab7..575dc2c711 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
 @@ -8025,6 +8025,14 @@ bool mmb_iq3xxs_glu() { return mmb_policy<int>([](int d) { const char * e = gete

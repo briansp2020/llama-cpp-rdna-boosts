@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 1 Dec 2026 17:20:56 -0800
-Subject: [PATCH 11/27] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 dense MMB tiles
+Subject: [PATCH 11/25] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 dense MMB tiles
  (RDNA4), short conv state read in place, relative-bias table in one launch,
  bias index filled in place, 64-column FA tile for the indexed bias, MoE GEMV
  rows-per-block packing, depth mix read without a copy, NVFP4 MoE decode on
@@ -53,7 +53,7 @@ Inkling-2-Mini pp2048 vs the 8-column tile, 7900 XTX: at 16K / 32K context +31 %
 
 * ggml-cuda: MoE GEMV rows-per-block packing on RDNA3_0 (from our Inkling 2 tree)
 
-Carried over from the dropped Inkling commit: a row whose 2-row block leaves the last pass of the flattened (row,
+A row whose 2-row block leaves the last pass of the flattened (row,
 K-block) loop partly idle takes the fewest rows per block (4, then 8) whose items fill whole passes.  Inkling NVFP4
 (16 lane groups): gate/up K 2304 = 36 blocks -> 4 rows, down K 1152 = 18 blocks -> 8 rows.  Bit-identical: the K-blocks
 of a row rotate over whole lane groups, which keeps every lane order and the xor butterfly pairs.  Inkling-2-Mini
@@ -74,12 +74,9 @@ GGML_CUDA_FATTN_TILE_BIAS64=0 turn them off.  On gfx1201 the F16 tile instance s
 RDNA4 NVFP4 dense MMB GEMMs dequantize E2M1 through v_cvt_pk_f32_fp8 (the same values), split the dequant over all
 threads and prefetch the weight and activation slices two K steps ahead; the 128x128 tile uses a half-K LDS tile with
 split barriers, and the F32 router GEMM prefetches the next K step.  Same WMMA chains in K order: bit-identical.
-Ported from our r383 RDNA4 Inkling patch (found with AMD Hyperloom KernelForge, reworked and reviewed by hand).
+Found with AMD Hyperloom KernelForge, reworked and reviewed by hand.
 
-At the r604 rebase the routed NVFP4 MMB half of this change was dropped (the merged big/small routed launch, the
-per-expert scale, SiTU and weighted-reduction epilogues, GGML_CUDA_MMB_SCALE_EPI / _SITU / _RED): the release removed
-the BF16 routed MMB family it was built on (r604, TODO #474), so routed NVFP4 runs on the release's MMQ.  Our r594
-measurement with the routed path (R9700, Inkling-2-Mini pp2048 +15..19 % at depth 0) does not apply to this tree.
+Routed NVFP4 runs on the release's MMQ.
 
 Short conv: the input-dependent taps also read the state in place. The fused kernel's tap product and sum
 (__fmul_rn / __fadd_rn) were contracted into an FMA by HIP clang, unlike the unfused MUL and ADD nodes, which
@@ -134,9 +131,6 @@ Q8_1 then run in one separate launch (ggml_cuda_op_situ_q8_1), as they also do w
 With expert cache tables the gate_up node is not offered to fusions, so the plain path runs there. The fusion declines
 when the SiTU output overlaps the gate_up product or GGML_CUDA_Q8_1_ARENA_FREE_OLD is set.
 Ported from our earlier Inkling tree.  GGML_CUDA_MOE_SITU_EPI=0: off.
-
-* the depth mix with its loads issued up front, the loop controller reading its message column in place and
-  the FILL + PAD launch are in the release since r430 (rdna-boosts PR #429).
 
 * batch up to three adjacent Inkling loop controllers in one launch pair
 
@@ -1587,7 +1581,7 @@ index 14f16df550..c7d2c9cf9a 100644
      // write gb_dst2; rows below write softplus(v + gb_dt[row]) * gb_a[row].
      const void * gb_x2 = nullptr;
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index 86b21d4cf2..e92037a077 100644
+index 575dc2c711..e26b7602c5 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
 @@ -47,6 +47,10 @@ typedef short mmb_f16_frag_t  __attribute__((ext_vector_type(16)));

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 12:09:53 -0800
-Subject: [PATCH 09/27] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
+Subject: [PATCH 09/25] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
  block for the one-wave types, the 1-token dense Q8_0 MLP in one launch on
  RDNA3_0, RDNA4 Q6_K weight prefetch at verify widths
 
@@ -38,15 +38,13 @@ and wider batches keep the old loop.
 
 Found with AMD Hyperloom KernelForge (bit-exact campaign on the Flash-Next per-GPU verify shapes), reviewed by hand.
 
-* the gfx1100 wave-stall pad and the RDNA3_0 Q8_0 two-row rule are in the release since r430 (rdna-boosts
-  PR #429). Here the two-row rule also stays off for the one-launch dense MLP (fusion.glu_q8), next to the
+* the RDNA3_0 Q8_0 two-row rule of the release stays off for the one-launch dense MLP (fusion.glu_q8), next to the
   release's dense GLU gate/up exclusion (fusion.gate).
 
-* r435 (issue #432) adds the release's own RDNA3_0 two-row rule for IQ3_S / IQ3_XXS / IQ2_S.  The rows rule here
-  (mmvq_rdna3_misc_rpb, nwarps == 1) is checked first and keeps its row counts (IQ3_S 4 rows above 4 columns,
-  IQ2_S 4 above 3); the release's rule serves the launches this one leaves at one row.  IQ3_XXS is left to the
-  release's rule, which gives it the same 2 rows (7900 XTX A/B: identical).  Both are row-block
-  decompositions, so the logits are the same either way.
+* the rows rule here (mmvq_rdna3_misc_rpb, nwarps == 1) is checked before the release's own RDNA3_0 two-row rule for
+  IQ3_S / IQ3_XXS / IQ2_S and keeps its row counts (IQ3_S 4 rows above 4 columns, IQ2_S 4 above 3); the release's rule
+  serves the launches this one leaves at one row, and IQ3_XXS.  Both are row-block decompositions, so the logits are
+  the same either way.
 ---
  ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu |   8 ++
  ggml/src/ggml-cuda/mmvq-ksplit-body.inc  |  87 +++++++++++-

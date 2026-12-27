@@ -34,7 +34,7 @@ configuration.  The ones worth knowing by heart:
 | `MOE_EXPERT_CACHE_MIB_TOTAL` | unset | the same arena as a **total** over the devices (`--moe-cache-mib` sets it); divided by the split — §1.2 |
 | `GGML_CUDA_SLAB_HEADROOM_MIB` | `1408 + 128 x n_gpu` | VRAM kept outside the slab; raise it at a deep-context `hipBLASLt out of memory` — §1.3 |
 | `LLAMA_DROP_COMPUTE_BUFFERS` | **on** | the wide-prefill compute layout at the prefill→decode transition — §4 |
-| `GGML_CUDA_ALLREDUCE` | `auto` on Linux/HIP | force a multi-GPU arm for a comparison — §6. On a MIXED-ARCHITECTURE `-sm tensor` split the per-library arms launch the hosting library's kernels, which do not exist for a foreign architecture, so `ce`/`q8ce`/`internal` are reported as unavailable there; the mixed domain runs the `multi-ar` module when present, else `mixedce` (see `DIAGNOSTIC.md` §46) |
+| `GGML_CUDA_ALLREDUCE` | `auto` on Linux/HIP | force a multi-GPU arm for a comparison — §6. On a MIXED-ARCHITECTURE `-sm tensor` split the per-library arms launch the hosting library's kernels, which do not exist for a foreign architecture, so `ce`/`internal` are reported as unavailable there; the mixed domain runs the `multi-ar` module when present, else `mixedce`. `q8ce` IS available on a mixed split through module ABI 3 (the shared q8_0/Hadamard wire on its large-tensor forms); without the module `mixedce` cannot carry q8 and logs one WARN before using the bf16 wire (see `DIAGNOSTIC.md` §46) |
 | `--kv-window`, `--kv-attendance-pool` | **off** | the two placements that make a KV that does not fit fit — §17 |
 | `MOE_HOST_POOL_FRAC` | `80` | pinned host pool as a % of the model's host expert set — §1.2.1 |
 | `LLAMA_SERVER_PREFILL_SKEW`, `-ib` | `1`, `-1` | server prompt admission: the short-prompt preference and the contended cap — §22 |
@@ -336,7 +336,7 @@ leave the GPU IRQ cores free (`AGENTS.md`).
 
 | variable | default | class | what it does |
 |---|---|---|---|
-| `GGML_CUDA_ALLREDUCE` | `auto` on Linux/HIP; `hybrid` on CUDA | tuning | `auto`: the **internal pipeline** for decode/verify-sized tensors, plus a large-tensor arm chosen once at the first large all-reduce (RCCL's ring when the model offloads experts to host memory, otherwise the **copy-engine** arm).  Peer access is **never enabled** by this chain — a device with it enabled charges the host submission path on a replaying decode (`TODO` #109).  `hybrid` keeps RCCL with P2P for both arms; `ce` pins the copy-engine half with no RCCL; `q8ce` is the **same chain with a lossy 8-bit wire** (an algorithm of its own, never entered by name only — it passes the prefill-logit gate but is an approximation, and decode is untouched); `internal`; `nccl`; `none`/`meta` (the butterfly).  **`auto` is an accepted value and means the unset default** (before r272 the literal string fell through to the butterfly).  `nccl` is **not bit-identical** under `-sm tensor`, so a smoke comparison only. |
+| `GGML_CUDA_ALLREDUCE` | `auto` on Linux/HIP; `hybrid` on CUDA | tuning | `auto`: the **internal pipeline** for decode/verify-sized tensors, plus a large-tensor arm chosen once at the first large all-reduce (RCCL's ring when the model offloads experts to host memory, otherwise the **copy-engine** arm).  Peer access is **never enabled** by this chain — a device with it enabled charges the host submission path on a replaying decode (`TODO` #109).  `hybrid` keeps RCCL with P2P for both arms; `ce` pins the copy-engine half with no RCCL; `q8ce` is the **same chain with a lossy 8-bit wire** (an algorithm of its own, never entered by name only — it passes the prefill-logit gate but is an approximation, and decode is untouched); on a mixed-architecture `-sm tensor` split `q8ce` selects the same wire on the `multi-ar` module (ABI 3), while `mixedce` without the module downgrades to bf16 with a WARN; `internal`; `nccl`; `none`/`meta` (the butterfly).  **`auto` is an accepted value and means the unset default** (before r272 the literal string fell through to the butterfly).  `nccl` is **not bit-identical** under `-sm tensor`, so a smoke comparison only. |
 | `GGML_CUDA_AR_CE_PEER` | off | **opt-in** | Let the copy-engine all-reduce `cudaDeviceEnablePeerAccess` on every device pair.  Measured to buy nothing and to cost the host submission path — only for a topology where a direct peer copy is genuinely cheaper. |
 | `GGML_CUDA_AR_CE_SCRATCH_MIB` | `0` = unlimited | **opt-in tuning** | Budget for the copy-engine scratch (three per-rank staging buffers of `n_rank * ceil(ne/n_rank) * 2 B`).  Above it, CE returns `false` **before** any collective phase and the dispatcher falls back to the internal pipeline; the fallback is sticky after the first failed grow. |
 | `GGML_CUDA_P2P` | off | tuning | Enables peer access.  VMM allocations need explicit `cuMemSetAccess` for P2P. |
@@ -1812,14 +1812,17 @@ matmul arms, and never needed to run the delivery.
 |---|---|---|---|
 | `LLAMA_ARG_MMPROJ_HOST_WEIGHTS` / `--mmproj-host-weights`, `--no-mmproj-host-weights` | off | option | Keep the multimodal projector's large weight tensors (>= 256 KiB) in the device's pinned host buffer type (`ggml_backend_dev_host_buffer_type`) while the encoder still runs on the GPU. On a discrete GPU the scheduler uploads them through its staging pipeline; on an integrated GPU the device reads the host buffer directly. Norms and biases stay on the device, so layer norms remain fused. Off by default because a full GPU offload is faster when VRAM is available and a small projector's upload buffers can cost more VRAM than its weights; with `--no-mmproj-offload` it is a no-op. `-lv 4` logs `load_tensors: ... <N> MiB in <K> large weight tensors kept in <...Host> (uploaded by the scheduler)` and `mtmd_context: host weights enabled on ... (integrated|discrete): ...`. Gate: `scripts/gate-mmproj-host-weights.sh` (gate 86); mechanism and records in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §68 and `patches/README.md` 261225.023. |
 
-## 69. CPU-miss MoE expert pool (`MOE_CPU_MISS_POOL`, blocks `0001`/`0012`/`0016`, r642 + hardening r648; **opt-in, default OFF**)
+## 69. CPU-miss MoE expert pool (`MOE_CPU_MISS_POOL`, blocks `0001`/`0012`/`0016`, r642 + hardening r648 + validation r662; **opt-in, default OFF**)
 
 Contributor PR #645 (`@zhq445078388`, `register`); hardening PR #657 (r648, `register`).  An
 AVX2/scalar host worker pool computes a share of host-expert MoE misses through a `< 64 KiB` mapped
 doorbell page while the GPU computes the resident/hit experts; supported quant types are Q4_K, Q6_K,
-Q8_0, IQ3_S and IQ2_S.  **Default OFF** (unset or `0`): the feature is inert unless enabled.  When
-active, the CPU kernels use their own arithmetic, so **greedy purity is not guaranteed while active**
-(`GREEDY-PURITY.md` §130).  `MOE_CPU_MISS_POOL=auto` uses a time-windowed `us_per_pass` ABBA wall-step
+Q8_0, IQ3_S and IQ2_S.  **Default OFF** (unset or `0`): the feature is inert unless enabled.  The
+maintainer's decision (2026-12-27) keeps it opt-in default OFF even after the Linux validation matrix
+(`benchmarks/2026-12-27-todo501-moe-cpu-pool-linux-validation.md`, `INVARIANTS.md` r662): when active,
+the CPU kernels use their own arithmetic, so **greedy purity is not guaranteed while active**
+(`GREEDY-PURITY.md` §130); the reaching prefill-logit point is 0.001368 / 98.413 % (base PPL 7.7226),
+not exact, and the active greedy/MTP text can differ from the GPU path.  `MOE_CPU_MISS_POOL=auto` uses a time-windowed `us_per_pass` ABBA wall-step
 oracle (startup CPU micro-bench, warmup/drift retry, one conservative backoff, periodic reprobe,
 high-hit-rate stand-down) and a live mapped `pcie_q16`; pin a share with
 `MOE_CPU_MISS_POOL_PCIE_FRAC` for controlled A/B use (this disables the oracle and startup bench).
