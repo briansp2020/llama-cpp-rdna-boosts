@@ -7,9 +7,9 @@
 # a newer release when the branch has been synced.  The build stops if the patched source is not the tree recorded
 # in the README.  GGML_NATIVE=ON tunes the CPU code for the machine that builds the image.
 FROM rocm/dev-ubuntu-24.04:10.2.0-full AS build
-ARG UPSTREAM=6a72ead8115d17ffe8d37bd32d49cd1135548f96
-ARG RELEASE=v20-6a72ead81-r628
-ARG TREE=34873551e0a8
+ARG UPSTREAM=9c6a37dab2ee86d34a054ec69a984fc26c108d56
+ARG RELEASE=v20-9c6a37dab-r656
+ARG TREE=67f278f3b303
 ARG AMDGPU_TARGETS=gfx1201
 ARG JOBS=
 RUN apt-get update && apt-get install -y --no-install-recommends git cmake libssl-dev ca-certificates \
@@ -24,7 +24,7 @@ RUN cd llama.cpp && bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts \
  && t=$(git rev-parse HEAD^{tree}) && echo "patched tree $t" && case $t in $TREE*) ;; *) echo "want tree $TREE"; exit 1;; esac
 RUN cmake -S llama.cpp -B build -DGGML_HIP=ON -DAMDGPU_TARGETS=$AMDGPU_TARGETS -DCMAKE_BUILD_TYPE=Release \
       -DGGML_HIP_GRAPHS=ON -DGGML_NATIVE=ON -DGGML_CCACHE=OFF -DGGML_HIP_RCCL=1 -DGGML_CUDA_NCCL=ON \
-      -DGGML_HIP_NO_VMM=ON -DGGML_HIP_MMQ_MFMA=ON -DLLAMA_OPENSSL=ON \
+      -DGGML_HIP_NO_VMM=ON -DGGML_HIP_MMQ_MFMA=ON -DLLAMA_OPENSSL=ON -DLLAMA_BUILD_TESTS=OFF \
  && cmake --build build -j"${JOBS:-$(nproc)}" \
  && cmake --install build --prefix /stage/usr/local
 

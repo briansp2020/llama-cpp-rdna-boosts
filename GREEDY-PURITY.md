@@ -1456,9 +1456,10 @@ activation.  It also leaves the entry's stored pointer valid after the view's co
 reallocated (graph replay / pool reuse), so the quantize kernel can read a stale pointer — a GPU fault
 (`HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION` on the reporter's RDNA2 decode) or silent stale reads.
 
-**Rule.**  A key walk that crosses a view stops at the **first pointer change**:
-`while (key->view_src && src->data == key->data) key = key->view_src;`.  Offset-free views keep sharing the
-root's entry (the common case, unchanged); an offset view gets its own entry.  Before every
+**Rule.**  A key walk that crosses a view stops at the **first pointer change**, comparing with the NEXT
+tensor before stepping (r654 corrected the earlier expression, which compared with the key it already stood on
+and always overshot one step): `while (key->view_src && src->data == key->view_src->data) key = key->view_src;`.
+Offset-free views keep sharing the root's entry (the common case, unchanged); an offset view gets its own entry.  Before every
 `quantize_row_q8_1_cuda` / fused gated-Q8_1 launch, `q8_1_src_range_ok()` checks the source's read extent
 against the root buffer's allocation and **aborts with the layout logged** rather than launching: a source
 that has moved inside its buffer is a stale-pointer defect, not a tuning matter.  A new site that fills the
@@ -4256,3 +4257,125 @@ patch arms disagreed there).  Recall (the ngram-mod-heavy prompt) reads one text
 
 Record: `WORKLOG.md` 261224.007; `benchmarks/2026-12-24-pr626-ngram-mod-rollback.md`; `INVARIANTS.md` r624;
 `DIAGNOSTIC.md` §3; `patches/README.md` 261224.007.
+
+
+## 130 (r642, contributor PR #645, blocks `0001`/`0012`/`0016`) — a CPU-miss MoE expert pool mixes CPU and GPU arithmetic: greedy purity is intentionally not guaranteed while active; the feature is opt-in default OFF
+
+**Claim.**  Host-expert MoE misses can be split between GPU PCIe/L2 fills and an AVX2/scalar CPU
+worker pool using a `< 64 KiB` mapped doorbell page, GPU-side `devremap` partitioning, and fused
+`glu_q8`/`red_dst` delegation.  On gfx1201 / ROCm 10.2, Qwen3.6-35B-A3B UD-Q4_K_M, 1 GiB arena,
+1024-token greedy `prompts/code-python.txt` generation: `MOE_CPU_MISS_POOL=0` read 36.9 t/s and
+3915 chars `sha=f319c7f8056b`; the active pool read 44.9 t/s (+21.7 %) and 3805 chars
+`sha=a3ca4c8b15f5`.  The KLD point (`gate-prefill-logits.sh` with the opt-in arm, ctx 128, ub 8,
+base PPL 7.7226) reads mean KLD **0.001368 / 98.413 % same-top-p** — within rounding limits, but the
+active arithmetic is not bit-identical to the GPU path.
+
+**Rule.**  Mixing CPU and GPU accumulation for routed experts is a numeric arm, not an exact
+optimisation: no greedy-hash identity is required or claimed **while the pool is active**, and the
+feature ships **opt-in, default OFF** (`MOE_CPU_MISS_POOL` unset/`0` is inert; gate 87 proves the
+default and explicit-off arms are byte-identical and silent).  Any future proposal to make it
+default-on must first pass the remaining campaign gates (128K coherence, two-slot purity, the full
+`-sm layer`/`-sm tensor` acceptance matrix; `wip/moe-cpu-overlap/README.md`), add a default-on numeric
+register row, and pass the prefill-logit and acceptance/coherence gates.
+
+**r648 hardening (PR #657).**  The auto-policy, graph-capture/fault, per-stream doorbell and
+host-pool lifetime gaps recorded at r642 are addressed: `MOE_CPU_MISS_POOL=auto` now decides with a
+wall-step `us_per_pass` ABBA oracle (startup CPU micro-bench, decode-only windows, live mapped
+`pcie_q16`), captured graphs are invalidated on the `STEADY_DMA_ONLY` boundary/fault/teardown, up to 4
+streams get isolated doorbell slots, host-pool eviction is Dekker-fenced against CPU readers, and a
+timeout/invalid/overflow **recomputes the delegated rows on the GPU (0-ULP)** instead of zeroing them —
+so the r648 fallback is bit-identical to the OFF arm (`0c2291183d46` on the 64-token gfx1201 shape;
+gate 87's three fault-injection arms).  The healthy CPU path is still its own arithmetic and the
+feature is still opt-in, default OFF; `MOE_CPU_MISS_POOL_INJECT_FAULT` is the test-only diagnostic hook.
+
+**Numbers.**  Opt-in arm with explicit `MOE_CPU_MISS_POOL_PCIE_FRAC=0.2`: batches/jobs > 0,
+`gpu_timeouts=0`, `gpu_overflows=0`, `l2_ram=99.7%`; default and `=0` arms print no `moe_cpu_pool:`
+census and both read `e378db26a5fb` at the gate's 32-token arm.  Known auto-policy and
+graph/fault/concurrency gaps are recorded in `INVARIANTS.md` r642.
+
+Record: `WORKLOG.md` 261225.026 and 261226.004; `benchmarks/2026-12-25-pr645-moe-cpu-miss-pool.md`
+and `benchmarks/2026-12-26-pr657-moe-cpu-overlap-hardening.md`; `archive/work/pr-645-moe-cpu-miss-pool-r635/`
+and `archive/work/pr-657-moe-cpu-overlap-hardening-r646/`; `ENVIRONMENT.md`/`DIAGNOSTIC.md` §69;
+`scripts/gate-moe-cpu-pool.sh` (gate 87); `scripts/numeric-defaults.tsv` `r642-moe-cpu-miss-pool`;
+`INVARIANTS.md` r642/r648.
+
+
+## 131 (r650, contributor PR #658, block `0016`) — the RDNA3_0 head-128 GQA-16 attention over `iq4_nl` K/V is a lossy numerical arm; ship it opt-in default OFF
+
+**Claim.**  The r638 RDNA3_0 WMMA attention kernel can also read `iq4_nl` K/V (same type on both sides)
+through an in-register `v_perm_b32` codebook lookup (entries biased +128, the PR #619 idiom).  On gfx1100
+(`fingon`, Linux / ROCm 10.2, Glimmer 1.5 30B UD-Q4_K_XL, `--kv iq4_nl`, default off vs
+`GGML_CUDA_ATTN_RDNA3_IQ4NL=1`): prefill `--ctx 2048 --chunks 8 --ub 1024` mean KLD **0.011273** /
+same-top-p **95.601 %** (base PPL 5.4199); decode `--ctx 512 --chunks 8 --ub 8` mean KLD **0.010155** /
+**94.608 %** (base PPL 7.6501).  The contributor's r641 Windows arm read 0.01332 / 95.82 % prefill and
+0.01408 / 95.20 % decode, with a same-kernel ubatch control at 0.01290 / 95.86 % -- the iq4_nl cache-type
+reordering class, not a loader defect.  Width purity holds (P=4096 ub=512 flat + boundary PASS, maxdiff 0)
+and `test-backend-ops -o FLASH_ATTN_EXT -p iq4_nl` reads 398/398 with the opt-in on.
+
+**Rule.**  A default-on path whose recorded reaching point exceeds 0.005 mean KLD or falls below 98.0 %
+same-top-p is not default-on without an explicit maintainer exception (§126); here the maintainer's
+decision (2026-12-26) is to keep it **opt-in, default OFF** (`GGML_CUDA_ATTN_RDNA3_IQ4NL=1`, value-gated;
+unset/`0` is the generic dispatch) and document it in `HIGH-SPEED.md` as a speed-for-fidelity mechanism.
+The q8_0 arm of the kernel stays default ON; the existing `GGML_CUDA_PP_ATTN_RDNA3` /
+`GGML_CUDA_DEC_ATTN_RDNA3` kill switches still disable the whole kernel, and the opt-in is inert on every
+non-RDNA3_0 arch.  The gate-84 contract is default-off inertness (default iq4_nl text ==
+`GGML_CUDA_PP_ATTN_RDNA3=0`), opt-in width purity/non-vacuous moved hashes and the filtered op matrix.
+
+Record: `WORKLOG.md` 261226.010; `benchmarks/2026-12-26-pr658-rdna3-gqa16-iq4nl.md`; `INVARIANTS.md` r650;
+`ENVIRONMENT.md` §8; `HIGH-SPEED.md`; `scripts/numeric-defaults.tsv` rows `r650-pp-attn-rdna3-iq4nl` /
+`r650-dec-attn-rdna3-iq4nl`; `patches/README.md` 261226.010.
+
+
+## 132 (r656, release r656, blocks `0000`/`0004`/`0005`/`0006`/`0007`/`0010`/`0012`/`0016`) — the NemoChonk sparse top-k attention + filtered indexer path is a family switch; judged by §46 at a confident point, all other promoted mechanisms are exact
+
+**Claim.**  The promoted NemoChonk prefill subset replaces NemoChonk's dense `[n_kv, T]` kq mask + dense FA
+over all keys and the dense lightning-indexer score rows with a direct sparse top-k attention path, a
+filtered/streamed indexer + exact top-k op, and a derived causal kq visibility state (blocks `0004`, `0010`,
+`0012`, `0000`).  That is a **different reduction family** (sparse union/list attention vs dense attention over
+a mask), not an arithmetic tweak inside one family: the 8K pinned greedy text differs on a near-tie (`113 chars
+sha=08925572e725` dense vs `117 chars sha=77e8cc853f26` sparse), and the 32K prefill logits move at the
+rounding-class level (`0.000570 / 98.968 %` against the r646 dense base, base PPL `6.2072`).  Every other
+promoted mechanism (`LLAMA_NEMOCHONK_STEP3`, RDNA4 MXFP4 grouped experts + tail tiling, the GDN front / qkv /
+conv+front folds, STEP 6 graph/norm/indexer/GDN folds, the derived kq mask, `GGML_SCHED_SPLIT_AFTER_DOWN`) is
+bit-identical (`exact` rows in `scripts/numeric-defaults.tsv`): each kill switch restores `117 chars
+sha=77e8cc853f26` at 8K, and the full promoted chain reads `mean_KLD=0.000000 same_top1=True
+maxabs=0.000000` on the 8K/32K final-token logits against the §22 dumps.
+
+**§46 record — confident point (`gate-prefill-logits.sh --family-switch`, gfx1201 / ROCm 10.2).**
+Command (base arm dense: `LLAMA_NEMOCHONK_SPARSE_ATTN=0 LLAMA_NEMOCHONK_FILTERED_INDEXER=0`; candidate
+default; pinned `MOE_EXPERT_HEATMAP=load ROCBLAS_USE_HIPBLASLT=0`; wikitext-2-raw):
+
+```
+gate-prefill-logits.sh --record --family-switch \
+  --ab "LLAMA_NEMOCHONK_SPARSE_ATTN=0 LLAMA_NEMOCHONK_FILTERED_INDEXER=0" \
+  --model /llm/models/NemoChonk/Nano-95B-A7B-Preview/Q8_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf \
+  --base-dir ~/.cache/rdna-boosts/nemochonk-prefill --kv q8_0 --ctx 8192 --chunks 1 \
+  --ub 8192 --control-ub 4096 --extra "-ncmoe 40 --host-experts auto" \
+  --pin "MOE_EXPERT_HEATMAP=load ROCBLAS_USE_HIPBLASLT=0"
+```
+
+| point | base PPL | candidate (sparse default) | same-kernel control (`-ub 4096`, dense) |
+|---|---:|---|---|
+| wikitext, `-c 8192 --chunks 1 -ub 8192`, gfx1201 | **6.5213** | **0.000589 / 98.852 %** | 0.000558 / 98.999 % (control PPL **6.5258**) |
+
+The candidate meets the absolute limits (`mean KLD <= 0.005`, `same top p >= 98.0 %`) and the gate prints
+`PASS`; the control is the same-kernel ubatch reordering floor and is the same order (the candidate is within
+`0.000031` KLD / `0.147 pp` top-p of it, and both are far inside the limits).  The canonical 32K point against
+the pre-existing r646 dense base `~/.cache/rdna-boosts/nemochonk-prefill/kld-32768-ub8192.kld` reads
+**0.000570 / 98.968 % PASS** (base PPL 6.2072, `step23-promote-kld-32768-gate.log`).  The dense fallback
+`LLAMA_NEMOCHONK_SPARSE_ATTN=0` reads `113 chars sha=08925572e725` at the 8K pinned anchor vs sparse `117 chars
+sha=77e8cc853f26` (the family switch is visible in text and non-vacuous).
+
+**Rule.**  The sparse-attention/filtered-indexer path is a default-on `family-switch` row
+(`r656-nemochonk-sparse-attn`) with the `=0` kill switches; the §46 protocol at a confident point (base PPL
+<= 10, same-kernel ubatch control, numeric base/control PPL) and the canonical prefill-logit gate are both
+required on any change to it.  Its sub-steps keep their exact oracles (exact top-k set identity, the derived
+mask 0.000000 logits, the op-level `FLASH_ATTN_EXT`/indexer tests) and every other promoted mechanism remains
+`exact` (0.000000 / 100.000 % or a bit-identical kill-switch text arm); the register must not be reclassified
+without that evidence.
+
+Record: `WORKLOG.md` 261226.024; `benchmarks/2026-12-26-nemochonk-prefill-promotion.md`;
+`wip/nemochonk-prefill/MEASUREMENTS.md` §22-§23; `INVARIANTS.md` r656;
+`scripts/numeric-defaults.tsv` row `r656-nemochonk-sparse-attn` + 17 exact rows;
+`wip/nemochonk-prefill/results/step23-promote-familyswitch-8k.log`,
+`step23-promote-kld-32768-gate.log`; `patches/README.md` 261226.024; `DIAGNOSTIC.md` §70.

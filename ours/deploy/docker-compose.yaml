@@ -33,7 +33,7 @@ services:
         -cram 10240 -ub 4096 -b 4096 --reasoning-effort low --n-predict 32768
         --temp 0.7 --top-k 20 --top-p 0.95 --min-p 0
         --spec-type draft-mtp -md /models/mtp-head-expQ4K.gguf
-        -ngld 99 --spec-draft-n-max 3 --spec-draft-p-min 0 -ctkd q8_0 -ctvd q8_0
+        -ngld 99 --spec-draft-n-max 3 --spec-draft-p-min 0 --spec-draft-sampling probabilistic -ctkd q8_0 -ctvd q8_0
         --spec-type ngram-mod --spec-ngram-mod-n-max 7
     environment:
       # model: unsloth Qwen3.8-Flash-Next UD-IQ4_XS (UD 3.1), experts of 48 layers in host RAM (FINDINGS 953-955).  IQ3_S revert: .r277a

@@ -24,6 +24,33 @@ gamut; the **v1** record (curl + `/completion`) is preserved for history.
 > clean-apply build; depth-16384 3-GPU hybrid 38.71 t/s unpinned) and the
 > benchy depth-16384 protocol in `wip/HANDOFF.md`.
 
+## 2026-12-26 — server `pool_groups` / `pool_unit` embeddings API validation (r654, TODO #500)
+
+**`WORKLOG.md` 261226.020** + [`2026-12-26-r654-pool-groups-server-test.md`](2026-12-26-r654-pool-groups-server-test.md) —
+the upstream `tools/server/tests/unit/test_embedding.py` module read **54/54 PASS** on the final r654 tree
+(gfx1201 / ROCm 10.2), including all 18 `pool_groups` / `pool_unit` cases (mean/cls/last pooling, token and byte
+units, 64-span cap, 12 invalid-range/request refusals).  No delivery code change was needed; TODO #500 retired.
+
+## 2026-12-26 — PR #661 Q8_1 cache offset-view key walk (r654)
+
+**`WORKLOG.md` 261226.018** + [`2026-12-26-pr661-q8-1-key-offset-view.md`](2026-12-26-pr661-q8-1-key-offset-view.md) —
+two offset views of one parent shared a Q8_1 cache entry because the view-key walk compared with the key it
+already stood on (`src1_key == src1` on the first turn) and always overshot one step.  The new
+`test-backend-ops` case `MUL_MAT_OFFSET_VIEWS` reads **0/24** pre-fix and **24/24** post-fix; `MUL_MAT` 3796/3796;
+canonical prefill-logit 0.000000 / 100.000 %; coherence unchanged on gfx1201/gfx1100/gfx1151.  Latent
+correctness repair: no fleet model was found with an offset view as `MUL_MAT` `src1`.
+
+## 2026-12-25 — PR #645 CPU-miss MoE expert pool assessment (r642, opt-in default OFF)
+
+**`WORKLOG.md` 261225.026/.027** + [`2026-12-25-pr645-moe-cpu-miss-pool.md`](2026-12-25-pr645-moe-cpu-miss-pool.md) —
+Qwen3.6-35B-A3B Q4_K_M, 1 GPU, `-ncmoe 40`, 1024 MiB arena, heat prior pinned: real-text 1024-token
+greedy generation off 36.9 t/s vs opt-in 44.9 t/s (+21.7 %) with different greedy text; 2/4/8 GiB arenas
+neutral; synthetic random-token `llama-bench -p 512 -n 1024` off ~50 vs auto 36.8 t/s (-26 %) and
+timing-dependent (57.9 vs 36.8 on repeat); opt-in prefill-logit KLD 0.001368 / 98.413 % (base PPL
+7.7226). Shipped opt-in default OFF with gate 87 `scripts/gate-moe-cpu-pool.sh`; campaign
+[`wip/moe-cpu-overlap/`](../wip/moe-cpu-overlap/README.md) reopened for the auto-policy, graph/fault,
+concurrency and long-context follow-ups.
+
 ## 2026-11-19 — a fusion's overlap test must test the buffers the kernel reads: the GDN conv + q/k norm fold on a deferred conv-state gather (r320, PR #316)
 
 **`WORKLOG.md` 261119.004** + [`2026-11-19-gdn-norm-deferred-gather.md`](2026-11-19-gdn-norm-deferred-gather.md) —

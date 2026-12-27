@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 18 Dec 2026 22:43:05 -0800
-Subject: [PATCH 19/22] ggml-cuda: Muse Glimmer sandwich norms, post norm +
+Subject: [PATCH 19/24] ggml-cuda: Muse Glimmer sandwich norms, post norm +
  residual + next input norm in one launch
 
 Muse Glimmer's post-attention and post-FFN norms (RMS_NORM MUL ADD) are each followed by the next
@@ -35,10 +35,10 @@ and Qwen3.8-Flash-Next (-sm tensor, MTP) never match (hashes unchanged).  Decode
  3 files changed, 206 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 9d37d63009..33bedbefff 100644
+index ed8eae3a8c..acb44326c4 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -7094,6 +7094,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -7748,6 +7748,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      }
  
      if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD }, {})) {
@@ -50,10 +50,10 @@ index 9d37d63009..33bedbefff 100644
          return 2;
      }
 diff --git a/ggml/src/ggml-cuda/norm.cu b/ggml/src/ggml-cuda/norm.cu
-index 0a5c2b8d58..3cd638fd31 100644
+index 946277d4ea..f53a294c80 100644
 --- a/ggml/src/ggml-cuda/norm.cu
 +++ b/ggml/src/ggml-cuda/norm.cu
-@@ -2475,6 +2475,207 @@ static __global__ void rms_norm3_f32(const float * a, const float * b, const flo
+@@ -2909,6 +2909,207 @@ static __global__ void rms_norm3_f32(const float * a, const float * b, const flo
      }
  }
  
@@ -262,10 +262,10 @@ index 0a5c2b8d58..3cd638fd31 100644
  // [MUL(s, 1 element)].  Returns the number of nodes to skip, 0 when it does not match.  GGML_CUDA_FUSE_NORM3=0: off.
  int ggml_cuda_rms_norm3_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
 diff --git a/ggml/src/ggml-cuda/norm.cuh b/ggml/src/ggml-cuda/norm.cuh
-index ff1fe53e64..74f3d92777 100644
+index f2bbd21957..dc8dd9f903 100644
 --- a/ggml/src/ggml-cuda/norm.cuh
 +++ b/ggml/src/ggml-cuda/norm.cuh
-@@ -21,6 +21,7 @@ void ggml_cuda_op_rms_norm_scale_pair_fused(ggml_backend_cuda_context & ctx, ggm
+@@ -39,6 +39,7 @@ void ggml_cuda_op_rms_norm_scale_pair_fused(ggml_backend_cuda_context & ctx, ggm
          ggml_tensor * norm1, ggml_tensor * scale1);
  
  int ggml_cuda_rms_norm3_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);

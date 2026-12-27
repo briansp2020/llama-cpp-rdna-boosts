@@ -62,15 +62,15 @@ different live set.  Value-gated, read once per process, RDNA/ROCm only.  `0` re
 
 | variable | default | class | what it does |
 |---|---|---|---|
-| `MOE_EXPERT_CACHE_MIB` | unset = **auto** | tuning | Per-device arena size; `auto` sizes from free VRAM.  `0` disables the cache **completely** (CPU expert path) — prefer it over a tiny arena, which stands the cache-aware fusions down.  `auto` is refused on an **integrated GPU** (one WARN, host-expert path).  A cap **below the decode band** makes the eager take-over decline every routed op of a pool-backed table (a cliff, not a slope): the default arena cannot land there, so this needs `-lme N` and a cap at once — use `0`, `-lme auto`, or free VRAM with §17.  Census: `decline_all` in the `takeover=` line (`-lv 4`). |
-| `--moe-cache-mib N` (upstream's spelling) | unset | tuning | Sizes **this** cache, not upstream's: it sets `MOE_EXPERT_CACHE_MIB_TOTAL` (a total, divided across the devices, see the row below) and prints a warning at parse time saying so; `0` disables the cache.  `LLAMA_ARG_MOE_CACHE_MIB` is the option's own env spelling and behaves identically.  With the delivery applied, upstream's `llama_moe_cache` is **dormant and has no run-time path from a delivery command line** — it stays compiled and reachable from the C API and `tests/test-llama-archs.cpp`, which is what makes it dormant rather than dead code.  Gate: `scripts/gate-moe-cache-cli.sh`. |
-| `MOE_EXPERT_CACHE_MIB_TOTAL` | unset | tuning | The arena's budget as a **total** over the devices that hold host-resident expert bytes, divided in proportion to each device's bytes (the split's own outcome — layer counts under `-sm layer`, row fractions under `-sm tensor`).  This is what `--moe-cache-mib` sets.  `0` disables the cache.  A share below 2048 MiB is **refused, never clamped**, with the per-device arithmetic and the minimum total for that split in the message; a non-numeric value is reported and reads as `0` (the trap `MOE_EXPERT_CACHE_MIB=auto` used to hide in).  **An explicit `MOE_EXPERT_CACHE_MIB` wins over it, per device.**  `-lv 4` prints the translation (`MOE_EXPERT_CACHE_MIB_TOTAL: 12288 MiB total -> 4277 / 4277 / 3733 MiB on 3 device(s)`) and each device's census line prints the share it was sized against.  On an integrated GPU's GTT store the store's extent IS the budget and a total is replaced by it (one WARN).  Gate: `scripts/gate-moe-cache-cli.sh`. |
+| `MOE_EXPERT_CACHE_MIB` | unset = **auto** | tuning | Per-device arena size; `auto` sizes from free VRAM.  An explicit budget down to the 64 MiB/device technical minimum is supported (issue #640: a 512-640 MiB arena on a tight 8-16 GiB card is useful and runs; the old 2048 MiB refusal is gone).  The slab's default arena floor follows an explicit small budget, and if the slab still cannot host it the explicit budget falls back to the plain no-slab bounded raw-arena path; an AUTO budget also falls back to the plain automatic arena when the slab cannot even be CREATED (reserve/work fit shortfall, r652/issue #663), while a creatable slab that cannot host work + the arena floor keeps the issue #136 streaming fallback.  `--kv-window N` is the recommended way to free VRAM on a tight card.  `0` disables the cache **completely** (CPU expert path) — prefer it over a tiny arena, which stands the cache-aware fusions down.  `auto` is refused on an **integrated GPU** (one WARN, host-expert path).  A cap **below the decode band** makes the eager take-over decline every routed op of a pool-backed table (a cliff, not a slope): the default arena cannot land there, so this needs `-lme N` and a cap at once — use `0`, `-lme auto`, or free VRAM with §17.  Census: `decline_all` in the `takeover=` line (`-lv 4`). |
+| `--moe-cache-mib N` (upstream's spelling) | unset | tuning | Sizes **this** cache, not upstream's: it sets `MOE_EXPERT_CACHE_MIB_TOTAL` (a total, divided across the devices, see the row below) and prints a warning at parse time saying so; `0` disables the cache.  Small totals (down to 64 MiB/device; e.g. 576 MiB on a 16 GiB card) are supported, and `--kv-window N` is the recommended lever when the KV residency is what is crowding the card.  `LLAMA_ARG_MOE_CACHE_MIB` is the option's own env spelling and behaves identically.  With the delivery applied, upstream's `llama_moe_cache` is **dormant and has no run-time path from a delivery command line** — it stays compiled and reachable from the C API and `tests/test-llama-archs.cpp`, which is what makes it dormant rather than dead code; `--moe-cache-fit` no longer sets `params.moe_cache_size` / re-arms it, leaving the cache size to this arena's auto or explicit budget.  Gate: `scripts/gate-moe-cache-cli.sh`. |
+| `MOE_EXPERT_CACHE_MIB_TOTAL` | unset | tuning | The arena's budget as a **total** over the devices that hold host-resident expert bytes, divided in proportion to each device's bytes (the split's own outcome — layer counts under `-sm layer`, row fractions under `-sm tensor`).  This is what `--moe-cache-mib` sets.  `0` disables the cache.  A share below the 64 MiB/device technical minimum is **refused, never clamped**, with the per-device arithmetic and the minimum total for that split in the message; sub-2048 shares (issue #640) are supported, the slab floor follows an explicit small share, and a slab that still cannot host it falls back to the plain no-slab bounded raw arena (AUTO creation shortfalls fall back to the plain automatic arena since r652, while a creatable-but-unusable slab still streams).  A non-numeric value is reported and reads as `0` (the trap `MOE_EXPERT_CACHE_MIB=auto` used to hide in).  **An explicit `MOE_EXPERT_CACHE_MIB` wins over it, per device.**  `-lv 4` prints the translation (`MOE_EXPERT_CACHE_MIB_TOTAL: 12288 MiB total -> 4277 / 4277 / 3733 MiB on 3 device(s)`) and each device's census line prints the share it was sized against.  On an integrated GPU's GTT store the store's extent IS the budget and a total is replaced by it (one WARN).  Gate: `scripts/gate-moe-cache-cli.sh`. |
 | `--moe-cache-cpu-share F` (upstream's spelling) | `0` | accepted and **ignored** | This delivery has no equivalent arm, because a miss is filled or gathered onto the device and the CPU/GPU cut for routed work is by **workload size** (`GGML_OP_OFFLOAD_MIN_BATCH`, §2), per device, never by expert.  Any value above `0` prints a warning that names that variable and its current value, and changes nothing (the value is forced to `0`, so nothing downstream sees it).  It cannot abort the scheduler any more: before r507 the pair with `--moe-cache-mib` built upstream's CPU arm, whose routing ids carry `-1` for the experts that arm does not own, and the used-expert readback (block `0000`) asserted on them — issue #494, reproduced on gfx1201 (`ggml-backend.cpp`, exit 134).  Since r507 the engine that builds that arm is dormant, and the readback additionally tolerates `-1` (with a census) for the C-API path.  Gate: `scripts/gate-moe-cache-cli.sh`. |
 | `MOE_EXPERT_CACHE_UNIFIED` | unset = refused | **opt-in, APU only** | On a device whose VRAM is the same pool as host RAM the arena is off by default; this is the only way back in, and it requires an explicit `MOE_EXPERT_CACHE_MIB` **and** an explicit `GGML_CUDA_SLAB_RESERVE_MIB`.  Ignored on a discrete GPU. |
 | `MOE_EXPERT_CACHE_RESERVE_MIB` | `1024` | tuning | VRAM held back from the arena for the compute side and the KV cache. |
 | `MOE_EXPERT_CACHE_MIN_MIB` | `0` | tuning | Auto-sizing floor; below it the cache declines instead of building a useless arena.  Decided **early** (a late disable would plan the target and the draft with different kernels). |
 | `MOE_EXPERT_CACHE_MIN_RES_PCT` | `18` when auto | tuning | Minimum residency worth keeping. |
-| `MOE_EXPERT_CACHE_AUX_RESERVE_MIB` | unset = derived | tuning | The **draft/auxiliary context's** reserve (KV + narrow-2 compute + slack); unset/`0` uses the derived value.  An explicit value wins.  Also how the two-arm server declares its decode arm's reserve (§23). |
+| `MOE_EXPERT_CACHE_AUX_RESERVE_MIB` | unset = derived | tuning | The **draft/auxiliary context's** reserve (KV + narrow-2 compute + slack); unset/`0` uses the derived value.  An explicit value wins.  The model-load preflight can only charge the flat `3584` MiB placeholder before the embedded MTP head's derived reserve is known; since r652 a decline it reaches is re-evaluated at the derived (smaller) value instead of disabling the cache for the run (issue #663).  Also how the two-arm server declares its decode arm's reserve (§23). |
 | `MOE_EXPERT_CACHE_SLOTS` | `0` | tuning | Explicit slot count hint (`0` = derive from the budget). With the default-on `MOE_EXPERT_CACHE_SIZING` (`DIAGNOSTIC.md` §1.2), `0` also lets the per-layer slot allocation be redistributed by marginal prior mass per slot byte; a nonzero hint restores uniform per-layer slot counts. |
 | `MOE_EXPERT_CACHE_SIZING_PROMOTE_MAX_LOSS_PP` | `0.15` | tuning | Cumulative average prior-mass loss (percentage points) the default-on identity graduation pass may spend on donor layers to finish near-full layers (`>= 80 %` of `n_experts`) at full identity (`DIAGNOSTIC.md` §1.2).  `0` allows only zero-net-loss promotions; `NaN`/negative values are clamped to `0`.  The `-lv 4` sizing/re-arm/teardown census prints `promote_id=on promoted=N loss=X.XXXXpp`; the kill switch `MOE_EXPERT_CACHE_SIZING_PROMOTE_ID=0` restores the legacy `n_experts - 1` cap bit for bit.  Gate `scripts/gate-moe-sizing.sh` (gate 78). |
 | `MOE_EXPERT_CACHE_DEDUP` | `0` | opt-in | Decode/MTP cross-token routing-ID dedup (blocks `0008`/`0012`, PRs #602 + #584): collapses the `n_used * n_tok` routing ids to first-appearance unique ids before `access_locked` in `moe_cache_update_host`, in the `devremap_prep_locked` lag-replay loop and in the sub-mirror batch repair (`devremap_submirror_repair_batch`, PR #617) (the full routing vector still drives the heat counters, `decay_call_locked` and the remap output loop). ~36% of ids skipped in the Windows eager shape; 8.8% skipped on a Linux partial host-pool shape (`-ncmoe 24 -lme 8`). `1` enables; `0` is the raw loop (default). The `-lv 4` teardown prints `decode_dedup=on (raw= uniq= skipped=%)`. |
@@ -138,14 +138,16 @@ ONE slab per device, reserved and mapped **exactly once**, split by a movable bo
 (compute buffer) below, the MoE arena above.  Growing the work region is a boundary move inside the mapped
 slab (the lowest arena chunks change owner and their tables are evicted), so **HIP is not called at
 runtime** and the work region's base VA never moves.  The slab is armed whenever the expert cache is
-enabled, independent of `--fit`; if it is armed but cannot be created the run logs why and **streams** the
-experts from the host.
+enabled, independent of `--fit`; if it is armed but cannot be created the run logs why: an AUTO creation
+fit shortfall (reserve + two chunks, or the work buffer) falls back to the plain no-slab automatic arena
+(r652, issue #663), an explicit small budget takes the bounded plain arena (r634), and a creatable slab
+that cannot host `work + minimum arena` **streams** the experts from the host (issue #136).
 
 | variable | default | class | what it does |
 |---|---|---|---|
 | `GGML_CUDA_SLAB_CHUNK_MIB` | `64` | tuning | Boundary-move granularity (a power of two).  Arena *allocations* use the finer VMM granularity, so this does not waste arena. |
 | `GGML_CUDA_SLAB_RESERVE_MIB` | `headroom + the draft CONTEXT estimate` (floor `1024`) | tuning | Left OUTSIDE the slab for the weights / KV / draft / workspaces.  A **hard** constraint — ROCm will not unmap a sub-range of the slab's single mapping, so a value too small ENDS THE RUN.  An explicit value is taken **verbatim** (no `+ headroom`), which makes it the only knob that reaches the narrow-2 shortfall branch (a draft compute region that pins over arena tables instead of the spare). |
-| `GGML_CUDA_SLAB_MIN_ARENA_MIB` | `2048` | tuning | Hard cache floor: the slab is created only if it fits `work buffer + this`; otherwise it declines, logs the **whole fit arithmetic**, and the cache STREAMS from the host.  Below the floor a small arena measured slower than the plain host path, so lowering it is a **measure-it-yourself** trade, and the decline message prints the value that would have fitted (r440). |
+| `GGML_CUDA_SLAB_MIN_ARENA_MIB` | `2048` | tuning | Hard cache floor: the slab is created only if it fits `work buffer + this`; otherwise it declines, logs the **whole fit arithmetic**, and the cache STREAMS from the host (a creatable slab that cannot host work + the floor keeps the issue #136 streaming fallback).  Since r634 an **explicit** cache budget below this default floors the slab at the budget (with 2x room for the wide work growth) unless this variable is set explicitly; a slab that still cannot fit an explicit small budget falls back to the plain bounded raw arena, while since r652 an AUTO slab that cannot be CREATED at all (reserve + two chunks, or the work buffer after the reserve) falls back to the plain automatic arena instead of disabling the cache (issue #663).  Below the floor a small arena measured slower than the plain host path on some shapes, so lowering it remains a **measure-it-yourself** trade, and the decline message prints the value that would have fitted (r440). |
 | `GGML_CUDA_SLAB_HEADROOM_MIB` | `1408 + 128 x n_gpu` (1536 / 1664 / 1792 MiB) | tuning | How much stays free outside the slab when `slab_extend` reclaims the reserve the model did not need.  A **MiB value, not a boolean**; `0` disables the reclaim.  **Not slack**: it must cover every allocation made after that point, including ones that cannot be redirected, and it is also what `slab_extend` maps the arena's physical FROM, so spending it on anything fixed starves arena growth.  Not interchangeable with arena.  The MoE cache asks for at least `6144` when every cache table is unsplit and the tables span more than one device; an explicit value still wins.  **At the VRAM cliff, raise the headroom instead of dropping hipBLASLt.** |
 | `GGML_CUDA_POOL_MIN_FREE_MIB` | `512` when the cache holds host-expert tables, else `0` | tuning / kill-switch | The workspace pool's first attempt refuses like an OOM when it would leave less than this free, so its flush + retry runs.  The retry has no floor, so it never aborts.  `0` disables the floor. |
 | `GGML_CUDA_MIN_FREE_MIB` | unset / `0` = off | **opt-in budget** | A device-wide free-VRAM floor at the single allocation choke point: an allocation that would leave less free is refused like an OOM, so every fail-soft path above it still runs.  The knob for a card genuinely too small for the requested `-c` / `-ngl`, and the important one on Windows/WDDM, where an over-committing allocation is paged and a later access faults the device.  Inert while the slab is armed. |
@@ -222,6 +224,9 @@ device path that ships by default, and its only switch is the kill-switch `LLAMA
 The DFlash/DFlash2 cumulative-probability draft cut (`LLAMA_DFLASH_P_CUM` / `LLAMA_DFLASH2_P_CUM`, default `0.3`
 on a single device and `-sm layer`, `0` under a Meta tensor split) is also default-on where beneficial; its
 rows and the tensor-split default live in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §3.
+The adaptive sampled-DFlash2 draft depth (`LLAMA_DFLASH2_ADAPTIVE`, default on on a single device and `-sm layer`,
+depths 3/7 at `--spec-draft-n-max 7`, default off under a Meta tensor split, `=0` kill switch) is the same shape; its row and
+the tensor-split default live in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §3.
 The hybrid n-gram + MTP arbiter (`LLAMA_SPEC_HYBRID_ARBITER`, default on when both families are in `--spec-type`,
 `=0` kill switch) is also default-on where beneficial; its row lives in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §3.
 The ngram-mod share of the recurrent rollback window (`need_n_rs_seq()` covers ngram-mod drafts up to the
@@ -257,7 +262,7 @@ The MTP draft device `h_nextn` ping-pong (`LLAMA_MTP_DRAFT_DEV_H`, default on) a
 | `LLAMA_DEVICE_INPUT` | off | **opt-in** | Device-side input handling. |
 | `LLAMA_DROP_COMPUTE_BUFFERS` | **on** (every tool) | tuning / kill-switch | Drop the wide-prefill compute layout at the prefill→decode transition so a wide `-ub` and a large arena coexist.  Follows `common_params::drop_compute_buffers`; the env sets `0`/`1` explicitly.  A server drops too (the slab reclaims a later wide layout with a boundary move).  `0` is only needed where the compute layout cannot be reclaimed, i.e. with `GGML_CUDA_SLAB=0`. |
 | `LLAMA_DROP_EXTRA_RESERVE_MIB` | `0` | tuning | When the drop fires, VRAM held out of the arena per device for a later compute growth.  A reserve only costs arena; the margin covers the small post-drop growth. |
-| `LLAMA_LAZY_SIZE_MIB` (`--lazy-size N`) | `0` = unbounded | tuning / option | Bounded row-pool budget of the unified PLE manager, in MiB (page-rounded; slots + row index + worker scratch, accepted once per model by the fit arithmetic).  The cap limits only the managed host row pool — it does **not** bound the OS page cache; `--load-mode` is the single transport authority (`dio` = unbuffered, every other mode = buffered page-cache reads, unbounded mapped = the model mapping).  `0` or unset is unbounded; a negative value is refused.  `--lazy-mode off` bypasses the manager and loads the marked table as an ordinary tensor under `--load-mode`; `auto` uses the manager only for marked tables larger than `--lazy-threshold`; `on` uses it at every size.  Fit arithmetic charges the accepted bounded pool once per model and nothing for unbounded rows; `off` charges the whole table as resident (r434, amended r581). |
+| `LLAMA_LAZY_SIZE_MIB` (`--lazy-size N`) | `0` = unbounded | tuning / option | Bounded row-pool budget of the unified PLE manager, in MiB (page-rounded; slots + row index + worker scratch, accepted once per model by the fit arithmetic).  The cap limits only the managed host row pool — it does **not** bound the OS page cache; `--load-mode` is the single transport authority for bulk load and for a BOUNDED row pool (`dio` + `--lazy-size N > 0` = unbuffered hard read bound); an unbounded manager (the default, `--lazy-size 0`) stays on buffered page-cache reads even under `--load-mode dio`, because per-row O_DIRECT random reads wreck PLE gathers (issue #650, r639); every other mode = buffered page-cache reads, unbounded mapped = the model mapping.  `0` or unset is unbounded; a negative value is refused.  `--lazy-mode off` bypasses the manager and loads the marked table as an ordinary tensor under `--load-mode`; `auto` uses the manager only for marked tables larger than `--lazy-threshold`; `on` uses it at every size.  Fit arithmetic charges the accepted bounded pool once per model and nothing for unbounded rows; `off` charges the whole table as resident (r434, amended r581). |
 | `LLAMA_LAZY_THRESHOLD_MIB` (`--lazy-threshold N`) | `4096` | tuning / option | The `--lazy-mode auto` size cutoff in MiB: a `TENSOR_READ_LAZY` table at or below it bypasses the unified PLE manager and is handled as an ordinary tensor under `--load-mode`; larger tables are owned by the manager.  `on` ignores the cutoff and `off` bypasses the manager at every size.  Negative values are refused. |
 | `LLAMA_LAZY_IO_THREADS` | derived (`4..16` from hardware) | tuning | Persistent I/O worker count of the unified PLE manager (clamped `1..64`); the dequant/gather fan-out also obeys `LLAMA_PLE_THREADS` / `--threads` (see `DIAGNOSTIC.md` §4). |
 | `LLAMA_TP_FFN_EVEN` | **off** | **opt-in** (`=1`) | The even FFN / shared-expert `-sm tensor` split: with no `-ts` and a split-axis size divisible by the device count, the FFN granularity drops from `lcm(blck_size,128)` toward `lcm(blck_size,64)`, so an evenly-divisible FFN really splits evenly.  64 is MMB's floor.  **It is the reduction's grouping, so enabling it moves the text of every shape it reaches** — the measured point is below that point's own ubatch-reordering control but 2.8× the prefill-logit limit, hence opt-in.  Inert below 2 devices, with an uneven `-ts`, and where no even split at 64 exists.  Discoverable spelling: `-of tp-ffn-even` (§4.1).  Gate `scripts/gate-ffn-even-split.sh`. |
@@ -287,7 +292,7 @@ tag and its switch are given together, the tag wins.  The table lives in `common
 | `tp-ffn-even` | `LLAMA_TP_FFN_EVEN=1` | the even FFN / shared-expert `-sm tensor` split (§4) |
 | `ar-p2p` | `GGML_CUDA_AR_P2P=1` | 2-device not-fused P2P push all-reduce (§6); bit-identical, falls back to the host ring by itself.  Census: one `P2P push all-reduce (GGML_CUDA_AR_P2P=1)` WARN at init |
 | `rdna35-single-token-fuse` | `GGML_CUDA_ENABLE_RDNA3_5_SINGLE_TOKEN_FUSIONS=1` | the qwen4exp weighted-down single-token MoE tail, RDNA3.5 only and shape-gated (§7.4).  **Not** decode/verify bit-identical (`GREEDY-PURITY.md` §25), so its oracle is that the greedy text MOVES against the default |
-| `fa-kq-blocks-reuse` | `GGML_CUDA_FA_KQ_BLOCKS_REUSE=1` | build the packed FA KV-group bitmap once per graph and share it across the attention layers (§7.4); bit-identical.  Census: `GGML_CUDA_FA_KQ_BLOCKS_CENSUS=1` prints `reuse=on ... reused=N` at teardown |
+| `fa-kq-blocks-reuse` | `GGML_CUDA_FA_KQ_BLOCKS_REUSE=1` | build the packed FA KV-group bitmap once per graph and share it across the attention layers (§7.4); bit-identical.  Census: `GGML_CUDA_FA_KQ_BLOCKS_CENSUS=1` prints the packed line `reuse=on ... reused=N` and the derived line `FA_KQ_DERIVED_CENSUS ...` (r640) at teardown |
 
 **A tag row is only for a switch that can be GRADED.**  The mechanism (the row sets the variable, nothing else) is
 shared and gated by `scripts/gate-ffn-even-split.sh`; what a row still owes is a non-vacuity instrument, because a
@@ -417,6 +422,8 @@ and Q8_0.  It cannot become default-on while width 1 keeps the K-split kernel: t
 | `GGML_HIP_FA_BAND_WMMA`, `GGML_HIP_FA_BAND_WMMA_SPLIT`, `GGML_HIP_FA_BAND_WMMA_GQA_MAX` | unset | tuning | Band kernel selection.  `GGML_HIP_FA_BAND_WMMA=0` disables the band; `2`/`4` force `ncols1` (any other non-zero value means 4; the default is **4 for every K/V type**).  `..._SPLIT` = blocks per output tile: derived so the launch keeps ~16 warps in flight per SM (`P = max(nsm/2, ceil(nsm * blocks_per_sm / tiles))`, `tiles` counting **this device's slice** of a split, `blocks_per_sm = max(1, 16/nwarps)`), so a tensor split that cuts the K/V head count raises it.  It is numeric order — a change moves the text of every banded model — and it must not depend on `n_q` or the KV length, or decode and verify would split differently (`GREEDY-PURITY.md` §98).  `..._GQA_MAX` (default `12`) is the largest GQA ratio the band folds into its `ncols2 = 8` groups; `<= 8` keeps the old whole-group fold. |
 | `GGML_CUDA_FA_WMMA_256` / `GGML_CUDA_FA_WMMA_MAX_HEAD` | unset | tuning | WMMA tile / head caps.  The RDNA4 cap is 576, which covers the head-512 Gemma 4 global layers; `GGML_CUDA_FA_WMMA_MAX_HEAD=256` is the A/B arm that shows the tile kernel is slower there. |
 | `GGML_HIP_FA_GQA16_WMMA` | unset = `auto` | tuning / kill-switch | RDNA4 head-128 GQA-16 prefill WMMA (`ncols2 = 16`, `Q > 8`): `auto` takes the measured `q8_0-q8_0` prefill row, `1` forces `f16-f16`/`q4_0-q4_0`/`q8_0-q4_0` too, and `0` turns it off (switch documented in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §8).  Decode/verify is untouched. |
+| `GGML_CUDA_PP_ATTN_RDNA3`, `GGML_CUDA_DEC_ATTN_RDNA3`, `GGML_CUDA_FUSE_DFLASH_CONV` | on (RDNA3_0) | kill-switch / tuning | RDNA3_0 GQA-16 head-128 q8_0 attention (prefill / decode-verify) and the DFlash-2 conv one-launch fusion; switches documented in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §8.  `GGML_CUDA_FUSE_DFLASH_CONV=1` forces the conv on every device.  The attention kernel's `iq4_nl` K/V extension is **opt-in, default OFF** (`GGML_CUDA_ATTN_RDNA3_IQ4NL`, below). |
+| `GGML_CUDA_ATTN_RDNA3_IQ4NL` | **`0` (off)** | **opt-in (lossy)**, RDNA3_0 only | `=1` lets the RDNA3_0 head-128 GQA-16 WMMA attention kernel (`fattn-prefill-rdna3.cu`, block `0016`) also serve `iq4_nl` K/V (K and V must be the same type; prefill `n_q >= 192`, decode/verify `n_q <= 8` with `K->ne[1] >= 64`), subject to the existing `GGML_CUDA_PP_ATTN_RDNA3` / `GGML_CUDA_DEC_ATTN_RDNA3` kill switches.  The `q8_0` arm is unchanged and default on.  **Off by default because it is a numeric arm, not a free win**: the iq4_nl loader uses an in-register `v_perm_b32` codebook lookup plus fp16 WMMA accumulation, and on gfx1100 Glimmer 1.5 30B UD-Q4_K_XL it moves logits past the delivery's fidelity limits -- prefill `--kv iq4_nl --ctx 2048 --chunks 8 --ub 1024` (off -> on) mean KLD **0.011273** / same-top-p **95.601 %** (base PPL 5.4199); decode `--ctx 512 --chunks 8 --ub 8` mean KLD **0.010155** / **94.608 %** (base PPL 7.6501) -- so greedy text can flip.  It is the documented high-speed opt-in ([`HIGH-SPEED.md`](HIGH-SPEED.md)); numeric register rows `r650-pp-attn-rdna3-iq4nl` / `r650-dec-attn-rdna3-iq4nl`.  Inert on any other arch.  Gate 84 `scripts/gate-rdna3-gqa16-attn.sh` checks default-off inertness, opt-in width purity/op matrix/text, and other-arch inertness. |
 | `GGML_CUDA_PP_ATTN_MIN_Q` | `32` | tuning | Lowest query-token count at which the RDNA4 GQA-6 prefill attention kernel (block `0004`; default on, kill switch `GGML_CUDA_PP_ATTN=0` in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §8) takes a head-256 / 6-query-heads-per-KV-head q8_0 K/V `FLASH_ATTN_EXT`; clamped to at least 1. |
 | `GGML_CUDA_PREFILL_CHUNK` | `6144` | tuning | Key-part size of that kernel: keys run in parts of this many tokens, one launch per part, each merging its normalized output into the destination by the per-row log-sum-exp; rounded down to a multiple of the kernel's 32-key tile (minimum 32). |
 | `GGML_HIP_FA_BAND_H128_MIN_WORK` | `20000` | tuning | The constant of that work gate: cells × passes the band must save before its per-launch cost is paid back.  `0` withholds the gate. |
@@ -454,9 +461,9 @@ tuning knobs for tile/shape selection and cache sizing.  The validated configura
 `LLAMA_HC_GATEMIX`, `LLAMA_HC_RES16`.
 
 On RDNA3/RDNA3_5 the routed MMB path (`GGML_CUDA_MMB_ROUTED`, default on both RDNA3_0 and RDNA3_5) serves only the exact
-per-32 `Q8_1 x IQ4_NL/IQ4_XS` INT8-WMMA GEMM and fused `gate+up+SwiGLU` kernels (r558, A7), plus on **RDNA3.5 only**
-since r621 the exact per-32 routed `MXFP4` path (`mmb_routed_exact_gemm_kernel` WTYPE 2: doubled-E2M1 LUT,
-per-32 E8M0 weight scales, `Q8_1 x MXFP4` INT8-WMMA); every other routed weight type stands down to stock
+per-32 `Q8_1 x IQ4_NL/IQ4_XS` INT8-WMMA GEMM and fused `gate+up+SwiGLU` kernels (r558, A7), plus since r621
+(r655 on RDNA3_0) the exact per-32 routed `MXFP4` path (`mmb_routed_exact_gemm_kernel` WTYPE 2: doubled-E2M1
+LUT, per-32 E8M0 weight scales, `Q8_1 x MXFP4` INT8-WMMA); every other routed weight type stands down to stock
 MMQ, and `GGML_CUDA_MMB_ROUTED=0` restores stock routed MMQ.  RDNA4 has no routed MMB path (the old opt-in BF16
 routed kernels were removed at r604, TODO #474).  The RDNA3/RDNA3_5 routed descriptor thresholds
 `GGML_CUDA_MMB_ROUTED_THRESH` / `GGML_CUDA_MMB_GLU_THRESH` default to `64`; `GGML_CUDA_MMB_LOG=1` prints
@@ -717,36 +724,44 @@ chain) into one kernel launch.  `LLAMA_HC_GATEMIX=0` is the kill-switch; the mod
 *The teardown `hc_gate_mix:` census, debug switch (`LLAMA_HC_GATEMIX_DEBUG=1`), and long-prompt gate arm are in
 [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §10.10.*
 
-### 10.10 Dense exact k-quants, routed MXFP4 and fused FFN activation — RDNA3.5 (r621, default ON, exact)
+### 10.10 Dense exact k-quants, routed MXFP4 and fused FFN activation — RDNA3/RDNA4 (r621/r655, default ON, exact)
 
-**On by default on RDNA3.5 (`gfx1150`/`gfx1151`) only; exact arithmetic, no new block.**  Three additions ride on
-blocks `0006`/`0007`/`0012`/`0016`:
+**On by default on RDNA3_0/RDNA3_5/RDNA4 (`gfx1100`/`gfx115x`/`gfx120x`); exact arithmetic, no new block.**  Three
+additions ride on blocks `0006`/`0007`/`0012`/`0016`; r621 landed them on RDNA3.5 and r655 extended them to
+RDNA3_0 and RDNA4 (`TODO` #496):
 
-* **Dense Q4_K/Q5_K/Q6_K exact per-32 INT8-WMMA** (`mmb_kquant_exact_gemm_kernel`, RDNA3.5): reads the native
-  k-quant blocks directly through the gfx11 16-byte WMMA fragment, caches the exact per-32 `Q8_1` activation
-  (`DS4` for Q4_K/Q5_K, `D4` for Q6_K), and replaces stock MMQ on the shapes where MMQ is the stock path.
-  **Q6_K is admitted only at `T <= 256`**: above 256 rows `ggml_cuda_should_use_mmq` routes Q6_K to the
-  higher-precision dequant + rocBLAS path on RDNA3_5, and the per-32 INT8-WMMA arm is a lossy family switch
-  there (measured mean KLD `0.003378` / same-top-p `96.814 %` on Q4_K_M at `-ub 2048`, below the 98 % default-on
-  floor), so stock rocBLAS keeps the large-T Q6_K path.  Q4_K/Q5_K stay on MMQ at every width, so their path is
-  exact all the way up.  Measured here (`Qwen3.5-9B-Q6_K`, `ctx 512/chunks 8/ub 256`, `ROCBLAS_USE_HIPBLASLT=0`):
-  KLD **0.000000 / 100.000 %** vs `GGML_CUDA_MMB_KQUANT_I8=0`; `Q4_K_M` at `ub 2048` pinned
-  `MOE_EXPERT_HEATMAP=load`: **-0.000012 / 100.000 %** (the gate's NemoChonk quantisation floor; see §10.11 of
-  `DIAGNOSTIC.md`).  `llama-bench` same-build A/B: Q4_K_M pp512/pp2048 **+7.0 % / +9.5 %**, decode +0.6 %.
+* **Dense Q4_K/Q5_K/Q6_K exact per-32 INT8-WMMA** (`mmb_kquant_exact_gemm_kernel`): reads the native k-quant
+  blocks directly through the gfx11 16-byte fragment or the gfx12 8-byte v2i fragment (the same shim the exact
+  Q8_0/IQ4_NL paths use), caches the exact per-32 `Q8_1` activation (`DS4` for Q4_K/Q5_K, `D4` for Q6_K), and
+  replaces stock MMQ only where MMQ is the **arch's own** stock path — the admission asks
+  `ggml_cuda_should_use_mmq(t, cc, T, 0)` and declines otherwise.  That gives RDNA3_5 Q6_K `T <= 256`, RDNA3_0
+  Q6_K `T <= 128` (`GGML_CUDA_Q6K_MMQ=1` raises that only where the opt-in actually routes MMQ), and on RDNA4
+  declines the default Q4_K/Q6_K `ne11 >= 1536` hipBLASLt-BF16 route (it runs there only under
+  `ROCBLAS_USE_HIPBLASLT=0`, where stock is MMQ again); Q4_K/Q5_K on gfx11 are MMQ at every width.  Measured
+  exact vs `GGML_CUDA_MMB_KQUANT_I8=0` on gfx1100: Q4_K_M `-0.000011 / 100.000 %`, Q5_K `-0.000012 / 100.000 %`,
+  Q6_K at `-ub 128` `0.000001 / 100.000 %`; on gfx1201: Q4_K_M `-0.000000 / 100.000 %`, Q5_K `0.000001 /
+  100.000 %`, Q6_K `-0.000000 / 100.000 %` (all `ROCBLAS_USE_HIPBLASLT=0`).  Same-build `llama-bench` A/B at
+  `-ub 2048` pinned: gfx1100 Q4_K_M pp512/pp2048 `+0.1 % / +0.7 %`; gfx1201 Q4_K_M `+1.3 % / +0.1 %`; gfx1151
+  r621 Q4_K_M `+7.0 % / +9.5 %`.
 * **Routed MXFP4 exact per-32 INT8-WMMA** (block `0006` kernel/predicates + `0012` eligibility/launch): `MXFP4`
-  expert tables on RDNA3.5 join the routed `IQ4_NL/IQ4_XS` exact path (`GGML_CUDA_MMB_ROUTED` stays the switch).
-  NemoChonk original MXFP4 prefill `pp512/pp2048` **+11.3 % / +15.2 %**, decode +0.4 % (same-build A/B).
+  expert tables on RDNA3_0 and RDNA3_5 join the routed `IQ4_NL/IQ4_XS` exact path (`GGML_CUDA_MMB_ROUTED` stays
+  the switch).  RDNA4 keeps its `routed=0` default and stock routed MMQ: the routed MMB path loses on RDNA4 and
+  its exact k-quant/IQ kernels live in `mmq-moe-kq-f16.cu`; routed MXFP4 there is deliberately deferred, not
+  added to that owner.  Same-build gfx1100 `gpt-oss-20B-MXFP4_MOE` A/B: pp512/pp2048 **+25.7 % / +14.2 %**;
+  gfx1151 r621 NemoChonk original MXFP4 **+11.3 % / +15.2 %**, decode +0.4 %.
 * **Fused FFN activation** (`SCALE -> TANH -> SCALE -> RELU -> SQR`): `ffn_act_f32_kernel` (F32-only chain) and
   `mmb_ffn_act_q8_1_kernel` (same chain plus the downstream matmul's per-32 `Q8_1` activation cache; it skips
-  the F32 output when that matmul is the sole reader).  `GGML_CUDA_MMB_FFN_ACT_Q8_1=0` falls back to the F32-only
-  fused kernel, and `GGML_CUDA_FFN_ACT_F32=0` restores the separate softcap/ReLU/SQR launches.  Default == all
-  kill-switches-off greedy text on original MXFP4, Q4_K_M, Q5_K_M and Q6_K; prefill-logit A/B **-0.000000 /
-  100.000 %** on original MXFP4 and -0.000012 / 100.000 % on Q4_K_M (the MoE floor above).
+  the F32 output when that matmul is the sole reader).  Runs on RDNA3_0/RDNA3_5/RDNA4; on RDNA4 the existing
+  decode-side `ggml_cuda_ffn_act_q8_1_try_fuse` (MMVQ Q8_1) still runs first and is unchanged, while the matcher
+  here serves the prefill/MMB path.  `GGML_CUDA_MMB_FFN_ACT_Q8_1=0` falls back to the F32-only fused kernel,
+  and `GGML_CUDA_FFN_ACT_F32=0` restores the separate softcap/ReLU/SQR launches.  Prefill-logit A/B **0.000000 /
+  100.000 %** on gfx1100 (NemoChonk MXFP4, `-ncmoe 32`) and gfx1201 (NemoChonk UD-Q4_K_XL, 3-device tensor),
+  and **-0.000000 / 100.000 %** on gfx1151 original MXFP4 (r621).
 
 | variable | default | class | what it does |
 |---|---|---|---|
-| `GGML_CUDA_MMB_KQUANT_I8` | **`1` (on)** | kill-switch (default-on) | `=0` disables the dense Q4_K/Q5_K/Q6_K exact per-32 INT8-WMMA arm and restores the stock path (MMQ where stock uses it, rocBLAS for large-T Q6_K). |
-| `GGML_CUDA_MMB_KQUANT_I8_MIN_T` | **`128`** | tuning | Minimum token rows `T` admitted to the dense k-quant arm.  Values `< 1` clamp to 128.  Q6_K additionally requires `T <= 256` (the RDNA3.5 stock-MMQ cutoff) regardless of this value. |
+| `GGML_CUDA_MMB_KQUANT_I8` | **`1` (on)** | kill-switch (default-on) | `=0` disables the dense Q4_K/Q5_K/Q6_K exact per-32 INT8-WMMA arm on RDNA3/RDNA4 and restores the stock path (MMQ where stock uses it, rocBLAS/hipBLASLt where it does not). |
+| `GGML_CUDA_MMB_KQUANT_I8_MIN_T` | **`128`** | tuning | Minimum token rows `T` admitted to the dense k-quant arm.  Values `< 1` clamp to 128.  Each arch additionally declines where `ggml_cuda_should_use_mmq()` says the stock route is not MMQ (the Q6_K RDNA3_5/RDNA3_0 caps and the RDNA4 `ne11 >= 1536` hipBLASLt route). |
 | `GGML_CUDA_MMB_FFN_ACT_Q8_1` | **`1` (on)** | kill-switch (default-on) | `=0` disables the fused activation + downstream per-32 `Q8_1` cache helper and leaves the F32-only `ffn_act_f32` fusion (when `GGML_CUDA_FFN_ACT_F32=1`) or the stock chain. |
 | `GGML_CUDA_FFN_ACT_F32` | **`1` (on)** | kill-switch (default-on) | Enables the fused F32 `SCALE -> TANH -> SCALE -> RELU -> SQR` activation kernel when the `Q8_1` helper declines (or is disabled); `=0` restores the separate softcap and ReLU/SQR kernels. |
 
@@ -987,7 +1002,7 @@ adaptive one, and `none`/`mlock`/`mmap+mlock` keep their meaning.  `auto` starts
 caused the shortfall).  Every transition is logged with its evidence and the exit census reports the arm and
 the switch count, so **pin the transport when measuring**.
 
-**The unified PLE manager (block `0012`, r581) is narrower than the host-pool ladder below:** `--load-mode dio` selects unbuffered reads, every other mode (`mmap`/`buffered`/`none`/`auto`/`mlock`/`mmap+mlock`) uses buffered page-cache reads for bounded misses, and an unbounded mapped run is served from the model mapping.  The manager's `auto` therefore means buffered page-cache reads / mapped unbounded — there is no `map -> file -> dio` adaptive ladder inside the manager; the ladder described here is the host-expert pool's.
+**The unified PLE manager (block `0012`, r581; amended r639) is narrower than the host-pool ladder below:** `--load-mode dio` selects unbuffered reads for bulk load and for a BOUNDED pool (`--lazy-size N > 0`, the hard read bound); an unbounded manager (default) stays buffered page-cache reads even under `dio` (issue #650: per-row O_DIRECT random reads cost -45 % prefill / -25 % decode on Qwen4 PLE), every other mode (`mmap`/`buffered`/`none`/`auto`/`mlock`/`mmap+mlock`) uses buffered page-cache reads for bounded misses, and an unbounded mapped run is served from the model mapping.  The manager's `auto` therefore means buffered page-cache reads / mapped unbounded — there is no `map -> file -> dio` adaptive ladder inside the manager; the ladder described here is the host-expert pool's.
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -1603,7 +1618,7 @@ mixer, and its census field set is documented with the other kill switches and c
 Nothing in this section is needed to run the delivery: the feature is on by default, bit-identical, and the switch
 exists only to disable it for an A/B, a bisect or a report.
 
-## 53. (pointer) the routed-expert k-quant GEMMs, and the opt-in IQ/Q2_0 extension — diagnostics, not end-user variables
+## 53. (pointer) the routed-expert k-quant GEMMs, the Q5_0/Q8_0 extension, and the opt-in IQ/Q2_0 extension — diagnostics, not end-user variables
 
 The RDNA4 routed-expert GEMMs for Q4_K / Q5_K / Q6_K are now served by the **exact-int32 INT8-WMMA path** default
 ON since r565 (`mmq-moe-kq-f16.cu`): same Q8_1 quantization, integer weight codes and MMQ accumulation order, so it is
@@ -1625,7 +1640,14 @@ over the delivery's 0.005 / 98.0 % limit (MMQ keeps the IQ codes exact and quant
 rounds both the dequantized weight and the activation to f16).  With `GGML_CUDA_MOE_KQ_F16_IQ` unset the r505 arm
 never runs, and disabling all routed-expert WMMA takes `GGML_CUDA_DISABLE_MOE_KQ_GEMM=1` (k-quant exact path) and
 `GGML_CUDA_MOE_KQ_I8_IQ=0` (IQ/Q2_0 exact path); `GGML_CUDA_MOE_KQ_F16=0` is its default and does not disable the
-exact paths.  Their kill switches, the bit-for-bit checker and the census are documented in `DIAGNOSTIC.md` §53.
+exact paths.  Since r645 (contributor PR #649) the same exact-integer INT8-WMMA path also serves routed `Q5_0` and
+`Q8_0` experts (standalone `MUL_MAT_ID` and the fused gate+up+SwiGLU, J=32/J=64), bit-identical to stock MMQ
+(0.000000 / 100.000 % on Qwen3.6-35B-A3B Q8_0 and a Q5_0-quantised Ling 3.0 tiny) and a measured prefill win
+(+8.8 % pp2048 on the Ling Q5_0 file, +7.0 % pp2048 on Qwen3.6-35B-A3B Q8_0, decode flat).  It is on by default on
+RDNA4 behind its own kill switch `GGML_CUDA_MOE_KQ_I8_Q50_Q80=0` (and honours `GGML_CUDA_MOE_KQ_F16_GLU=0` /
+`GGML_CUDA_MOE_KQ_F16_J64=0`); with it set, disabling all routed-expert WMMA takes
+`GGML_CUDA_DISABLE_MOE_KQ_GEMM=1`, `GGML_CUDA_MOE_KQ_I8_IQ=0` and `GGML_CUDA_MOE_KQ_I8_Q50_Q80=0`.
+Their kill switches, the bit-for-bit checker and the census are documented in `DIAGNOSTIC.md` §53.
 Nothing in this section is needed to run the delivery.
 
 ## 54. (pointer) the RDNA4 dense K-quant large-batch route — a diagnostic, not an end-user variable
@@ -1766,3 +1788,67 @@ boundaries on `-sm layer` and `-sm tensor`) and the `GGML_SCHED_MOE_NOSPLIT_FORC
 switches for the block `0012`/`0016`/`0019` MoE identity no-split collapse.  The mechanism (including the
 all-or-nothing Meta tensor-split query and fused-table decline), safety fallbacks and `-lv 4` census are
 [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §65.
+
+## 66. (pointer) RDNA few-waves matmul occupancy — a kill switch, not an end-user variable
+
+Catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §66: `GGML_CUDA_RDNA_FEW_WAVES` (unset/1 on; `0` restores the
+default-occupancy few-row WMMA and Q4_K MMVQ kernels and also disables the r640 verify-step matmul arms in §67)
+and `GGML_CUDA_RDNA_FEW_WAVES_LOG` (presence-only census, now also printing `mmq_few_multi` and
+`mmvq_q4k_x2_half`).  The WMMA arm covers RDNA3_0/RDNA3_5/RDNA4; the Q4_K MMVQ 6-wave copy is RDNA3_0 only.
+Both are bit-identical codegen changes, so `=0` is a diagnostic/A-B arm, never needed to run the delivery.
+
+## 67. (pointer) RDNA verify-step savings and derived FA bitmap reuse — a kill switch, not an end-user variable
+
+Catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §67: `GGML_CUDA_MMQ_FEW_MULTI` (RDNA3_0 few-row WMMA multi-matmul
+launch), `GGML_CUDA_MMVQ_X2_HALF` (RDNA3_0 Q4_K MMVQ repacked activation at 7..8 columns) and
+`GGML_CUDA_FA_KQ_DERIVED_REUSE` (derived FA kq bitmap shared across layers on all arches).  All three are default
+on and bit-identical; `=0` is the diagnostic/A-B arm, also disabled by `GGML_CUDA_RDNA_FEW_WAVES=0` for the two
+matmul arms, and never needed to run the delivery.
+
+
+## 68. Multimodal-projector host weights (`--mmproj-host-weights`, block `0018`, r641)
+
+| variable | default | class | what it does |
+|---|---|---|---|
+| `LLAMA_ARG_MMPROJ_HOST_WEIGHTS` / `--mmproj-host-weights`, `--no-mmproj-host-weights` | off | option | Keep the multimodal projector's large weight tensors (>= 256 KiB) in the device's pinned host buffer type (`ggml_backend_dev_host_buffer_type`) while the encoder still runs on the GPU. On a discrete GPU the scheduler uploads them through its staging pipeline; on an integrated GPU the device reads the host buffer directly. Norms and biases stay on the device, so layer norms remain fused. Off by default because a full GPU offload is faster when VRAM is available and a small projector's upload buffers can cost more VRAM than its weights; with `--no-mmproj-offload` it is a no-op. `-lv 4` logs `load_tensors: ... <N> MiB in <K> large weight tensors kept in <...Host> (uploaded by the scheduler)` and `mtmd_context: host weights enabled on ... (integrated|discrete): ...`. Gate: `scripts/gate-mmproj-host-weights.sh` (gate 86); mechanism and records in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §68 and `patches/README.md` 261225.023. |
+
+## 69. CPU-miss MoE expert pool (`MOE_CPU_MISS_POOL`, blocks `0001`/`0012`/`0016`, r642 + hardening r648; **opt-in, default OFF**)
+
+Contributor PR #645 (`@zhq445078388`, `register`); hardening PR #657 (r648, `register`).  An
+AVX2/scalar host worker pool computes a share of host-expert MoE misses through a `< 64 KiB` mapped
+doorbell page while the GPU computes the resident/hit experts; supported quant types are Q4_K, Q6_K,
+Q8_0, IQ3_S and IQ2_S.  **Default OFF** (unset or `0`): the feature is inert unless enabled.  When
+active, the CPU kernels use their own arithmetic, so **greedy purity is not guaranteed while active**
+(`GREEDY-PURITY.md` §130).  `MOE_CPU_MISS_POOL=auto` uses a time-windowed `us_per_pass` ABBA wall-step
+oracle (startup CPU micro-bench, warmup/drift retry, one conservative backoff, periodic reprobe,
+high-hit-rate stand-down) and a live mapped `pcie_q16`; pin a share with
+`MOE_CPU_MISS_POOL_PCIE_FRAC` for controlled A/B use (this disables the oracle and startup bench).
+The pool is discrete-GPU only and stays dormant on unified/GTT arenas, 100% VRAM residency, `>= 99%`
+runtime hit rate over `>= 1000` accesses, and low Windows commit headroom.  Since r648 the pool keeps
+per-stream doorbell slots (up to 4 streams, further streams fail soft to GPU), invalidates captured
+graphs on topology/steady-DMA/fault changes, fences host-pool slot eviction against CPU readers, and
+recomputes CPU-delegated rows on the GPU (0-ULP) when a delegated op times out, is invalid or
+overflows.  Gate: `scripts/gate-moe-cpu-pool.sh` (gate 87).
+
+| variable | default | class | what it does |
+|---|---|---|---|
+| `MOE_CPU_MISS_POOL` | **off** | **opt-in** | Mode: unset/`0`/`off`/`false`/`no` = off (inert); `auto`/`default` = active on overflow with the wall-step ABBA auto oracle and runtime dormancy; `1`/`on`/`true`/`yes` = force ON on overflow (still dormant at 100% VRAM).  Any non-zero integer is force ON; any other non-zero number is ignored.  The `-lv 4` census lines are `moe_cpu_pool: dev N armed (...)`, `moe_cpu_pool: batches=... jobs=... weight_read=... time=... (...) l2_ram=... l2_only=... pcie_frac_updates=... gpu_timeouts=... gpu_overflows=... avx2=...`, and (when non-zero) `l2_fence_fallbacks=... graph_invalidations=...` / `gpu_fallbacks=...`. |
+| `MOE_CPU_MISS_POOL_PCIE_FRAC` | auto-calibrated (initial ~0.15-0.25) | tuning | Explicit PCIe DMA share in `[0.0, 1.0]` (clamped); setting it disables the wall-step oracle and startup CPU micro-bench.  `1.0` = DMA-only (feature dormant); `0.0` = CPU for all eligible misses.  Requires `MOE_CPU_MISS_POOL` enabled. |
+| `MOE_CPU_MISS_POOL_THREADS` | `min(12, max(1, cores - 1))` | tuning | CPU worker threads (1..256; explicit values above 12 are allowed). |
+| `MOE_CPU_MISS_POOL_MIN_COMMIT_MIB` | `2048` | tuning | Minimum pageable-RAM commit headroom floor in MiB (the Windows `GlobalMemoryStatusEx` guard; unknown/`-1` on POSIX leaves it inactive).  `0` disables the guard. |
+| `MOE_CPU_MISS_POOL_L2_ONLY` | `1` | tuning | Delegate only misses already resident in the pinned L2/host pool (avoids pageable/NVMe page faults); `0` allows host-master reads. |
+| `MOE_CPU_MISS_POOL_DEVREMAP` | `1` | tuning | GPU-side `devremap` deterministic L2-miss partitioning; `0` disables the GPU-side partition (the eager host partition still applies). |
+
+## 70. (pointer) NemoChonk prefill promotion — default-on mechanisms and kill switches, not end-user variables
+
+The NemoChonk prefill campaign subset promoted into `v20-9c6a37dab-r656` (sparse top-k attention, filtered
+indexer, STEP 3 staging, RDNA4 MXFP4 grouped experts + tail tiling, GDN front/qkv/convc+front folds, STEP 6
+graph/staging/norm/indexer/GDN folds, derived causal kq mask, split-after-down, and the retained STEP 4/5/6
+diagnostic censuses) is catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §70.  Every beneficial mechanism is
+default ON with a named `FEATURE=0` kill switch (there is no opt-in to enable any of them); the sparse
+top-k attention + filtered indexer path is classified as a `family-switch` in
+[`scripts/numeric-defaults.tsv`](scripts/numeric-defaults.tsv) row `r656-nemochonk-sparse-attn`
+(`GREEDY-PURITY.md` §132, `GREEDY-PURITY.md` §46 protocol), and all other promoted mechanisms are bit-identical
+`exact` rows.  No end-user option or CLI flag was added; the old campaign WIP bitmask names
+(`LLAMA_NEMOCHONK_SPARSE_TOPK`, `LLAMA_NEMOCHONK_INDEXER_TOPK`, `LLAMA_NEMOCHONK_STEP5`,
+`LLAMA_NEMOCHONK_STEP6`, `LLAMA_NEMOCHONK_MXFP4_EXPERT`) are retired and no longer read by the delivery tree.

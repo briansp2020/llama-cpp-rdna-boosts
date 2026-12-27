@@ -31,7 +31,7 @@ still means the same subject after that item is closed and removed from this fil
 
 ## The open list
 
-**Next free handle: `#497`** — take this number for a new row and increment this line.  It is a bookmark, not an
+**Next free handle: `#502`** — take this number for a new row and increment this line.  It is a bookmark, not an
 item: it has no row and no detail section, and the number is a real handle the moment a row takes it.
 
 | # | subject | kind | status |
@@ -40,7 +40,7 @@ item: it has no row and no detail section, and the number is a real handle the m
 | **441** | a `promote-patch.py` tool that executes a promotion re-cut's mechanics from a hand-written placement table | tooling / parked | **PARKED** — the placement judgement stays manual; two automation attempts failed on it — §441 |
 | **472** | native FP8 E4M3 for RDNA4: an FP8 weight type (`GGML_TYPE_F8_E4M3`) plus its WMMA GEMM, the activation staging, `GET_ROWS` and the HF conversion path | parked project (feature) (`wip/fp8-support/`) | **PARKED** — builds and is RDNA4-gated, gate 2 fails (0.69x Q8_0); nothing in `patches/` — §472 |
 | **495** | evaluate a lossy 8-bit wire for mixed-architecture all-reduce (`q8ce` equivalent for the `mixedce`/`multi-ar` mixed path) or record it as an accepted limitation | feature decision / mixed-arch all-reduce | **OPEN (deferred on mixed-pair hardware)** — reporter suggested enabling q8ce on multi-arch all-reduce; the mixed domain currently runs `multi-ar` or `mixedce` with bf16 (or `GGML_CUDA_AR_MIXED_CE_WIRE=fp32`), and `GGML_CUDA_ALLREDUCE` arms are refused there; assessment 2026-12-22: mixedce fallback cannot host q8 without new generic backend ops, a module-only q8 port needs mixed-pair validation; keep exact-wire for now, and develop/validate the module-side q8 wire later when the 7900 XTX (gfx1100) is moved into the single-R9700 box for a real mixed pair (not now) — §495 |
-| **496** | extend the r621 RDNA3.5 MXFP4/k-quant/FFN-activation optimizations to RDNA3 and RDNA4, using r621 as the guide | follow-up optimization sequence | **OPEN** — r621 landed the RDNA3.5-scoped exact dense k-quant INT8-WMMA path, routed MXFP4 exact path and fused FFN activation/Q8_1 cache; port and validate each layer on RDNA3_0/RDNA4 against each arch's OWN stock baseline first — §496 |
+| **501** | Linux-side validation of the CPU-miss MoE expert pool before default-on promotion (PR #657 follow-up) | validation / feature default-on promotion | **OPEN** — `MOE_CPU_MISS_POOL` is opt-in default OFF at r648; Linux-side matrix (128K coherence, two-slot/server concurrency, `-sm layer`/`-sm tensor`, MTP parity, prefill role, default-on records/gate) is ours to run; Windows arms stay with the submitter; combine results before the default flip — §501 |
 
 **Two allocation mistakes are on the record, and both are left in place because renumbering would break the dated
 records** (the commit messages that cite them are immutable).  The r187-r189 sessions allocated `#190`-`#196` (and
@@ -215,66 +215,61 @@ discussion #600 (#discussioncomment-20628333); `benchmarks/2026-12-22-mixed-ar-w
 
 ---
 
-### 496. extend the r621 RDNA3.5 MXFP4/k-quant/FFN-activation optimizations to RDNA3 and RDNA4
+### 501. Linux-side validation of the CPU-miss MoE expert pool before default-on promotion (PR #657 follow-up)
 
-**What the row is.**  r621 delivered the first RDNA3.5-only pass of the NemoChonk/MXFP4 optimization sequence
-(`WORKLOG.md` 261224.001; campaign guidance in `~/MXFP4.md` §8).  RDNA3_0 (`gfx1100`) and RDNA4
-(`gfx1200`/`gfx1201`) did not get those paths: every new runtime gate is `GGML_CUDA_CC_IS_RDNA3_5`.  This item is
-the follow-up sequence on those two arch families, **using the r621 work and its validation as guidance** — not a
-blind relaxation of the gate, because the stock path each mechanism replaces is different per arch.
+**What the row is.**  PR #657 (`@zhq445078388`) landed the CPU-miss MoE pool hardening in release
+`v20-9c6a37dab-r648` (tree `508e9488310edcfae0b9c97e51d5e534a04b7bef`, derived tip `a2d3e5a0d`, blocks
+`0001`/`0012`/`0016`); `MOE_CPU_MISS_POOL` remains **opt-in, default OFF**.  The remaining work before a
+default-on promotion is split between the Linux-side validation we run here and the Windows-side
+re-validation the submitter runs on their 2x R9700; the split is recorded on PR #657
+(https://github.com/stew675/llama-cpp-rdna-boosts/pull/657#issuecomment-8095716005) and in
+`wip/moe-cpu-overlap/README.md` -> "Before promoting to default on (remaining after r648)".  This handle
+tracks **our Linux side**; the submitter's Windows arms are tracked by them and should be combined here
+before the default flip.
 
-**What r621 established (carry these forward).**  (1) **Exact dense k-quant INT8-WMMA** — per-32 Q8_1 activation
-cache (`DS4` for Q4_K/Q5_K, `D4` for Q6_K), Q4_K/Q5_K/Q6_K weights read natively, block 0006; admission must be
-checked against the arch's OWN `ggml_cuda_should_use_mmq()` switch.  On RDNA3_5 Q4_K/Q5_K always use MMQ, while
-Q6_K above 256 rows is routed to the higher-precision dequant + rocBLAS family; the per-32 INT8 arm is a **lossy
-family switch** there (measured mean KLD 0.003378 / same-top-p 96.814 % on Q4_K_M at `-ub 2048`, below the 98 %
-default-on floor), so r621 caps Q6_K at `T <= 256` and keeps stock rocBLAS above it.  On RDNA3_0 the stock Q6_K
-MMQ cap is 128 (`GGML_CUDA_Q6K_MMQ=1` can raise it) and Q4_K/Q5_K are MMQ; on RDNA4 `ggml_cuda_should_use_mmq`
-already routes dense Q4_K/Q6_K at `ne11 >= 1536` to the r483 hipBLASLt-BF16 arm (unless pinned/disabled), so
-RDNA4's admission boundaries must be measured rather than copied from RDNA3_5.  (2) **Routed MXFP4 exact
-INT8-WMMA** — WTYPE 2 in `mmb_routed_exact_gemm_kernel`, doubled-E2M1 LUT, per-32 E8M0 weight scales,
-`mmb_routed_weight_ok`/`ggml_cuda_mmb_supported_mmid` accepting MXFP4 on RDNA3_5 only; RDNA4 currently has no
-routed MMB path (`routed=0`), and its existing `mmq-moe-kq-f16.cu` exact k-quant/IQ routed kernels are
-RDNA4-scoped, so decide whether routed MXFP4 belongs in `mmq-moe-kq-f16.cu` (RDNA4) or is deferred, and measure
-`IQ4_NL/IQ4_XS` + MXFP4 on RDNA3_0 without assuming the RDNA3_5 threshold.  (3) **Fused FFN activation** —
-`SCALE → TANH → SCALE → RELU → SQR` as one kernel (`ffn_act_f32` and the `mmb_ffn_act_q8_1` helper that also
-emits the downstream matmul's per-32 Q8_1 cache and elides the F32 output when that matmul is its sole reader);
-the matcher lives in block 0016 and the kernels in blocks 0006/0007.  On RDNA4 the existing decode-side
-`ggml_cuda_ffn_act_q8_1_try_fuse` (MMVQ Q8_1, `GGML_CUDA_FFN_ACT_Q8_1`) is separate — do not double-fuse or
-change its default; on RDNA3_0/RDNA4 the fusion needs the RDNA4 WMMA fragment (`MMB_I8_FRAG_OFFSET(hi)=8*hi`,
-`MMB_I8_ACC_M(e,hi)=8*hi+e`) and RDNA3_0's 8-byte fragment path validated before any default flip.  (4)
-**Gate lessons**: pin `MOE_EXPERT_HEATMAP=load` on MoE arms; a same-process/arm KLD check on a MoE point can have
-a ~1e-5 mean-KLD quantisation floor (`-0.000012` observed between identical arms on NemoChonk, absent on the
-9B dense point where the gate reads `0.000000 / 100.000 %`); judge exactness where the stock kernel is the same
-family (e.g. `-ub 256` Q6_K vs stock MMQ) and judge a rocBLAS/hipBLASLt replacement as a family switch with a
-same-kernel control and the §46 rules, not by text alone.
+**Our Linux-side scope (gfx1201 + gfx1100, gfx1151 APU dormant check).**
+1. 128K and 32K long-horizon coherence with `MOE_CPU_MISS_POOL=auto` on host-expert MoE shapes (`-ncmoe`,
+   `q8_0` KV): coherent output / no garble, `gpu_timeouts=0`, `gpu_overflows=0`, healthy
+   `gpu_fallbacks=0`, and the `-lv 4` census (`graph_invalidations`, `l2_fence_fallbacks`).
+2. Full gate 87 and release ladder (current r648 tree and the default-on candidate tree):
+   `test-moe-cpu-pool` + `--falsify`, 3-arch compile, `gate-host-pool.sh`,
+   `gate-moe-devremap-partial.sh`, `gate-moe-promise.sh`, `gate-moe-residency-repro.sh --quick`,
+   `gate-mwr-exact.sh`, `gate-prefill-logits.sh` (canonical and default-on reaching point),
+   `check-offline-tests.sh`, `check-shlib-symbols.sh`, `check-gen-docs.sh`.
+3. Two-slot acceptance purity and server concurrency on Linux: `llama-server -np 4` and sequential
+   two-slot arms (one slot parked/prefilled while the other decodes), 1 GPU and 2+ GPUs; use the
+   sequential two-slot arm as the text oracle and never a co-batched two-slot text diff
+   (`GREEDY-PURITY.md` §38/§82).
+4. Full `-sm layer` / `-sm tensor` acceptance matrix at 1, 2 and 3 devices, short (~256-token) and long
+   decode; specifically measure the 2x `-sm tensor` 256-token short-run probe amortization the submitter
+   reported at -10.8 % and decide whether default-on needs a short-run guard or the current warmup/backoff
+   is acceptable.
+5. MTP / speculative acceptance parity with `MOE_CPU_MISS_POOL=auto`: draft acceptance counts/mean length
+   and exact output parity versus `MOE_CPU_MISS_POOL=0` on embedded-MTP and sidecar-MTP shapes at 1 and
+   2+ devices.
+6. Prefill-side role: long-prompt CPU pool measurements with default-on, whether prefill delegation needs
+   its own cap/policy, and confirmation of no prefill-logit regression on the default-on path.
+7. Default-on policy and records once the combined Linux/Windows results are green: flip the default in
+   `moe_cpu_pool_parse_config()`, extend gate 87 for the default-on contract (unset arms/runs,
+   `MOE_CPU_MISS_POOL=0` remains the inert kill switch), add the default-on
+   `scripts/numeric-defaults.tsv` row and update `GREEDY-PURITY.md` §130 / `ENVIRONMENT.md` /
+   `DIAGNOSTIC.md` §69, then get the maintainer's default-on decision and cut the release.
+   The Windows-side counterpart (re-validation of 4/4 fault-injection 0-ULP, 32K coherence, `IQ3_S` MTP
+   parity, `-np 4`, `-sm layer`/`-sm tensor`, MSVC host tests, Windows long-horizon/two-slot checks and
+   `GGML_CUDA_SLAB=1` if available) stays with the submitter.
 
-**Next action (ordered).**
-1. Baseline each arch: run `scripts/gate-prefill-logits.sh --ab` on the same dense k-quant/MXFP4 shapes against
-   each arch's stock path first, with a clean probe of `ggml_cuda_should_use_mmq()` at the test ubatch.  If the
-   stock kernel is MMQ, an exact arm is admissible; if it is rocBLAS/hipBLASLt, classify it as family-switch,
-   cap it to the MMQ domain (as r621 did for Q6_K), or leave the replacement opt-in with a cost record.
-2. Port the dense k-quant kernel admission (probably `GGML_CUDA_CC_IS_RDNA3_0` + `RDNA4`; keep `GGML_CUDA_MMB_KQUANT_I8`
-   and `_MIN_T` as the existing knobs) and test `test-backend-ops -o MUL_MAT` for Q4_K/Q5_K/Q6_K on gfx1100 and
-   gfx1201/1200; check the RDNA4 fragment shim and any VGPR/scratch spill before enabling.
-3. Port the routed MXFP4 exact kernel/predicates on the arch whose routed MMB path actually runs; respect
-   RDNA4's `routed=0` default and check `mmq-moe-kq-f16` ownership before touching it.
-4. Port the FFN activation fusion matcher/helper on RDNA3_0/RDNA4 after checking the existing RDNA4 decode fuse
-   and the MMVQ/Q8_1 cache readers; validate default == all-kill-switches text and the FFN Q8_1 cache path.
-5. For each arch run the release ladder on that arch's box (build/whole-set, `validate-set.sh`, prefill-logit
-   exact/family point, `test-backend-ops -o MUL_MAT`/`MUL_MAT_ID`, coherence/greedy hashes with pins,
-   `check-shlib-symbols.sh`, `check-gen-docs.sh` if options change) before flipping any default on; update
-   `scripts/numeric-defaults.tsv` with exact vs family-switch rows and record in `WORKLOG.md`/`INVARIANTS.md`.
-   Carry the later MXFP4.md §8 items (GDN chunked BF16 tuning, GDN qkv concat/pad_f32, HC read/write/norm
-   fusions, RDNA4 NemoChonk folds) in the same sequence after the k-quant/activation layers are settled.
+**Next action.**  Run the Linux matrix and gate list on the current r648 tree / a default-on candidate
+tree as agreed on the PR, post the commands, hashes/census and faults to PR #657, and combine them with
+the submitter's Windows results before the default-on decision.  No default flip until both sides are
+green on the same tree and the maintainer signs off.
 
-**Re-entry:** an RDNA3_0 or RDNA4 box (gfx1100/gfx1200/gfx1201) is available for a validation arm, or a contributor
-submits an arch-scoped patch with that arch's own baseline + KLD/text/gate evidence.  No new delivery block is
-needed or authorized by this item: fold each arch's changes into the existing layer blocks (`0006`/`0007`/`0012`/
-`0016`) unless the maintainer decides otherwise.
+**Re-entry:** a Linux validation window on gfx1201/gfx1100 (and gfx1151 dormant check), the submitter's
+Windows results on the same tree, or any code change suggested by the matrix.
 
-**Record.**  `TODO.md` #496 (filed on the maintainer's request 2026-12-24); r621 record `WORKLOG.md` 261224.001;
-`~/MXFP4.md` §8 and §11; `patches/README.md` 261224.001; `INVARIANTS.md` r621.
+**Record.**  `TODO.md` #501 (filed on the maintainer's request 2026-12-26); `WORKLOG.md` 261226.004,
+261226.005, 261226.006; `wip/moe-cpu-overlap/README.md`; `INVARIANTS.md` r648;
+`benchmarks/2026-12-26-pr657-moe-cpu-overlap-hardening.md`; PR #657 follow-up comment
+https://github.com/stew675/llama-cpp-rdna-boosts/pull/657#issuecomment-8095716005.
 
 ---
 
