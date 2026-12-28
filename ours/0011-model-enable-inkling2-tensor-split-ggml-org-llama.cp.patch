@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: David Friehs <david@friehs.info>
 Date: Thu, 3 Dec 2026 17:57:44 +0000
-Subject: [PATCH 11/24] model: enable inkling2 tensor split
+Subject: [PATCH 11/29] model: enable inkling2 tensor split
  (ggml-org/llama.cpp#32751)
 
 Upstream PR ggml-org/llama.cpp#32751 (open; its 10 commits as of 2026-11-28), squashed:
@@ -101,7 +101,7 @@ index b90ad00243..8ce67bde12 100644
                      const size_t dim_size = tensor->ne[i] * tensor->nb[i];
                      if (tensor->view_offs <= dim_size && dim_size < tensor->nb[split_dim]) {
 diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
-index 45a411cfdc..c9f2fca530 100644
+index 458bb77247..fdc9a91119 100644
 --- a/src/llama-arch.cpp
 +++ b/src/llama-arch.cpp
 @@ -1644,8 +1644,6 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
@@ -130,7 +130,7 @@ index e4337486fb..99025fb549 100644
          // corresponds to RWKV's wkv_states size
          return n_embd * wkv_head_size;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index e4a5c7bc6e..77780f3e0c 100644
+index 02ce2fd8e7..a5c2ec382b 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -537,6 +537,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str

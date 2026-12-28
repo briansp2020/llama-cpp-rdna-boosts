@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
-Date: Mon, 28 Dec 2026 05:52:05 +0000
-Subject: [PATCH 23/24] ggml-cuda: Q8_0 keys on the 4-head WMMA lightning
- indexer (RDNA4)
+Date: Sun, 27 Dec 2026 23:39:29 +0000
+Subject: [PATCH 3/3] ggml-cuda: Q8_0 keys on the 4-head WMMA lightning indexer
+ (RDNA4)
 
 Q8_0 indexer keys took the generic kernel (or the filtered op). They now convert
 to f16 while loading and use the WMMA kernel, for decode and prefill alike, so a
@@ -17,7 +17,7 @@ Output changes at rounding level.
  3 files changed, 32 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/lightning-indexer.cu b/ggml/src/ggml-cuda/lightning-indexer.cu
-index 2905c21152..2e3f88a7e5 100644
+index 26e4b63181..42df0935c7 100644
 --- a/ggml/src/ggml-cuda/lightning-indexer.cu
 +++ b/ggml/src/ggml-cuda/lightning-indexer.cu
 @@ -822,8 +822,17 @@ __global__ __launch_bounds__(128) void qsa_indexer_wmma16_keyreg(
@@ -40,7 +40,7 @@ index 2905c21152..2e3f88a7e5 100644
              }
              keys[part].x[l]=__float22half2_rn(value);
          }
-@@ -887,7 +896,10 @@ static bool indexer4_arch_enabled(int cc) {
+@@ -1186,7 +1195,10 @@ static bool indexer4_arch_enabled(int cc) {
  static bool supports_indexer4(int device, const ggml_tensor * dst) {
      const auto * q=dst->src[0], * k=dst->src[1], * w=dst->src[2], * m=dst->src[3];
      if (!q || !k || !w || !m || !indexer4_arch_enabled(ggml_cuda_info().devices[device].cc)) { return false; }
@@ -52,7 +52,7 @@ index 2905c21152..2e3f88a7e5 100644
              w->type != GGML_TYPE_F32 || m->type != GGML_TYPE_F16 || dst->type != GGML_TYPE_F32 ||
              q->ne[0] != 128 || q->ne[1] != 4 || k->ne[0] != 128 || k->ne[1] != 1 ||
              q->ne[2] < 1 || q->ne[2] > 262140 || q->ne[3] > 65535 || k->ne[2] > INT_MAX ||
-@@ -914,6 +926,8 @@ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -1224,6 +1236,8 @@ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor *
      ggml_cuda_kernel_launch_params launch(grid,block,0,ctx.stream());
      if (k->type==GGML_TYPE_F32) {
          ggml_cuda_kernel_launch(qsa_indexer_wmma16_keyreg<float>,launch,(const char*)q->data,(const char*)k->data,(const char*)w->data,(const char*)m->data,(char*)dst->data,s);
@@ -62,10 +62,10 @@ index 2905c21152..2e3f88a7e5 100644
          ggml_cuda_kernel_launch(qsa_indexer_wmma16_keyreg<half>,launch,(const char*)q->data,(const char*)k->data,(const char*)w->data,(const char*)m->data,(char*)dst->data,s);
      }
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index b4fdf68116..b5bbbdca62 100644
+index 5fa54c6055..99b0ff1760 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -4069,7 +4069,7 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -4063,7 +4063,7 @@ ggml_tensor * llm_graph_context::build_attn(
                  // selected cells instead of the whole KV cache.  (The prefill rows form was refuted for
                  // its gather cost; at decode width top_k=2048 is a small fraction of n_kv.)  F16 K/V takes
                  // the sparse tile kernel via the dense-mask branch below.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 03:54:26 +0000
-Subject: [PATCH 13/24] server, recurrent: the n - 4 checkpoint without a
+Subject: [PATCH 13/29] server, recurrent: the n - 4 checkpoint without a
  separate pass -- short remainders in one pass, keep-tail on a replay memory
 
 * server: no checkpoint tail break when a batch starts with at most LLAMA_CKPT_SHORT_TAIL (64) prompt tokens left
@@ -292,10 +292,10 @@ index c7a89d96b1..300ec2049e 100644
          struct ggml_context * ctx,
          struct ggml_tensor  * q,
 diff --git a/include/llama.h b/include/llama.h
-index 9f7208af4d..25905823fd 100644
+index f900a5f0c2..563a5ad65e 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -710,6 +710,14 @@ extern "C" {
+@@ -711,6 +711,14 @@ extern "C" {
  
      LLAMA_API const struct llama_model * llama_get_model   (const struct llama_context * ctx);
      LLAMA_API           llama_memory_t   llama_get_memory  (const struct llama_context * ctx);
@@ -310,7 +310,7 @@ index 9f7208af4d..25905823fd 100644
      LLAMA_API  enum llama_pooling_type   llama_pooling_type(const struct llama_context * ctx); // TODO: rename to llama_get_pooling_type
  
      LLAMA_API const struct llama_vocab * llama_model_get_vocab(const struct llama_model * model);
-@@ -1104,6 +1112,10 @@ extern "C" {
+@@ -1105,6 +1113,10 @@ extern "C" {
  // Getting the state for a seq_id with this flag invalidates all prior states gotten for that seq_id with this flag.
  #define LLAMA_STATE_SEQ_FLAGS_ON_DEVICE 2
  
@@ -322,7 +322,7 @@ index 9f7208af4d..25905823fd 100644
  
      LLAMA_API size_t llama_state_seq_get_size_ext(
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 6604a1a051..8a20ccae4f 100644
+index e3e29ecbca..c659e12bce 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -14,6 +14,7 @@
@@ -333,7 +333,7 @@ index 6604a1a051..8a20ccae4f 100644
  #include "llama-kv-cache-iswa.h"
  #include "llama-mmap.h"
  #include "llama-model.h"
-@@ -9752,6 +9753,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
+@@ -9942,6 +9943,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
      return ctx->get_memory();
  }
  
@@ -369,10 +369,10 @@ index 6604a1a051..8a20ccae4f 100644
      ctx->synchronize();
  
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index a77e1bbf28..51b5e8d93c 100644
+index 9b0099b135..e3d7dd54a9 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -839,6 +839,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
+@@ -846,6 +846,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
      res &= head == mctx->get_head();
      res &= rs_z == mctx->get_rs_z();
      res &= rs_in_place == mctx->get_rs_in_place();
@@ -381,7 +381,7 @@ index a77e1bbf28..51b5e8d93c 100644
  
      return res;
  }
-@@ -1563,6 +1565,7 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
+@@ -1570,6 +1572,7 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -389,7 +389,7 @@ index a77e1bbf28..51b5e8d93c 100644
  
      return res;
  }
-@@ -1603,6 +1606,7 @@ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
+@@ -1610,6 +1613,7 @@ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -397,7 +397,7 @@ index a77e1bbf28..51b5e8d93c 100644
  
      return res;
  }
-@@ -1669,6 +1673,7 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
+@@ -1676,6 +1680,7 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -405,7 +405,7 @@ index a77e1bbf28..51b5e8d93c 100644
  
      return res;
  }
-@@ -1747,6 +1752,7 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
+@@ -1754,6 +1759,7 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
      res &= inp_rs->head == mctx->get_recr()->get_head();
      res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
      res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
@@ -413,7 +413,7 @@ index a77e1bbf28..51b5e8d93c 100644
  
      return res;
  }
-@@ -4868,6 +4874,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
+@@ -4981,6 +4987,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
  
          inp->n_conv = std::max(n_conv_r, n_conv_p);
          inp->n_pend = cparams.n_rs_seq + 1;
@@ -422,10 +422,10 @@ index a77e1bbf28..51b5e8d93c 100644
  
          inp->rep_cols = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->n_conv, n_seqs);
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 7579783ec7..24cf46f175 100644
+index 290c2d3f4d..f32fe76a41 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -387,6 +387,7 @@ public:
+@@ -391,6 +391,7 @@ public:
      bool          has_rep  = false;
      int64_t       n_conv   = 0;       // conv window columns, the widest conv of the model
      int64_t       n_pend   = 0;       // pending slots per seq
@@ -594,10 +594,10 @@ index 8152855cda..433a693e83 100644
  private:
      const llama_memory_status status;
 diff --git a/src/models/delta-net-base.cpp b/src/models/delta-net-base.cpp
-index 189a7696c2..a2cfe4fef2 100644
+index de81367a6a..cce4544d5f 100644
 --- a/src/models/delta-net-base.cpp
 +++ b/src/models/delta-net-base.cpp
-@@ -134,9 +134,9 @@ ggml_tensor * llm_build_delta_net_base::build_kda_conv1d(
+@@ -139,9 +139,9 @@ ggml_tensor * llm_build_delta_net_base::build_kda_conv1d(
  // the result and then runs its own tokens. Must match the rule in llama_memory_recurrent::find_slot.
  // Every ubatch builds the same nodes, with or without pending tokens, so the allocation planned at reserve time
  // stays valid and the scheduler never re-plans.
@@ -610,7 +610,7 @@ index 189a7696c2..a2cfe4fef2 100644
  
  ggml_tensor * llm_build_delta_net_base::build_conv_state_replay(
          llm_graph_input_rs * inp,
-@@ -214,7 +214,7 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state_replay(
+@@ -223,7 +223,7 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state_replay(
      // The committed columns are the last n_dst of [window | x], taken straight from their sources (a prefill
      // commits n_conv columns, i.e. the last n_conv tokens, so the batch is never concatenated only to be
      // thrown away).
@@ -619,7 +619,7 @@ index 189a7696c2..a2cfe4fef2 100644
      const int64_t n_from_x  = std::min<int64_t>(n_seq_tokens, n_dst);
      const int64_t n_from_w  = n_dst - n_from_x;
  
-@@ -283,7 +283,13 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
+@@ -292,7 +292,13 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
      ggml_tensor * cv  = ggml_reshape_4d(ctx0, spv,  S_v, H_v,   n_pend, spv->ne[1]);
      ggml_tensor * cgb = ggml_reshape_4d(ctx0, spgb, g0,  H_v, 2*n_pend, spgb->ne[1]);
  
@@ -634,7 +634,7 @@ index 189a7696c2..a2cfe4fef2 100644
  
      // The gdn op can store the new inputs into these rows while it replays them (keep), so it reads a copy.
      // The deep replay form (n_rs_seq above LLAMA_RS_REPLAY_DEEP_ABOVE, long n-gram drafts) reads the cache rows
-@@ -292,7 +298,7 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
+@@ -301,7 +307,7 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
      // inputs per layer per token).  Nothing writes the pending rows in such a ubatch (store_inputs below runs
      // only when keep), so the view is the same data.  rdna-lab switches those ubatches to the plain gdn graph
      // instead; here the graph shape still depends only on the ubatch size, as before.
@@ -643,7 +643,7 @@ index 189a7696c2..a2cfe4fef2 100644
  
      const auto gather = [&](ggml_tensor * rows, ggml_tensor * c) {
          return ggml_reshape_4d(ctx0, build_rs(inp, rows, rows->ne[0], n_seqs, nullptr, /*gathered=*/!from_cache),
-@@ -305,12 +311,14 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
+@@ -314,12 +320,14 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
  
      ggml_tensor * state_dst = ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1], kv_head*row_size);
  
@@ -661,7 +661,7 @@ index 189a7696c2..a2cfe4fef2 100644
              ggml_tensor * dst  = ggml_view_4d(ctx0, c, x->ne[0], x->ne[1], n_st, n_seqs, c->nb[1], c->nb[2], c->nb[3],
                      kv_head*c->nb[3] + t0*c->nb[2]);
              ggml_build_forward_expand(gf, ggml_cpy(ctx0, x_st, dst));
-@@ -324,6 +332,9 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
+@@ -333,6 +341,9 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
  
      // the gdn op replays the kept pending tokens, then runs the new tokens
      ggml_tensor * result = ggml_gated_delta_net_ext(ctx0, q, k, v, g, b, s, pk, pv, pgb, inp->rep_n, keep);
@@ -671,7 +671,7 @@ index 189a7696c2..a2cfe4fef2 100644
  
      ggml_tensor * output = ggml_view_4d(ctx0, result, S_v, H_v, n_tokens, n_seqs,
              ggml_row_size(result->type, S_v),
-@@ -343,7 +354,7 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
+@@ -352,7 +363,7 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn_replay(
      // rows per layer that nothing ever replays, and that nothing may replay (a rollback of such a
      // batch restores nothing, the token count is the state).  Measured on gfx1201, 27B qwen35 Q8_0
      // (-sm tensor -ts 2,2,2, draft-mtp): the store is one cpy per tensor per layer per ubatch.

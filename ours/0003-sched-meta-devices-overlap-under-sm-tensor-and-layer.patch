@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 23:32:10 +0000
-Subject: [PATCH 03/24] sched / meta: devices overlap under -sm tensor and
+Subject: [PATCH 03/29] sched / meta: devices overlap under -sm tensor and
  layer pipelining -- ROCm pipeline parallelism, no alloc drain when nothing
  grows, pinned async graph inputs, ubatch overlap, split-input sizing, cheaper
  split-state misses
@@ -943,10 +943,10 @@ index 8a85ef3dea..df95c19685 100644
      }
      if (tail_zero > 0) {
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index f7730df415..a0584b933e 100644
+index 1c3b243c22..2b19977b52 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1302,6 +1302,15 @@ llama_context::llama_context(
+@@ -1307,6 +1307,15 @@ llama_context::llama_context(
                  // use the host buffer of the first device CPU for faster transfer of the intermediate state
                  const auto & dev = model.devices[0];
                  auto * host_buft = ggml_backend_dev_host_buffer_type(dev.dev);
@@ -962,7 +962,7 @@ index f7730df415..a0584b933e 100644
                  if (host_buft) {
                      buft = host_buft;
                  }
-@@ -4400,6 +4409,8 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -4565,6 +4574,8 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
          if (cparams.pipeline_parallel) {
              ggml_backend_sched_synchronize(lane_sched(lane));
          }
@@ -971,7 +971,7 @@ index f7730df415..a0584b933e 100644
  
          n_reused++;
      } else {
-@@ -4447,6 +4458,14 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -4612,6 +4623,14 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
                  ggml_backend_dev_slab_compute_plain(d.dev, sched_alt_in_use);
              }
          }
@@ -986,7 +986,7 @@ index f7730df415..a0584b933e 100644
          const bool alloc_ok = ggml_backend_sched_alloc_graph(lane_sched(lane), gf);
          if (is_draft) {
              for (const auto & d : model.devices) {
-@@ -4483,6 +4502,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -4648,6 +4667,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
          if (ubatch.has_embd() && cparams.embeddings_input_dev) {
              ggml_backend_sched_synchronize(sched.get());
          }

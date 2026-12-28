@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 12:09:53 -0800
-Subject: [PATCH 08/24] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
+Subject: [PATCH 08/29] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
  block for the one-wave types, the 1-token dense Q8_0 MLP in one launch on
  RDNA3_0, RDNA4 Q6_K weight prefetch at verify widths
 
@@ -246,10 +246,10 @@ index 300c08ec6c..0ca19948bf 100644
          return GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB;
      }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index ce422a7c2c..ef4b2a2265 100644
+index feb24766ca..35cb089a69 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1517,6 +1517,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
+@@ -1520,6 +1520,128 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
      }
  }
  
@@ -378,7 +378,7 @@ index ce422a7c2c..ef4b2a2265 100644
  // Shared-expert down projection run as extra blocks of the router + topk launch (RDNA4, Q8_0/Q5_0/IQ4_NL down,
  // 1..4 tokens, 512 experts, F32/BF16 router; ggml_cuda_router_shexp_down_try_fuse): blocks [0, blk_off) run
  // topk_moe_cuda's body, the rest the down launch's ksplit body with its own block index.  When the down type uses
-@@ -1530,7 +1652,7 @@ static __device__ __forceinline__ void mul_mat_vec_q_ksplit_body_off(
+@@ -1533,7 +1655,7 @@ static __device__ __forceinline__ void mul_mat_vec_q_ksplit_body_off(
          const uint32_t stride_channel_y, const uint32_t stride_channel_dst, const uint3 sample_ratio,
          const uint32_t stride_sample_x, const uint32_t stride_sample_y, const uint32_t stride_sample_dst,
          const uint32_t ids_stride, const uint32_t nrows_loop, const uint32_t down_blk_x) {
@@ -387,7 +387,7 @@ index ce422a7c2c..ef4b2a2265 100644
  #define MMVQ_KSPLIT_BLOCK_X (down_blk_x)
  #include "mmvq-ksplit-body.inc"
  #undef MMVQ_KSPLIT_BLOCK_X
-@@ -1791,6 +1913,34 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1794,6 +1916,34 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
              if (fusion.glu_q8 != nullptr && ids == nullptr) {
                  // 1-token dense gate/up + GLU publishing the down projection's Q8_1 (ggml_cuda_dense_glu_q8_1tok_on):
                  // its own instance, so every other launch keeps its code
@@ -422,7 +422,7 @@ index ce422a7c2c..ef4b2a2265 100644
                  ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit<type, c_ncols_dst, true, small_k, halve_iters, rows_per_block, long_k, small_m, false, false, true>, launch_params,
                       vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
                       channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
-@@ -2307,11 +2457,12 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -2310,11 +2460,12 @@ static void mul_mat_vec_q_switch_ncols_dst(
                  // rows, as in r28. Rows are independent: bit-identical.
                  if constexpr (c_ncols_dst == 1 && (type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ||
                                                     type == GGML_TYPE_Q6_K || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_XS)) {
@@ -439,7 +439,7 @@ index ce422a7c2c..ef4b2a2265 100644
                      const bool two_rows = (table_id == MMVQ_PARAMETERS_RDNA4 || rdna3_q8) && ids == nullptr && nrows_x % 2 == 0 &&
                          nrows_x >= 2*GGML_MMVQ_RDNA4_WEIGHT_MIN_BLOCKS &&
                          (type == GGML_TYPE_Q8_0   ? !long_k :
-@@ -2330,6 +2481,17 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -2333,6 +2484,17 @@ static void mul_mat_vec_q_switch_ncols_dst(
                          return;
                      }
                  }

@@ -53,6 +53,140 @@ tree equals `release.json.tree` on the strict path.  `beta/` is empty at r420 (t
 `archive/work/prefill-decode-arms/artifact-r382/` and is never applied — its campaign is
 `wip/prefill-decode-arms-v2/`; the Qwen4 candidate was promoted to `0301`).
 
+### 261228.010 amendment (r681, `TODO` #506 closure): the BF16 cuBLAS temp-output path divides the C batch stride by the actual C element size (`0012`)
+
+**What it carries.**  `ggml_cuda_mul_mat_cublas_impl` (`ggml/src/ggml-cuda/mm.cu`, block `0012`) halves
+`nbd2`/`nbd3` for the BF16/F16 `dst_temp` output when `prefer_f32_output` is false (RDNA3, RDNA3_5, RDNA4_M,
+CDNA), but the upstream src0-broadcast-across-dim-3 `cublasGemmStridedBatchedEx` branch still computed
+`stride_c = nbd2 / ggml_type_size(dst->type)` -- dividing the already BF16-scaled byte stride by dst's F32
+size 4.  On gfx1100/gfx1151 that gave half the C batch stride, so `type_a=bf16,type_b=f32,m=1,n=37,k=4,
+bs=[8,1],nr=[1,3]` (the upstream PR #35989 regression case) left half of each batch unwritten (`ERR ~2.1`,
+run-to-run variation).  The stride now divides `nbd2` by the element size of the C type actually passed to
+cuBLAS (`sizeof(float)` for the direct F32 path, `sizeof(cuda_t)` for the temp).  RDNA4's
+`prefer_f32_output` path was already correct (`c_ts == 4 == sizeof(dst->type)`), so its arithmetic is
+unchanged.  No block, option, env var, define or default moved.
+
+**Validation.**  `test-backend-ops test -b ROCm0 -o MUL_MAT` on gfx1100 (`fingon`) **4126/4126** (was 4125/4126
+with the single BF16 failure; the failing case also reproduced on gfx1151 `halo` pre-fix at `ERR ~2.6` and the
+targeted case passes fixed; gfx1201 (`soar`) already passed pre-fix and is unchanged);
+`GGML_CUDA_CUBLAS_COMPUTE_TYPE=bf16` and default pass the case, `=f32` passes as control; coherence Qwen3.5-9B
+Q8_0 `116 chars sha=0fcee4c7c9cb`; whole-set `all` build rc 0; `validate-set.sh` PASS; canonical KLD
+**0.000000 / 100.000 %** (gfx1201); `check-shlib-symbols.sh` 16/16, `check-gen-docs.sh` OK,
+`check-credit.sh` 66 handles / 260 rows / 0 debt; cross-arch gfx1100/gfx1151/gfx1201 builds and the targeted
+case green.  See `INVARIANTS.md` r681 and `WORKLOG.md` 261228.010/011.
+
+### 261228.008 amendment (r680, contributor PR #679, register @briansp2020): RDNA4 4-head lightning-indexer fast kernels and Q8_0 K/V + indexer decode paths (`0000` + `0012`)
+
+**What it carries.**  Block `0012`'s `lightning-indexer.cu` gains two RDNA4 arms replacing
+`qsa_indexer_wmma16_keyreg`: `qsa_indexer_gfx12_batch` (key tiles in registers across token tiles) and
+`qsa_indexer_gfx12_pack` (4 tokens x 4 heads per WMMA tile below 17 tokens), bit-identical on F16/F32 keys
+(110/110 harness hashes, F16 KLD 0.000000 / 100.000 %).  `src/models/nemochonk.cpp` takes Q8_0 indexer keys on the
+WMMA4 dense kernel on RDNA4 at decode/verify width (`tokens <= 8`; `GGML_CUDA_LIGHTNING_INDEXER4_Q8=0` restores the
+filtered/generic path); prefill keeps the fused filtered op because the dense prefill score matrix cost +1.7 GiB
+VRAM and OOM'd the 2x R9700 262144-context `-ub 2048` shape.  Block `0000`'s `fattn-tile.cuh` gives the native tile
+loader an indirect-row arm (`use_rows`) and admits the Q8_0 K/V pair to the sparse tile kernel on RDNA4 at
+`Q->ne[1] <= 8` (`GGML_CUDA_FA_TILE_Q8_SPARSE=0` keeps it dense); `llama-graph.cpp` routes Q8_0 decode/verify
+attention through the dense top-k mask with `attn_n_kv_max = n_top` via `llama_hint_device_rdna4(model.dev_layer(il))`
+and guards the `sorted_rows` reshape on the fused top-k op.  `llama_hint_device_rdna4` becomes non-static and is
+declared in `llama-ext.h`; 72 new FLASH_ATTN_EXT cases cover the sparse Q8_0 decode/verify width on both cache
+layouts.
+
+**Numeric / validation.**  `r680-rdna4-indexer-kernels` exact (F16 0.000000 / 100.000 %, base PPL 7.2096);
+`r680-q8-sparse-tile` family-switch (0.000569 / 99.218 %, base 7.2090 / control 7.2101; control 0.000620 / 98.779);
+`r680-q8-wmma-indexer` family-switch (0.000447 / 99.072 %, base/control 7.2181; control -0.000000 / 99.951).
+Decode/verify A/B (2x R9700 Nano Q8_0 KV MTP-3): 131K decode 95.8 -> 116.4 t/s, ms/step 28.14 -> 24.88; 32K
+106.3 -> 111.3 t/s; prefill flat and VRAM back to baseline after the `tokens <= 8` gate.  Gate 91 PASS (37
+checks), LIGHTNING_INDEXER 374/374, FLASH_ATTN_EXT 8167/8167, gate-spec-purity PASS, canonical KLD unchanged,
+whole-set build/validate-set/coherence green; cross-arch builds in `WORKLOG.md` 261228.009.  See `INVARIANTS.md`
+r680, `DIAGNOSTIC.md`/`ENVIRONMENT.md` §73, `benchmarks/2026-12-28-pr679-rdna4-indexer-q8-decode.md`.
+
+### 261228.005 amendment (r679): Qwen4 `--act-type bf16` keeps QSA indexer selection F32 and routes the MTP attention gate through `build_mul_act` (`0012`)
+
+**What it carries.**  Block `0012`'s `build_qsa_top_k` and `build_qsa_sel_no_mem` restore the F32
+`qwen4exp_compute_type` scope that upstream `fa786e7e9` placed in `build_qsa_sel` (the delivery function replaced
+it), so the QSA indexer keys, scores, selection and `ggml_lightning_indexer` stay F32 under BF16 graph activations;
+without it the Qwen4-35B-A3B GSQ-RCO-IQ3_S server aborted at startup on `GGML_ASSERT(q->type == GGML_TYPE_F32)`.
+The qwen4exp MTP graph and the no-memory attention branch now use `build_mul_act` for the attention gate product
+instead of raw `ggml_mul`, because a mixed F32/BF16 `MUL` is unsupported on ROCm0 and made the draft context
+decline BF16 back to F32.  Both target and draft contexts now resolve `act_type = bf16`.
+
+**Placement / validation.**  Block `0012` only; no block, env var, option, define or default change; default F32
+graph unchanged.  `scripts/validate-set.sh` PASS on the recut set (strict 21/21, tree
+`4fbec3d1b25622abccd002c1efd741ed3096a3dc`); gfx1201 whole-set `all` build rc 0; the Qwen4 runme server serves
+both default F32 and `--act-type bf16` arms with identical short and 4000-token greedy output, BF16 logs
+`act_type = bf16` for target and draft with 0 declines and draft acceptance present.  `release.json` derived
+`v20-96585a55b-r679` (`v20-96585a55b-r678` + this amendment).  See `INVARIANTS.md` r679, `WORKLOG.md` 261228.005.
+
+### 261228.003 amendment (r678, contributor PR #678, register @briansp2020): RDNA3_0 Q4_K `x2_half` floor lowered at 8 columns only (`0007`)
+
+**What it carries.**  `mmvq_use_x2_half()` (`ggml/src/ggml-cuda/mmvq.cu`, block `0007`) now selects the
+repacked-activation `mul_mat_vec_q_ksplit_x2_half` kernel at 8 columns when `ncols * nrows >= 27000000`; at 7
+columns it keeps the existing 48M `mmvq_q4k_wide_large` floor.  The contributor PR #678 proposed 27M for both 7
+and 8 columns; the independent gfx1100 sweep reproduced their gains at 27M/37.7M/41.9M weights at 8 columns but
+also the disclosed 7-token 8192x5120 (41.9M) regression (stock 47.49 us -> x2_half 49.57 us, +4.4 %; their
++6 %), so the lower floor was limited to 8 columns, which leaves 7-column behaviour unchanged and keeps every
+8-column win.  The kernel is unchanged and bit-identical; no block added, renumbered or retired, and no new env
+var, CLI option, `#define` or numeric register row.
+
+**Measured (gfx1100 `fingon`, ROCm 10.2).**  Stock r677 vs the adapted change, >256 MB weights cycled (us per
+matrix multiply, repacking included), output hashes identical at every shape: 6656x4096 (27.3M) cols 8
+37.99 -> 36.21 (-4.7 %), 4096x6656 (27.3M) 35.68 -> 32.78 (-8.1 %), 6144x6144 (37.7M) 46.58 -> 41.28 (-11.4 %),
+8192x5120 (41.9M) 51.75 -> 50.56 (-2.3 %); cols 7 at 27.3M-41.9M unchanged (no regression), <27M unchanged.
+Glimmer 1.5 30B UD-Q4_K_XL + DFlash2 Q4_K_M `--spec-type draft-dflash2 --spec-draft-n-max 7`, q8_0 KV, 3 prompts
+x 300 tokens x 2 runs: 236.3/236.1 -> 239.8/239.7, 237.0/236.9 -> 240.2/240.7, 181.2/181.3 -> 183.0/183.4 t/s
+(+1.1..+1.5 %; PR +1.3 %).  `llama-batched-bench` Glimmer Q4_K_XL q8_0 `-npp 16 -ntg 32 -npl 1,4,8` default vs
+`GGML_CUDA_MMVQ_X2_HALF=0`: TG 58.67/220.16/363.22 vs 58.71/220.56/334.06 t/s (B=8 +8.7 %, B=1/B=4 flat).
+Prefill-logit A/B on Glimmer `--ab "GGML_CUDA_MMVQ_X2_HALF=0" --ctx 64 --chunks 4 --ub 8` pin
+`ROCBLAS_USE_HIPBLASLT=0` reads **-0.000000 / 100.000 %**; canonical `gate-prefill-logits.sh` (gfx1201)
+**0.000000 / 100.000 %**.
+
+**Gate and records.**  Gate **85** `scripts/gate-rdna-verify-step.sh` PASS on gfx1201, gfx1100 and gfx1151
+(W8 census, kill switch, op subsets, width probe identical hashes, DFlash2 `n_max 15` text `9c7d38614880`
+identical, journal clean); gate **80** PASS on the same three; full `MUL_MAT` **4126/4126** on gfx1201 (gfx1100
+4125/4126 with one pre-existing unrelated BF16 `m=1,n=37,k=4,bs=[8,1],nr=[1,3]` failure at `ERR 2.109`,
+reproduced on stock r677 and filed as `TODO` #506); coherence 4B `111 chars sha=7e6229b260f6` (1 GPU and 3-GPU
+tensor), gfx1100 9B `116 chars sha=0fcee4c7c9cb`, gfx1151 4B `111 chars sha=7e6229b260f6`/9B `0fcee4c7c9cb`;
+whole-set builds and `validate-set.sh`/lints green.  `WORKLOG.md` 261228.003; `INVARIANTS.md` r678;
+`CONTRIBUTORS.md` PR #678; `scripts/numeric-defaults.tsv` `r640-mmvq-x2-half` note; `MANIFESTS.md` gate 85;
+`DIAGNOSTIC.md`/`ENVIRONMENT.md` §67; `benchmarks/2026-12-28-pr678-q4k-x2half-27m.md`; submission archived at
+`archive/work/pr-678-q4k-x2half-27m-r674/`.
+
+### 261227.039 amendment (r675, re-base `fa786e7e9` union, D602 APPROVED): union upstream `--act-type bf16` with the delivery BF16 activation switches and guard the corner cases (`0012`)
+
+**What it carries.**  The re-cut at upstream `fa786e7e9` (`llama : opt-in BF16 activations (--act-type bf16)`, PR #33975) unions the opt-in
+BF16 graph-activation capability with the delivery, keeping every delivery mechanism/default.  Block `0012` carries the resolution: the
+delivery `graph_build_reserve`/`graph_reserve(..., packed_kq_mask, reserve_injection, lane)` split is kept alongside upstream's
+`graph_build_reserve` probe and `resolve_act_type()`; the qwen4exp delivery graph (`build_layer_ffn(cur, il, cur_full, reduce_scatter)`,
+`build_qsa_sel_no_mem`, PLE/sparse/MTP hooks) is kept with upstream's `qwen4exp_compute_type`/`to_type`, BF16 conv-window cast and
+logits-F32 head around it; qwen35/qwen35moe keep the delivery MTP logits block with upstream's logits-F32 setting; the delivery conv-window
+path gets upstream's BF16 cast.  Default/off path remains F32 (canonical KLD 0.000000 / 100.000 %, coherence `111 chars
+sha=7e6229b260f6` 1-GPU and 3-GPU tensor).
+
+**Corner-case cleanup.**  `resolve_act_type()` no longer declines tensor-like splits: `-sm tensor` and `-sm relaxed-tensor` are supported
+through the Meta device's all-child `supports_op` probe.  Delivery host-resident MoE tiers (`-ncmoe`, `--host-experts`, `-lme`) and the
+delivery MoE arena (`MOE_EXPERT_CACHE_MIB`, `--moe-cache-mib`) are not upstream `moe_cache_size` and stay supported (host/cached expert
+matmuls take `llm_graph_f32_act()`'s F32 guard); only upstream's dormant C-API `moe_cache_size > 0` declines.  Two-lane prefill (`-tlp`),
+KV window/streaming/attendance, aligned `-sm layer` and MTP/draft contexts carry the resolved type.  Clean documented WARN declines remain
+for unsupported arch, LoRA, eval callbacks, un-offloaded KV, CPU layers, non-LoRA host-memory matmul weights and the upstream MoE cache.
+Delivery BF16 activation knobs stay independently selected and are guarded off on BF16 operands where the kernel requires F32: MMB
+BF16-dense/FP8/I8/NVFP4 predicates reject BF16 `src1`/`dst`, the BF16 producer/src1-cache paths require F32 sources, and the qwen4exp
+fused `ggml_hc_mix`/`ggml_hc_combine` branches require F32 streams (falling back to upstream's BF16 unfused chain).  `GGML_CUDA_MMB_HC16`
+stays opt-in OFF; the `-lv 4` `resolve_act_type:` line records the resolved type and stand-down.  `ggml_cuda_mul_mat_via_type` now yields
+MMB's pool-stack caches (`ggml_cuda_mmb_yield_caches`) beside the BF16 src1 cache after its inner F32 matmul, fixing the
+`Qwen3.8-27B-Q8_0` BF16 prefill `pool free OUT OF ORDER` abort.
+
+**Placement / validation.**  No block added, renumbered, retired or merged; `--act-type` docs were already in upstream base and
+`check-gen-docs.sh` passes unchanged.  Block `0012` carries the union; `patches/` and `release.json` re-cut at `fa786e7e9`
+(`v20-fa786e7e9-r675`, campaign branch only, no release/tag/push).  BF16 is opt-in (`scripts/numeric-defaults.tsv` row
+`r675-act-type-bf16`): canonical candidate point `--candidate-env "LLAMA_ARG_ACT_TYPE=bf16"` reads **0.000783 / 98.696 %** against the
+F32 base (base PPL 5.9322).  On/off arms exit 0 on Qwen3.5-4B (dense/FA/GDN), Qwen3.6-35B-A3B (MoE, `-ncmoe`/`--moe-cache-mib`/
+`--host-experts pool`), Qwen4-35B-A3B IQ4_XS (qwen4exp, 1/2-device tensor and layer, KV window, attendance pool) and Flash-Next GSQ-RCO
+(2-device tensor + `-ncmoe`); `--act-type bf16` overrides `LLAMA_ARG_ACT_TYPE=f32` and the env wins over `--act-type f32`; `-tlp` with
+`-ot` disabling pipeline parallelism logs `two-lane prefill enabled` under BF16.  `scan` note: `scripts/check-rung-file-sets.py` 0
+unexplained, `validate-set.sh` PASS, `check-credit.sh`, `check-gen-docs.sh`, `check-shlib-symbols.sh` 16/16, `check-offline-tests.sh` PASS.
+See `INVARIANTS.md` r675, `GREEDY-PURITY.md` §137, `ENVIRONMENT.md`/`DIAGNOSTIC.md` §4, `WORKLOG.md` 261227.039 and the campaign
+`archive/work/upstream-rebase-261227/LEDGER.md`.
+
 ### 261227.031 amendment (r673, GitHub issue #676, register @zbldr): restore per-table routed host-weight splits on the cache-off path (`0019`)
 
 **What it carries.**  In `ggml_backend_sched_split_graph` (block `0019`), the r664 name-based `ffn_down` split
@@ -7289,3 +7423,12 @@ Record: `WORKLOG.md` 261223.007; `patches/README.md` 261223.007; `DIAGNOSTIC.md`
 ### 261225.019 amendment (r639, issue #650, @zbldr): the unified PLE manager keeps buffered page-cache reads for an UNBOUNDED store under `--load-mode dio`; only a bounded pool (`--lazy-size N > 0`) takes the unbuffered hard read bound
 
 Block `0012` only: `src/llama-model-loader.cpp` chooses `transport::direct` only when `loader_load_mode == LLAMA_LOAD_MODE_DIRECT_IO && budget > 0`; the default unbounded PLE manager (`--lazy-mode auto`, table > 4 GiB, `--lazy-size 0`) uses `transport::buffered` even under `--load-mode dio`, restoring r567's r578-beating buffered PLE gathers (r639 tree on halo full Qwen4-35B-A3B GSQ-RCO-IQ3_S `-ncmoe 0 -fa 1 --load-mode dio`: pp1024 1621.32 t/s / tg32 67.62 t/s vs r638 855.34 / 56.48 and r578 1629.79 / 67.71).  A bounded `--lazy-size 64 --load-mode dio` arm still reports `bounded, budget 55 MiB, transport unbuffered, pinned`.  `scripts/gate-lazy-mode.sh` expects unbounded `dio` buffered and adds the bounded `dio_bounded` arm.  No block added/renumbered/retired; arithmetic unchanged (`docs` `ENVIRONMENT.md` §4/§19, `DIAGNOSTIC.md` §19, `INVARIANTS.md` r581 amended + r639).
+
+---
+
+### 261228.001 amendment (`upstream-rebase-261227` HOP-3/HOP-4 final re-cut at `96585a55b`, blocks `0000` / `0006` / `0014`) -- MMB cache zombie-buffer reuse; upstream GDN test-case signature mapping; sampling top-k union
+
+- **Block `0006` (`ggml/src/ggml-cuda/mmb.cu`)**: PR #550's activation-cache overlap invalidation no longer frees pool-stack blocks mid-graph; invalidated entries are zombie-marked and their buffers reused best-fit per stream (foreign streams zombie-only, all released at graph end).  Fixes the `gate-hc-base-copy` census regression introduced at r549 (`mmb=4 bf16=1 dead<=1`, 123.1 MiB/dev; no new knob, arithmetic unchanged).
+- **Block `0014` (`common/sampling.cpp`)**: `fd36a77cf` union -- delivery exact top-k fast path/penalty arm/census kept; upstream `common_sampler_top_k_logits` added and used only when the delivery fast path is eligible but did not take the sample (`!fast && fast_k > 0`); `GGML_LF_FAST_TOPK=0` stays the full-vocabulary oracle.  `scripts/gate-fast-topk-penalties.sh` pins `ROCBLAS_USE_HIPBLASLT=0` (T-23).
+- **Block `0000` (`tests/test-backend-ops/recurrent.cpp`, `ggml/src/ggml-cuda/fattn-common.cuh`)**: upstream HOP-4 `test_gated_delta_net` long-prompt cases mapped explicitly to the delivery constructor signature (`K=1` after `kda`, `correlated`/flags/`g_min` restored); `a83f1919f` nvcc unroll workaround union keeps the delivery BF16 tile load with the compiler-guard `(void) 0;`.
+- **Final re-cut**: base `96585a55b` (base_tree `df62369cce6e7bd3ca402a48988487746f25455c`), 21 default blocks unchanged (20 official + temporary `0300`), 0 optional; derived tip `b72faa48b`, tree `83bb8dc837e473ca18a4c1e861b620f4b2fc17fc`; release `v20-96585a55b-r677`.

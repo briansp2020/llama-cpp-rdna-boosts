@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 03:54:06 +0000
-Subject: [PATCH 05/24] moe cache: our mmap tier on the release expert cache --
+Subject: [PATCH 05/29] moe cache: our mmap tier on the release expert cache --
  heat map, KV segment, remap and in-place prefill guards, prefill staging
 
 * moe cache: our mmap tier (moe-expert-tier*.inc), hooked into Stew's moe-expert-cache.cu
@@ -397,10 +397,10 @@ index 4a05c9dbd0..a1a286fcae 100644
              if (pipe_off != (size_t) -1 && sched_stage_batch_tokens(split) > SCHED_STAGE_CAPTURE_SAFE_TOKENS) {
                  const int b = sched->pipe_cur;
 diff --git a/ggml/src/ggml-cuda/mm.cu b/ggml/src/ggml-cuda/mm.cu
-index 78d357bbb8..20974dc13d 100644
+index 42459b5136..f285711971 100644
 --- a/ggml/src/ggml-cuda/mm.cu
 +++ b/ggml/src/ggml-cuda/mm.cu
-@@ -1477,8 +1477,21 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -1514,8 +1514,21 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
      // If a take-over hook had told the scheduler to skip `input_cpy` for it, that buffer holds stale or
      // uninitialised bytes; re-fill it from the host master.  Fast-path atomic check: zero work when no
      // promise is outstanding.

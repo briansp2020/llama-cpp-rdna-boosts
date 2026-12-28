@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 1 Dec 2026 17:20:56 -0800
-Subject: [PATCH 10/24] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 dense MMB tiles
+Subject: [PATCH 10/29] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 dense MMB tiles
  (RDNA4), short conv state read in place, relative-bias table in one launch,
  bias index filled in place, 64-column FA tile for the indexed bias, MoE GEMV
  rows-per-block packing, depth mix read without a copy, NVFP4 MoE decode on
@@ -182,10 +182,10 @@ LLAMA_INKLING_LEVEL_ORDER=0 turns it off.
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cuh
 
 diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
-index 27e586d2de..169e150087 100644
+index 3a80c8b546..9db9a1eaeb 100644
 --- a/ggml/src/ggml-cuda/fattn-common.cuh
 +++ b/ggml/src/ggml-cuda/fattn-common.cuh
-@@ -1598,7 +1598,11 @@ void launch_fattn(
+@@ -1600,7 +1600,11 @@ void launch_fattn(
      // decode/verify split P to the value the unfolded ncols2=2 tile kernel chooses, so the fold's KV
      // summation grouping stays the one the delivery's tile path already had.  Every ordinary launch keeps
      // force_split = false, and `if constexpr` compiles the override (and its argument) out.
@@ -198,7 +198,7 @@ index 27e586d2de..169e150087 100644
  ) {
      constexpr int ncols = ncols1 * ncols2;
  
-@@ -2222,6 +2226,9 @@ void launch_fattn(
+@@ -2224,6 +2228,9 @@ void launch_fattn(
          }
      }
  #endif // GGML_USE_HIP
@@ -209,10 +209,10 @@ index 27e586d2de..169e150087 100644
      int parallel_blocks = max_blocks_per_sm;
  
 diff --git a/ggml/src/ggml-cuda/fattn-tile.cuh b/ggml/src/ggml-cuda/fattn-tile.cuh
-index 1081e5aeed..fe77530672 100644
+index 2b682c14f3..f25d6452b1 100644
 --- a/ggml/src/ggml-cuda/fattn-tile.cuh
 +++ b/ggml/src/ggml-cuda/fattn-tile.cuh
-@@ -882,12 +882,68 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+@@ -881,12 +881,68 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
  
      float KQ_acc[nbatch_fa/(np*warp_size) * cpw] = {0.0f}; // Accumulators for KQ matrix multiplication.
  
@@ -281,7 +281,7 @@ index 1081e5aeed..fe77530672 100644
      }
      if (nbatch_K_last > 0) {
          constexpr int k_KQ_0 = DKQ - nbatch_K_last;
-@@ -938,6 +994,17 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+@@ -937,6 +993,17 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
                      KQ_max_new[jc0] = fmaxf(KQ_max_new[jc0], KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0] + FATTN_KQ_MAX_OFFSET);
                  }
              }
@@ -299,7 +299,7 @@ index 1081e5aeed..fe77530672 100644
          } else {
  #pragma unroll
              for (int i_KQ_0 = 0; i_KQ_0 < nbatch_fa; i_KQ_0 += np*warp_size) {
-@@ -1133,6 +1200,47 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+@@ -1129,6 +1196,47 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
                      }
                  }
              }
@@ -347,7 +347,7 @@ index 1081e5aeed..fe77530672 100644
          } else
  #ifdef FAST_FP16_AVAILABLE
          {
-@@ -1208,9 +1316,23 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+@@ -1204,9 +1312,23 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
  #pragma clang diagnostic push
  #pragma clang diagnostic ignored "-Wpass-failed"
  #endif // __clang__
@@ -372,7 +372,7 @@ index 1081e5aeed..fe77530672 100644
  static __global__ void flash_attn_tile(
          const float2 * Q_ptr,
          [[maybe_unused]] const char * Q_h2_ptr,
-@@ -1302,13 +1424,31 @@ static __global__ void flash_attn_tile(
+@@ -1298,13 +1420,31 @@ static __global__ void flash_attn_tile(
  
      // In this kernel Q, K, V are matrices while i, j, k are matrix indices.
  
@@ -408,7 +408,7 @@ index 1081e5aeed..fe77530672 100644
      const int32_t * rows = use_sparse ? KV_max + list*ne11 :
          use_kv_rows ? KV_rows_ptr + int64_t(sequence)*ne11 : nullptr;
      __builtin_assume(!use_kv_rows || rows != nullptr);
-@@ -1499,15 +1639,15 @@ static __global__ void flash_attn_tile(
+@@ -1495,15 +1635,15 @@ static __global__ void flash_attn_tile(
  
      // Main loop over KV cache:
      const int k_VKQ_max = use_sparse ? KV_max[int64_t(gridDim.x)*ne33*ne11 + list] :
@@ -427,7 +427,7 @@ index 1081e5aeed..fe77530672 100644
          } else if (ne03 > 1) {
              const int kq_words_per_stream = (((ne11 + FATTN_KQ_STRIDE - 1)/FATTN_KQ_STRIDE) + 31)/32;
              kq_blocks_tile = kq_blocks + int64_t(sequence)*kq_words_per_stream;
-@@ -1516,7 +1656,7 @@ static __global__ void flash_attn_tile(
+@@ -1512,7 +1652,7 @@ static __global__ void flash_attn_tile(
  
      if (ncols2 == 1 || use_sparse) {
          // Branch with out-of-bounds checks.
@@ -436,7 +436,7 @@ index 1081e5aeed..fe77530672 100644
          while (k_VKQ_0 < k_VKQ_max - nbatch_fa) {
              const int k_VKQ_0_cur = k_VKQ_0;
              k_VKQ_0 += gridDim.y*nbatch_fa;
-@@ -1544,7 +1684,7 @@ static __global__ void flash_attn_tile(
+@@ -1540,7 +1680,7 @@ static __global__ void flash_attn_tile(
          // always checked its tail).  The checked form used to run for the whole loop and spilled
          // registers on gfx1030, which is why this branch avoided it -- as a single tail tile its cost
          // is measured in TODO 72.  Every other target keeps this branch as it was.
@@ -445,7 +445,7 @@ index 1081e5aeed..fe77530672 100644
              if (kq_blocks != nullptr && fattn_kq_group_masked(kq_blocks_tile, k_VKQ_0/nbatch_fa, nbatch_fa)) {
                  continue;
              }
-@@ -1643,7 +1783,7 @@ static __global__ void flash_attn_tile(
+@@ -1639,7 +1779,7 @@ static __global__ void flash_attn_tile(
      }
  
      // Attention sink: adjust KQ max and sum only for the first of all parallel blocks:
@@ -454,7 +454,7 @@ index 1081e5aeed..fe77530672 100644
  #pragma unroll
          for (int jc0 = 0; jc0 < cpw; ++jc0) {
              const int jc = jc0 + (threadIdx.y/np)*cpw;
-@@ -1674,7 +1814,7 @@ static __global__ void flash_attn_tile(
+@@ -1670,7 +1810,7 @@ static __global__ void flash_attn_tile(
  
          const float rowsum = gridDim.y == 1 ? KQ_sum[jc0] : 1.0f;
  
@@ -463,7 +463,7 @@ index 1081e5aeed..fe77530672 100644
  
  #ifdef FAST_FP16_AVAILABLE
          if constexpr (!use_bf16) {
-@@ -1856,16 +1996,30 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
+@@ -1859,16 +1999,30 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
      // Limit indexed bias tile widths to avoid spilling registers on AMD (upstream #33063); the
      // consumer path always reads max_cols == 64 here, so its dispatch is unchanged.
      constexpr int max_cols = !bias_indexed ? 64 : DKQ == 64 ? 32 : use_kv_rows ? 16 : 8;
@@ -1524,18 +1524,18 @@ index ac0bd65d4c..7d0d5cbafb 100644
  // FILL and the independent PAD after it as one launch (Inkling attention sinks + the padded relative-bias table)
  void ggml_cuda_op_fill_pad(ggml_backend_cuda_context & ctx, const ggml_tensor * fill, const ggml_tensor * pad);
 diff --git a/ggml/src/ggml-cuda/mm.cu b/ggml/src/ggml-cuda/mm.cu
-index 20974dc13d..be2c34e90d 100644
+index f285711971..0b2cc78fb0 100644
 --- a/ggml/src/ggml-cuda/mm.cu
 +++ b/ggml/src/ggml-cuda/mm.cu
-@@ -19,6 +19,7 @@
- #include "mmvf.cuh"
- #include "mmvq.cuh"
+@@ -21,6 +21,7 @@
+ #include "mm-small-k.cuh"
+ #include "mm-small-m.cuh"
  #include "mmvq-wmma.cuh"
 +#include "inkling2-rdna3.cuh"
  #include "tq.cuh"
  #include "moe-weighted-reduction.cuh"
  
-@@ -1199,6 +1200,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+@@ -1236,6 +1237,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
      // from a per-type number of src1 columns up to 24, few-row MMQ is faster than MMVF (F8_E4M3), MMVQ and MMQ
      const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);
      if (!use_mmq_few && ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11_mmvf, /*mul_mat_id =*/ false, ne12*ne13)) {
@@ -1546,7 +1546,7 @@ index 20974dc13d..be2c34e90d 100644
          // The custom vector kernel can be used over batched cuBLAS GEMM.
          // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
          MMB_T(ggml_cuda_mul_mat_vec_f(ctx, src0, src1, nullptr, dst), 1);
-@@ -1529,8 +1534,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -1566,8 +1571,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
                  if (moe_cache_has_prefill_l1_staged()) {
                      moe_cache_materialize_prefill_l1(src0->data, ctx.device, ctx.stream());
                  }
@@ -1581,7 +1581,7 @@ index 14f16df550..c7d2c9cf9a 100644
      // write gb_dst2; rows below write softplus(v + gb_dt[row]) * gb_a[row].
      const void * gb_x2 = nullptr;
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index b13404b8a9..c11b34b2e5 100644
+index b1cc46deac..475e6d6680 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
 @@ -47,6 +47,10 @@ typedef short mmb_f16_frag_t  __attribute__((ext_vector_type(16)));
@@ -2011,7 +2011,7 @@ index b13404b8a9..c11b34b2e5 100644
      for (int k0 = 0; k0 < K; k0 += BKs) {
          for (int idx = tid; idx < A_CH; idx += MMB_NT) { const int row = idx >> 3, c4 = (idx & 7) * 4; const int m = m0 + row;
              float4 v = make_float4(0.f,0.f,0.f,0.f); if (m < M) v = *(const float4 *)(W + (size_t) m * K + k0 + c4);
-@@ -8549,6 +8910,20 @@ void ggml_cuda_mul_mat_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -8525,6 +8886,20 @@ void ggml_cuda_mul_mat_mmb(ggml_backend_cuda_context & ctx, const ggml_tensor *
              return;
          }
          static const bool two = [] { const char * e = getenv("LLAMA_MMB_F32SPLIT"); return e && atoi(e) >= 2; }();
@@ -2551,10 +2551,10 @@ index 5dc73298fc..608dca593d 100644
          const bool dd = dedup && fb_flag_a == nullptr;
          auto kern = mul_mat_vec_q_moe<type, RPB, CFUSE, false>;
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index ef4b2a2265..3995a76e09 100644
+index 35cb089a69..1b2e4c3116 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -3196,19 +3196,25 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -3199,19 +3199,25 @@ void ggml_cuda_mul_mat_vec_q(
          }
      }
  
@@ -2584,7 +2584,7 @@ index ef4b2a2265..3995a76e09 100644
              GGML_ASSERT(ctx.mwr_fold_ids != nullptr);
              fusion_local.red_ids        = (const int32_t *) ctx.mwr_fold_ids->data;
              fusion_local.red_ids_stride = (uint32_t) (ctx.mwr_fold_ids->nb[0] / sizeof(int32_t));
-@@ -4664,6 +4670,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -4667,6 +4673,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
  
  // MoE down fold: ffn_moe_weighted = moe_down * topk_weights.  Fold the MUL into the matmul epilogue
  // via the x_scale_channel_dst path.  Returns 1 when fused.  GGML_CUDA_DISABLE_MOE_DOWN_FOLD=1 off.

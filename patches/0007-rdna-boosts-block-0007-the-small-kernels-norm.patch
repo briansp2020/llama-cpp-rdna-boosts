@@ -1,4 +1,4 @@
-From 518e301d31a1766dd0e96a436990025e14605ba6 Mon Sep 17 00:00:00 2001
+From 33ed4279307cff1ef227442c590d07061adb7fac Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:48 -0600
 Subject: [PATCH 07/20] rdna-boosts: block 0007: the small kernels: norm,
@@ -78,6 +78,8 @@ prefill-logit point reads 0.000000 / 100.000 %.  test-backend-ops perf at 79872x
 gfx1201 Q4_K -5.5..-6.0 %, Q5_K -3.9..-4.3 %; gfx1100 Q4_K -3.8..-4.1 %, Q5_K -1.6..-1.9 %; gfx1151 flat
 (memory-bound); <=8 columns unchanged; no regression on any validated arch.  No new env var, CLI option,
 define or block.
+
+r678 (contributor PR #678, register @briansp2020): the RDNA3_0 Q4_K x2_half activation repack runs on smaller matrices at 8 columns only: the 48M-weight floor stays for 7 columns, while 8 columns take ncols * nrows >= 27M.  A 7900 XTX sweep (repacking included) reads 27M weights 3 to 7 % faster and 26M or less between 1.5 % faster and 4 % slower; at 7 tokens 8192x5120 (41.9M) read 4 to 6 % slower, so the lower floor is limited to 8 tokens.  Bit-identical: same output hashes at every shape, Glimmer 1.5 30B Q4_K_XL + DFlash2 n_max 7 decode +1.4 % on gfx1100, width probe, op matrix and text identical.  No new env var, CLI option, define or block.
 ---
  common/common.h                               |    5 +-
  ggml/include/ggml-ext.h                       |    1 +
@@ -125,7 +127,7 @@ define or block.
  ggml/src/ggml-cuda/mmvq-moe.cuh               |    1 +
  ggml/src/ggml-cuda/mmvq-rdna.cuh              |    1 +
  ggml/src/ggml-cuda/mmvq-wmma.cu               |   20 +
- ggml/src/ggml-cuda/mmvq.cu                    |  187 +++
+ ggml/src/ggml-cuda/mmvq.cu                    |  190 +++
  ggml/src/ggml-cuda/mmvq.cuh                   |    4 +
  ggml/src/ggml-cuda/moe-weighted-reduction.cu  |   16 +-
  ggml/src/ggml-cuda/norm-gated.cu              |  234 +++
@@ -168,7 +170,7 @@ define or block.
  tests/test-fusion-gate-beta-multiseq.cpp      |    2 +
  tests/test-logits-width-probe.cpp             |  238 +++
  tests/test-recurrent-state-depth.cpp          |  316 ++++
- 89 files changed, 7249 insertions(+), 666 deletions(-)
+ 89 files changed, 7252 insertions(+), 666 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/gdn-norm-gate.cuh
  create mode 100644 ggml/src/ggml-cuda/mmvq-ksplit-body.inc
  create mode 100644 ggml/src/ggml-cuda/ssm-gate-beta-q8.cuh
@@ -176,10 +178,10 @@ define or block.
  create mode 100644 ggml/src/ggml-cuda/topk-moe-dev.cuh
 
 diff --git a/common/common.h b/common/common.h
-index 7e5ed3fea..a942fbc29 100644
+index 0525dfed9..d59d50052 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -1086,7 +1086,7 @@ private:
+@@ -1087,7 +1087,7 @@ private:
  
  using common_init_result_ptr = std::unique_ptr<common_init_result>;
  
@@ -188,7 +190,7 @@ index 7e5ed3fea..a942fbc29 100644
  
  struct llama_model_params   common_model_params_to_llama  (      common_params & params);
  struct llama_context_params common_context_params_to_llama(const common_params & params);
-@@ -1156,6 +1156,9 @@ struct common_memory {
+@@ -1157,6 +1157,9 @@ struct common_memory {
      void seq_rm (llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
      void seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos delta) const;
      void seq_cp (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) const;
@@ -3231,7 +3233,7 @@ index 1ef5475df..9cc26bcc8 100644
  static void ggml_cuda_kv_pool_drop(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      const ggml_tensor * wids = dst->src[0];
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index 717912142..b2ecb3fa9 100644
+index d2e43acfa..12e8109c9 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
 @@ -1166,6 +1166,7 @@ mmb_bf16_exact_gsu3_kernel(const uint16_t * __restrict__ W, const uint16_t * __r
@@ -3283,7 +3285,7 @@ index 717912142..b2ecb3fa9 100644
  static std::unordered_map<const ggml_backend_cuda_context *, mmb_ctx_state> g_mmb_state;
  static const ggml_backend_cuda_context * g_mmb_active_ctx = nullptr;
  static mmb_ctx_state & mmb_state() {
-@@ -7162,6 +7169,9 @@ static const mmb_arch_cfg & mmb_cfg_for_device(int device) {
+@@ -7138,6 +7145,9 @@ static const mmb_arch_cfg & mmb_cfg_for_device(int device) {
          const bool changed = cudaGetDevice(&prev) == cudaSuccess && prev != physical_device &&
                               cudaSetDevice(physical_device) == cudaSuccess;
          cfg[device] = mmb_cfg();
@@ -3293,7 +3295,7 @@ index 717912142..b2ecb3fa9 100644
          init[device] = true;
      }
      return cfg[device];
-@@ -7287,6 +7297,8 @@ static uint16_t * mmb_cache_insert(ggml_backend_cuda_context & ctx, const ggml_t
+@@ -7263,6 +7273,8 @@ static uint16_t * mmb_cache_insert(ggml_backend_cuda_context & ctx, const ggml_t
          }
      }
      uint16_t * buf = mmb_cache_insert(ctx, src1, n);
@@ -3302,7 +3304,7 @@ index 717912142..b2ecb3fa9 100644
      mmb_cvt_f32_bf16<<<(unsigned)((n / 8 + 255) / 256), 256, 0, stream>>>((const float *) src1->data, buf, n);
      return buf;
  
-@@ -7331,6 +7343,8 @@ __global__ void mmb_dq_iq4nl_bf16_kernel(const uint8_t * __restrict__ W, uint16_
+@@ -7307,6 +7319,8 @@ __global__ void mmb_dq_iq4nl_bf16_kernel(const uint8_t * __restrict__ W, uint16_
          o[2*w] = mmb_pack2(l0, l1); o[2*w + 1] = mmb_pack2(l2, l3); o[8 + 2*w] = mmb_pack2(h0, h1); o[8 + 2*w + 1] = mmb_pack2(h2, h3);
      }
  }
@@ -3311,7 +3313,7 @@ index 717912142..b2ecb3fa9 100644
  int mmb_shadow_mode() { return mmb_policy<int>([](int d) { const char * e = getenv("GGML_CUDA_MMB_SHADOW"); return e ? atoi(e) : mmb_cfg_for_device(d).shadow_mode; }); }
  bool   mmb_shadow()    { return mmb_shadow_mode() != 0; }
  bool   mmb_shadow_q6k(){ return mmb_shadow_mode() >= 1; }
-@@ -7807,6 +7821,8 @@ void ggml_cuda_mmb_release_all() {
+@@ -7783,6 +7797,8 @@ void ggml_cuda_mmb_release_all() {
      // the shadow weights are raw cudaMalloc, keyed by data pointer and held for the life of the
      // process. A model has finitely many weights so this never mattered, but a long-lived process
      // that sees many distinct tensors (test-backend-ops) keeps every one of them.
@@ -3320,7 +3322,7 @@ index 717912142..b2ecb3fa9 100644
      g_mmb_shadow.clear();
      g_mmb_shadow_pair.clear();
      g_mmb_shadow_bytes = 0;
-@@ -8384,6 +8400,7 @@ void ggml_cuda_mmb_shadow_prepare(ggml_backend_cuda_context & ctx, const ggml_te
+@@ -8360,6 +8376,7 @@ void ggml_cuda_mmb_shadow_prepare(ggml_backend_cuda_context & ctx, const ggml_te
          if (!mmb_shadow_q6k() || g_mmb_shadow.count(w->data) > 0) return;
          if (g_mmb_shadow_bytes + bytes > mmb_shadow_cap()) { fprintf(stderr, "MMB_SHADOW cap reached; %s stays Q6_K\n", w->name); return; }
          uint16_t * buf = nullptr;
@@ -3328,7 +3330,7 @@ index 717912142..b2ecb3fa9 100644
          mmb_dq_q6k_bf16_kernel<<<(unsigned) ((n / 256 + 255) / 256), 256, 0, ctx.stream()>>>((const uint8_t *) w->data, buf, n / 256);
          CUDA_CHECK(cudaGetLastError());
          g_mmb_shadow[w->data] = buf; g_mmb_shadow_bytes += bytes;
-@@ -8396,6 +8413,7 @@ void ggml_cuda_mmb_shadow_prepare(ggml_backend_cuda_context & ctx, const ggml_te
+@@ -8372,6 +8389,7 @@ void ggml_cuda_mmb_shadow_prepare(ggml_backend_cuda_context & ctx, const ggml_te
      if (concat ? g_mmb_shadow_pair.count({w->src[0]->data, w->src[1]->data}) > 0 : g_mmb_shadow.count(w->data) > 0) return;
      if (g_mmb_shadow_bytes + bytes > mmb_shadow_cap()) { static bool warned = false; if (!warned) { fprintf(stderr, "MMB_SHADOW cap reached at %.1f MB; further weights stay IQ4_NL\n", g_mmb_shadow_bytes / 1048576.0); warned = true; } return; }
      uint16_t * buf = nullptr;
@@ -3814,7 +3816,7 @@ index c8c9a9a97..c107fee6e 100644
 +bool ggml_cuda_mul_mat_q_few_multi_supported(const ggml_tensor * first, const ggml_tensor * dst, int cc);
 +void ggml_cuda_mul_mat_q_few_multi(ggml_backend_cuda_context & ctx, ggml_tensor * const * dst, int n);
 diff --git a/ggml/src/ggml-cuda/mmvf.cu b/ggml/src/ggml-cuda/mmvf.cu
-index 9d23df7b8..3330fbdd3 100644
+index f347c082b..4900a76d4 100644
 --- a/ggml/src/ggml-cuda/mmvf.cu
 +++ b/ggml/src/ggml-cuda/mmvf.cu
 @@ -8,6 +8,8 @@
@@ -3826,7 +3828,7 @@ index 9d23df7b8..3330fbdd3 100644
  #include "mmb.cuh"
  #include "mmf.cuh"
  #include "convert.cuh"
-@@ -535,6 +537,8 @@ static __global__ void mul_mat_vec_f_vb(
+@@ -540,6 +542,8 @@ static __global__ void mul_mat_vec_f_vb(
      // matrix (issue #404) at the first gfx908 compile (2026-12-01).  Expressing the invariant on vblock alone
      // keeps the fast path compiled for every arch (it is genuinely reachable only on RDNA4/wave32) and keeps the
      // wave32 requirement where it is enforced: the launch predicate, which reads the device.
@@ -3835,7 +3837,7 @@ index 9d23df7b8..3330fbdd3 100644
      const int lane        = threadIdx.x % warp_size;
      const int channel_dst = blockIdx.y;
      const int sample_dst  = blockIdx.z;
-@@ -1698,7 +1702,9 @@ int ggml_cuda_shexp_gate_sigmoid_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -1703,7 +1707,9 @@ int ggml_cuda_shexp_gate_sigmoid_try_fuse(ggml_backend_cuda_context & ctx, const
      ggml_tensor * sig  = cgraph->nodes[i + 1];
      ggml_tensor * mul  = cgraph->nodes[i + 2];
      ggml_tensor * add  = cgraph->nodes[i + 3];
@@ -4445,10 +4447,10 @@ index feae8b8b3..fd8355f77 100644
      }
 +}
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 57e8edc1a..c7f268489 100644
+index 57e8edc1a..6f03ade9a 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1375,6 +1375,150 @@ static __global__ void mul_mat_vec_q_ksplit(
+@@ -1375,6 +1375,153 @@ static __global__ void mul_mat_vec_q_ksplit(
  #include "mmvq-ksplit-body.inc"
  }
  
@@ -4558,7 +4560,9 @@ index 57e8edc1a..c7f268489 100644
 +}
 +
 +// GGML_CUDA_MMVQ_X2_HALF=0: off, also off with GGML_CUDA_RDNA_FEW_WAVES=0.  5 and 6 tokens and smaller matrices do not earn
-+// back the repacking (~1.6 us per activation).
++// back the repacking (~1.6 us per activation).  7900 XTX at 8 tokens, repacking included: 27M weights 3 to 7 % faster,
++// 26M and less between 1.5 % faster and 4 % slower.  At 7 tokens 41.9M weights (8192x5120) read 4 to 6 % slower, so the
++// lower floor is 8 tokens only and 7 tokens keeps the 48M floor.
 +static bool mmvq_use_x2_half(const ggml_tensor * src0, const ggml_tensor * src1, const int cc) {
 +    static const bool on = [] { const char * e = getenv("GGML_CUDA_MMVQ_X2_HALF"); return e == nullptr || atoi(e) != 0; }();
 +    if (!on || src0->type != GGML_TYPE_Q4_K || !GGML_CUDA_CC_IS_RDNA3_0(cc) || !ggml_cuda_rdna3_0_few_waves()) {
@@ -4570,7 +4574,8 @@ index 57e8edc1a..c7f268489 100644
 +        return false;
 +    }
 +    return src1->ne[1] >= 7 && src1->ne[1] <= 8 && src0->ne[2] == 1 && src0->ne[3] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1 &&
-+        mmvq_q4k_wide_shape(ncols, nrows, (int) src1->ne[1]) && mmvq_q4k_wide_large(ncols, nrows) && nrows % 4 == 0 &&
++        mmvq_q4k_wide_shape(ncols, nrows, (int) src1->ne[1]) &&
++        (mmvq_q4k_wide_large(ncols, nrows) || (src1->ne[1] == 8 && ncols * nrows >= 27000000)) && nrows % 4 == 0 &&
 +        ggml_cuda_rdna3_wave_stall_pad(dim3(nrows/4, 1, 1), dim3(32, 1, 1)) == 0;
 +}
 +
@@ -4599,7 +4604,7 @@ index 57e8edc1a..c7f268489 100644
  // Mixed-type dense row concat (1 token, RDNA4; ggml_cuda_mmvq_cat2_ok): the row blocks of segment fusion.cat2_k run the body
  // of its own type (type_b, row stride fusion.cat2_stride_row), every other block the launch type's.  The type is chosen once
  // per block, so the RDNA4 decode grid loop (a block walking several row groups) is off for these launches.  Both types take the
-@@ -1562,6 +1706,49 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1562,6 +1709,49 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
          const uint32_t ids_stride, cudaStream_t stream, const uint32_t nrows_loop = 0) {
  
      const bool has_fusion = mmvq_has_fusion(fusion);
@@ -10881,7 +10886,7 @@ index ab27d7272..2d5f6c75a 100644
 +ggml_tensor * llama_kv_cache_context::build_kv_pool_drop(ggml_context * ctx, ggml_tensor * wids, int32_t il) const {
 +}
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index c1ec05a1d..b5ade3583 100644
+index c5bfba3d4..8e708a4cf 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -2,12 +2,57 @@
@@ -11106,11 +11111,11 @@ index c1ec05a1d..b5ade3583 100644
 +}
 +
  
- // bad metadata must be catchable: GGML_ASSERT aborts the whole process
- static void qwen4exp_require_nonzero(const llama_model_loader & ml, llm_kv kid, uint32_t value) {
-@@ -572,6 +746,20 @@ ggml_tensor * llama_model_qwen4exp::graph::build_hc_combine(
-     const int64_t hc = hparams.dsv4_hc_mult;
-     const int64_t nt = residual->ne[2];
+ // BF16 activations: the hc residual, the hc mixers and the blocks run in the activation type
+ // the gates and the state of the gated delta net, the QSA selection and PLE run in F32
+@@ -599,6 +773,20 @@ ggml_tensor * llama_model_qwen4exp::graph::build_hc_combine(
+     block_out = qwen4exp_to_type(ctx0, block_out, residual->type);
+     inject    = qwen4exp_to_type(ctx0, inject,    residual->type);
  
 +        return cur;
 +
@@ -11129,7 +11134,7 @@ index c1ec05a1d..b5ade3583 100644
      // 2*sigmoid centres the scatter weights on 1, so a zero injection is a plain residual add
      ggml_tensor * w = ggml_sigmoid(ctx0, inject);
      w = ggml_scale(ctx0, w, 2.0f);
-@@ -824,6 +1012,9 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+@@ -851,6 +1039,9 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
      Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
      ggml_tensor * Vcur = build_lora_mm(layer.wv, cur);
      Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
@@ -11139,7 +11144,7 @@ index c1ec05a1d..b5ade3583 100644
                  nullptr, nullptr,
      cur = build_lora_mm(layer.wo, cur);
              layer.nextn.hc_head_norm, layer.nextn.hc_head_down, layer.nextn.hc_head_up,
-@@ -1381,19 +1572,27 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_mask(
+@@ -1411,19 +1602,27 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_mask(
  
      // per stream: a cell index names a different token in each stream
          return env == nullptr || std::atoi(env) != 0;
@@ -11169,8 +11174,8 @@ index c1ec05a1d..b5ade3583 100644
 +        ggml_tensor *             top_k,
          float                     kq_scale,
          int                       il) {
-     // rotate q/k/v before they reach a quantized cache, as the dense path does. the indexer
-@@ -1401,10 +1600,14 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+     // the attention reads Q as F32, as in build_attn
+@@ -1436,10 +1635,14 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
      if (inp->self_k_rot[il]) {
          q_cur = llama_mul_mat_hadamard(ctx0, q_cur, inp->self_k_rot[il]);
          k_cur = llama_mul_mat_hadamard(ctx0, k_cur, inp->self_k_rot[il]);
@@ -11185,7 +11190,7 @@ index c1ec05a1d..b5ade3583 100644
      }
  
      // these nodes are added to the graph together so that they are not reordered
-@@ -1431,9 +1634,61 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+@@ -1466,9 +1669,61 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
          ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
      }
  
@@ -11247,7 +11252,7 @@ index c1ec05a1d..b5ade3583 100644
  
      ggml_tensor * cur = nullptr;
      if (sel_rows) {
-@@ -1444,12 +1699,32 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+@@ -1479,12 +1734,32 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
          sel = ggml_reshape_4d(ctx0, sel, sel->ne[0], n_group, 1, sel_rows->ne[1]);
          cb(sel, "kq_mask_qsa", il);
          const int64_t n_stream = k->ne[3];
@@ -11280,7 +11285,7 @@ index c1ec05a1d..b5ade3583 100644
  
          cur = build_attn_mha(q, k, v, sel, sel_rows, nullptr, nullptr, nullptr, nullptr, 0, kq_scale, il);
          cur = ggml_view_2d(ctx0, cur, cur->ne[0], n_tokens, cur->nb[1], 0);
-@@ -1459,35 +1734,115 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+@@ -1494,35 +1769,115 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
          GGML_ASSERT(sel->ne[0] == k->ne[2] && sel->ne[1] % n_stream == 0);
          sel = ggml_reshape_4d(ctx0, sel, sel->ne[0], sel->ne[1]/n_stream, 1, n_stream);
          cb(sel, "kq_mask_qsa", il);
@@ -11396,7 +11401,7 @@ index c1ec05a1d..b5ade3583 100644
      }
  
      // Each query head packs the query and gate together.
-@@ -1523,6 +1878,17 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+@@ -1558,6 +1913,17 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
      // Apply IMRoPE
      Qcur = build_rope(Qcur, inp_pos, il);
      Kcur = build_rope(Kcur, inp_pos, il);
@@ -11414,7 +11419,7 @@ index c1ec05a1d..b5ade3583 100644
  
      cb(Qcur, "Qcur", il);
      cb(Kcur, "Kcur", il);
-@@ -1539,10 +1905,13 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+@@ -1574,10 +1940,13 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
          cur = build_attn_mha(Qcur, Kcur, Vcur, sel, nullptr, nullptr, nullptr, nullptr, nullptr, 0, kq_scale, il);
      } else if (sel) {
          cur = build_attn_qsa(inp, Qcur, Kcur, Vcur, sel, sel_rows, inp_kpool->n_sel, kq_scale, il);
@@ -11428,7 +11433,7 @@ index c1ec05a1d..b5ade3583 100644
      }
      cb(cur, "attn_pregate", il);
  
-@@ -1748,6 +2117,22 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+@@ -1792,6 +2161,22 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
          return cur;
      }
  
@@ -11451,7 +11456,7 @@ index c1ec05a1d..b5ade3583 100644
      ggml_tensor * moe_out =
          build_moe_ffn(cur,
              model.layers[il].ffn_gate_inp,
-@@ -1762,6 +2147,13 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+@@ -1806,6 +2191,13 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
              nullptr, model.layers[il].ffn_gate_up_exps);
      cb(moe_out, "ffn_moe_out", il);
  
@@ -11465,7 +11470,7 @@ index c1ec05a1d..b5ade3583 100644
      // shared experts, as in the Qwen3Next reference
      if (model.layers[il].ffn_up_shexp != nullptr) {
          ggml_tensor * ffn_shexp =
-@@ -1801,24 +2193,37 @@ public:
+@@ -1846,24 +2238,37 @@ public:
      llm_graph_input_qwen4exp_ple(const llama_model & model,
                          const llama_kv_cache_context * mctx) : model(model), mctx(mctx) {}
      virtual ~llm_graph_input_qwen4exp_ple() = default;
@@ -11503,7 +11508,7 @@ index c1ec05a1d..b5ade3583 100644
  };
  
  void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
-@@ -1892,6 +2297,11 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
+@@ -1937,6 +2342,11 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
                      (int32_t) (mixed % hparams.ple_head_vocab_sizes[h_i] + hparams.ple_head_offsets[h_i]);
              }
          }
