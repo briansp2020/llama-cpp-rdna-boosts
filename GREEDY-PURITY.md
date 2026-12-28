@@ -4383,7 +4383,132 @@ mask 0.000000 logits, the op-level `FLASH_ATTN_EXT`/indexer tests) and every oth
 without that evidence.
 
 Record: `WORKLOG.md` 261226.024; `benchmarks/2026-12-26-nemochonk-prefill-promotion.md`;
-`wip/nemochonk-prefill/MEASUREMENTS.md` §22-§23; `INVARIANTS.md` r656;
+`archive/work/nemochonk-prefill/MEASUREMENTS.md` §22-§23; `INVARIANTS.md` r656;
 `scripts/numeric-defaults.tsv` row `r656-nemochonk-sparse-attn` + 17 exact rows;
-`wip/nemochonk-prefill/results/step23-promote-familyswitch-8k.log`,
+`archive/work/nemochonk-prefill/results/step23-promote-familyswitch-8k.log`,
 `step23-promote-kld-32768-gate.log`; `patches/README.md` 261226.024; `DIAGNOSTIC.md` §70.
+
+## 133 (r667, release r667, blocks `0010` + `0012`) — the NemoChonk decode/verify-width sparse top-k attention is a kernel-family switch; the fused decode indexer and the covering host-pool partial repair are exact
+
+**Claim.**  At `n_tokens <= 8` the NemoChonk DSA/MQA layers now attend with the `kv_rows` + compact-mask sparse form
+over the `top_k` selected cells (`flash_attn_ext_vec`) instead of the r657 dense top-k mask + dense attention over
+the whole KV cache (`flash_attn_tile`).  The two forms do not share a reduction order (and the selected-cell set is
+the same top-`top_k` keys, but the masked dense kernel reduces every KV cell while the sparse kernel reduces the
+selected rows), so the change is a **family switch** in the §46 sense, not a bit-identical path.  The two other
+mechanisms promoted with it are exact: the decode-width fused lightning indexer (`LLAMA_NEMOCHONK_DECODE_INDEXER=0`
+restores the dense reference at `tokens <= 7`; the op oracle and a decode-width KLD point agree bit for bit) and the
+covering host-pool partial repair (`MOE_HOST_POOL_PARTIAL_REPAIR=0` restores the pre-r667 async cold map; a placement
+path change over the same expert bytes).
+
+**Rule.**  The decode-width sparse arm is an opt-out (`LLAMA_NEMOCHONK_DECODE_SPARSE=0`) default ON with a
+`family-switch` register row and this record; a near-tie greedy text difference is permitted and is not a purity
+regression, while the op-level indexer oracle, the pinned 8K / 131K `n=64` anchors and the absolute prefill-logit
+limits remain the hard checks.  Prefill width (`n_tokens > 8`) keeps the r656 sparse-direct family row
+(`§132`, `r656-nemochonk-sparse-attn`); no other mechanism moves.
+
+**Numbers.**  Decode-width numeric point (`gate-prefill-logits.sh --record --ab "LLAMA_NEMOCHONK_DECODE_SPARSE=0"`,
+NemoChonk Q8_K_XL `-ncmoe 40 -lme mirror`, `--kv q8_0 --ctx 4096 --chunks 1 --ub 1`, 4096 scored tokens, `n_kv` grows
+past `top_k = 2048` so the `n_tokens <= 8` branch is reached): base PPL **7.2156**, candidate mean KLD **0.000509** /
+same-top-p **98.876 %** -- inside the absolute 0.005 / 98.0 % limits.  There is no §46 same-kernel ubatch control at
+`ub = 1` (every ubatch is one token), so the point is recorded against the absolute limits beside the prefill family
+row (`r656-nemochonk-sparse-attn`: 0.000589 / 98.852 %, control 0.000558 / 98.999 %).  The same point with
+`LLAMA_NEMOCHONK_DECODE_INDEXER=0` reads **0.000000 / 100.000 %** (base PPL 7.2137) -- the exact leg.  Greedy text:
+131K `-n 512` pinned default `efaa7f631349` vs nospares `09e9ab7224e3` (nospares == bothoff; the near-tie flip), the
+131K `n=64` pinned anchor `271c568b23d5` identical across all four arms, short prompt `6ef84c3c8334` identical, 8K
+anchors `c9756d944848` / `77e8cc853f26` unchanged.  Throughput (Q4_K_XL `-lme mirror -b/-ub 8192 -c 262144`,
+pinned): 131K `-n 512` plain 57.2 vs 51.8 t/s (sparse on vs off), MTP-3 63.4 vs 52.3 t/s.
+
+**Record.**  `scripts/numeric-defaults.tsv` rows `r667-nemochonk-decode-sparse`,
+`r667-nemochonk-decode-indexer`, `r667-host-pool-partial-repair`; `INVARIANTS.md` r667; `DIAGNOSTIC.md` / `ENVIRONMENT.md`
+§71; `benchmarks/2026-12-27-nemochonk-decode-promotion.md`; `archive/work/nemochonk-prefill/MEASUREMENTS.md` §30-§32;
+`WORKLOG.md` 261227.020; gates `scripts/gate-nemochonk-decode.sh` (91) and `scripts/gate-moe-devremap-partial.sh` (88,
+`pool-*` arms).
+
+## 134 (r671, release r671, block `0012`) — F16 K/V decode/verify-width sparse attention moves to the sparse tile kernel; a kernel-family switch inside the same kill switch
+
+**Claim.**  At decode/verify width (`n_tokens / k->ne[3] <= 8`) an F16 K/V pair now takes the dense `[n_kv, n_tokens]`
+top-k mask branch with `attn_n_kv_max = n_top`, so the chooser runs the F16-only sparse tile kernel over the mask's
+visible cells; the r667 `kv_rows` + compact-mask form remains the route for the other KV types (its q8_0/BF16 tile
+fallback has no sparse arm at `ncols < 16`).  The two sparse forms do not share a reduction order with each other or
+with the dense fallback, so F16 greedy text moves at a near tie; the dense mask is still materialised and stays exact
+if a dense kernel is chosen (softcap/bias/shape ineligible).  `LLAMA_NEMOCHONK_DECODE_SPARSE=0` restores the dense
+top-k mask + dense attention fallback for **every** KV type (the F16 route shares the same switch).
+
+**Rule.**  The F16 decode route is a `family-switch` row (`r671-nemochonk-decode-sparse-f16`) beside the q8_0 row
+(`r667-nemochonk-decode-sparse`), default ON with the existing `LLAMA_NEMOCHONK_DECODE_SPARSE=0` kill switch; a
+near-tie text difference is permitted and the absolute limits plus the pinned anchors and gate 91 F16 census arms
+remain the hard checks.  Non-F16 KV types keep their r667 path unchanged.
+
+**Numbers.**  F16 decode-width point (`gate-prefill-logits.sh --record --ab "LLAMA_NEMOCHONK_DECODE_SPARSE=0"` on
+NemoChonk Q8_K_XL, `--kv f16 --ctx 4096 --chunks 1 --ub 1 --extra "-ncmoe 40 -lme mirror"`, 4096 scored tokens, `n_kv`
+grows past `top_k = 2048` so the branch is reached): base PPL **7.2074**, candidate mean KLD **0.000054** / same-top-p
+**99.805 %** -- inside the absolute 0.005 / 98.0 % limits.  There is no §46 same-kernel ubatch control at `ub = 1`
+(every ubatch is one token), so the point is recorded against the absolute limits beside the q8_0 sibling
+(`r667-nemochonk-decode-sparse`: 0.000509 / 98.876 %; base PPL 7.2156).  F16 8K pinned text (`-n 20`, no
+`-lv`): default **`110 chars sha=c9756d944848`**, nospares **`105 chars sha=6dc6594e5d70`** (the switch reaches F16
+arithmetic); existing q8_0 anchors (`6ef84c3c8334`, `c9756d944848`, `271c568b23d5`, `efaa7f631349` vs `09e9ab7224e3`)
+are unchanged.  Throughput A/B on 2x R9700 F16 KV, NemoChonk UD-Q4_K_XL (`-sm tensor -c 262144 -np 4 -kvu -ub 1024`,
+MTP-3, greedy, `ROCBLAS_USE_HIPBLASLT=0`, fresh server): 32K/131K/261K ms/step **23.23 -> 22.35**, **27.90 -> 25.20**,
+**32.12 -> 27.62**; plain 32K/131K **14.08 -> 13.17**, **14.59 -> 14.23** ms/token.
+
+**Record.**  `scripts/numeric-defaults.tsv` row `r671-nemochonk-decode-sparse-f16`; `INVARIANTS.md` r671;
+`DIAGNOSTIC.md` / `ENVIRONMENT.md` §71; `benchmarks/2026-12-27-pr672-nemochonk-f16-sparse-decode.md`;
+`WORKLOG.md` 261227.028; gate 91 `scripts/gate-nemochonk-decode.sh` (F16 8K anchors + sparse-FA census arms);
+`archive/work/pr-672-nemochonk-f16-sparse-decode-r665/` with `RESOLUTION.md`.
+
+## 135 (r672, release r672, block `0006`) -- RDNA4 dense NVFP4 on MMB is a default-on BF16/WMMA numeric exception (maintainer-approved); RDNA3/3.5 stay opt-in
+
+**Claim.**  `mmb_wtype_mask()` / `mmb_dense_tmask()` admit NVFP4 to the RDNA4 masks through `mmb_nvfp4_rdna4()`
+(default ON, `GGML_CUDA_MMB_NVFP4=0` restores MMQ).  The MMB dense tile computes with BF16 activations where the
+stock MMQ path it replaces uses q8_1, so this is a **numeric exception** (its own arithmetic), not an exact or
+family-switch arm.  It is also the recorded **cross-arch exception**: default ON on RDNA4 while the generic dense
+NVFP4 path stays opt-in on RDNA3/RDNA3_5 via `GGML_CUDA_MMB_DENSE=1` / `GGML_CUDA_MMB_DENSE_TYPES=nvfp4`.  The
+maintainer approved promotion and default ON on 2026-12-27 with the measured points inside the 0.005 KLD / 98.0 %
+same-top-p limits (register row `r672-rdna4-dense-nvfp4`).  The routed MMB path stays RDNA3-only, so NVFP4
+`MUL_MAT_ID` experts remain on MMQ; other architectures are unchanged.
+
+**Numbers.**  `gate-prefill-logits.sh --record --ab "GGML_CUDA_MMB_NVFP4=0"` on `Qwen3.8-27B-NVFP4-Q8_0`, `--ctx 2048
+--chunks 6 --pin ROCBLAS_USE_HIPBLASLT=0`: base PPL **5.4749**, candidate PPL **5.4758**, mean KLD **0.000960** /
+same-top-p **98.990 %** PASS.  The contributor's r662 QAD switch-on/off point was **0.000440 / 99.299 %** (their
+table).  Canonical Q8_0 gate **0.000000 / 100.000 %**; greedy anchor default == switch off (`110 chars
+sha=da2e2d192e21`).  Performance on 1x R9700, `llama-bench -fa on -r 3`, two interleaved rounds:
+pp512/pp2048 +3.7/+3.5 % at ub 512 and +4.2/+9.6 % at ub 2048, tg64 flat (contributor's QAD table +4.1..+10.5 %).
+
+**Rule.**  Keep `GGML_CUDA_MMB_NVFP4=0` as the kill switch and `r672-rdna4-dense-nvfp4` as the register row; any
+change to the RDNA4 NVFP4 mask, the BF16 dense activation precision, or the routed-predicate gate requires the
+prefill-logit A/B point above (and `test-backend-ops -o MUL_MAT`).  Do not extend the default-on exception to
+RDNA3/RDNA3_5 without a new recorded decision and their own reaching point.
+
+**Record.**  `scripts/numeric-defaults.tsv` row `r672-rdna4-dense-nvfp4`; `INVARIANTS.md` r672;
+`DIAGNOSTIC.md` §10.3; `benchmarks/2026-12-27-pr673-mmb-nvfp4-dense-rdna4.md`; `WORKLOG.md` 261227.030;
+`archive/work/pr-673-mmb-nvfp4-dense-rdna4-r665/` with `RESOLUTION.md`; `patches/README.md` 261227.030.
+
+## 136 (r674, release r674, block `0011`) -- the Muse Glimmer sandwich-norms fusion is exact on RDNA3_0/RDNA4 and arch-gated off on RDNA3_5
+
+**Claim.**  `ggml_cuda_rms_norm_post_pre_try_fuse()` (`norm.cu`, hooked into the `RMS_NORM MUL ADD` arm of
+`ggml_cuda_try_fuse()`) runs a Muse Glimmer layer's `RMS_NORM MUL ADD` post norm + residual and the next
+`RMS_NORM MUL` input norm with its Q8_1 rows as ONE `rms_norm_post_pre_f32` launch for 1..8 rows and
+1024 <= ncols <= 8192 (`ncols % Q8_1 == 0`).  Each half repeats the code of the launch it replaces
+(`rms_norm_f32` scalar wide path and `rms_norm_q8_1_f32`), with `out` held in `v[k]` behind an empty asm; it matches
+after `norm_q8_1_match(i+3)` confirms the second norm really has a quantized-GEMV consumer, and carries its own
+alias rule (add may exactly alias x/r; mul2 may alias x/r freely for one row / exactly for several; never weights
+or each other).  `GGML_CUDA_FUSE_NORM_PP`: unset = on for RDNA3_0/RDNA4, `0` = off, `1` = every arch.
+
+**Rule.**  The fusion is `class=exact` on the arches it defaults on: `r674-glimmer-sandwich-norms` in
+`scripts/numeric-defaults.tsv`, proven by the exact-fallback logits point (0.000000 / 100.000 % at `--ub 1` and
+`--ub 8` on gfx1201, and **-0.000000 / 100.000 %** at ub8 on gfx1100).  RDNA3_5 is NOT default-on: forced `=1`
+measured **-0.000002 / 100.000 %** at ub8 there, a last-bit contraction difference, so it stays off as shipped by the
+contributor (the same per-arch rule as §117).  A future change to the matcher shape, alias rule, or the scalar
+launch arithmetic it duplicates owes the exact-fallback point again; the census (`GGML_CUDA_FUSE_NORM_PP_CENSUS=1`)
+is the non-vacuity oracle because a bit-identical fusion that never fires reads the same text.
+
+**Numbers.**  Glimmer 1.5 30B UD-Q4_K_XL, 1x R9700, `llama-bench -p 0 -n 128 -fa 1 -r 5`, interleaved default vs
+`GGML_CUDA_FUSE_NORM_PP=0`: **36.85 / 36.87 vs 36.01 / 36.00 t/s (+2.35 %)**; gfx1100 49.08 vs 48.37 (+1.47 %).
+Census: 103 unique `NORM_PP FUSE` chains on Glimmer (2*52-1), kill switch prints 0; text identical
+(`144 chars sha=b5c2b418ada4`); width probe P=4096 ub=512 KV=q8_0 `width_purity=PASS` with identical W=1..8 arm
+hashes on/off; `RMS_NORM` 121/121 and `MUL_MAT` 3796/3796.
+
+**Record.**  `scripts/numeric-defaults.tsv` row `r674-glimmer-sandwich-norms`; `INVARIANTS.md` r674;
+`DIAGNOSTIC.md` / `ENVIRONMENT.md` §72; `benchmarks/2026-12-27-pr674-glimmer-sandwich-norms.md`;
+`WORKLOG.md` 261227.033/034; gate 92 `scripts/gate-glimmer-norms.sh`; `archive/work/pr-674-glimmer-sandwich-norms-r665/`
+with `RESOLUTION.md`.

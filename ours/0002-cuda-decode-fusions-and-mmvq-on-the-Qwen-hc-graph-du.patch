@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 8 Nov 2026 21:45:55 +0000
-Subject: [PATCH 02/25] cuda: decode fusions and mmvq on the Qwen / hc graph --
+Subject: [PATCH 02/24] cuda: decode fusions and mmvq on the Qwen / hc graph --
  dual-output mmvq leaf check, MoE gate+up+GLU over the unfilled weight copy,
  the layer-input Q8_1 carried into the routed MoE, dense GLU at the verify
  width on RDNA4, RDNA4 MoE rows per block, hc_combine_norm writes the MMQ Q8_1
@@ -186,7 +186,7 @@ index b33b8b9322..d6b53d9ae6 100644
  static inline bool ggml_cuda_bf16_src1_cache_on() {
      static const bool on = [] { const char * e = getenv("GGML_CUDA_BF16_SRC1_CACHE"); return e == nullptr || atoi(e) != 0; }();
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 6bf4b16f52..2af0bef01c 100644
+index 05fcbd1777..7f3b26af80 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 @@ -5029,6 +5029,50 @@ static int ggml_cuda_try_fuse_hc_weights(ggml_backend_cuda_context * cuda_ctx, g
@@ -340,7 +340,7 @@ index 6bf4b16f52..2af0bef01c 100644
                  // the kernel reads, so it may only be applied when those are the graph's own (the per-op chain
                  // applies it with the raw ids from its outer call).  A per-tensor scale has no such coupling (#405).
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index a4e5ec29ea..80121df7c3 100644
+index 37717b9e02..2cd2d5362b 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -12652,6 +12652,8 @@ static bool ggml_cuda_graph_is_multi_token(const ggml_cgraph * cgraph) {

@@ -24,6 +24,91 @@ gamut; the **v1** record (curl + `/completion`) is preserved for history.
 > clean-apply build; depth-16384 3-GPU hybrid 38.71 t/s unpinned) and the
 > benchy depth-16384 protocol in `wip/HANDOFF.md`.
 
+## 2026-12-27 — PR #674 Muse Glimmer sandwich norms fused into one launch (r674)
+
+**`WORKLOG.md` 261227.033** + [`2026-12-27-pr674-glimmer-sandwich-norms.md`](2026-12-27-pr674-glimmer-sandwich-norms.md) —
+contributor PR #674 (`@briansp2020`, co-author) folded into block `0011`: `rms_norm_post_pre_f32` /
+`ggml_cuda_rms_norm_post_pre_try_fuse()` runs Muse Glimmer's `RMS_NORM MUL ADD` post norm + residual and the next
+`RMS_NORM MUL` with its Q8_1 rows as one launch for 1..8 rows, bit-identical on RDNA3_0/RDNA4 (`GGML_CUDA_FUSE_NORM_PP`:
+unset = on for RDNA3_0/RDNA4, `0` off, `1` every arch; `GGML_CUDA_FUSE_NORM_PP_CENSUS=1`).  Glimmer 1.5 30B
+UD-Q4_K_XL 1x R9700 interleaved on/off: **36.85/36.87 vs 36.01/36.00 t/s (+2.35 %)**, gfx1100 49.08 vs 48.37 (+1.47 %);
+103 fused chains; KLD **0.000000 / 100.000 %** at ub1+ub8 on gfx1201 and ub8 on gfx1100; width probe identical;
+RDNA3_5 stays off (forced `=1` -0.000002 / 100.000 %); gate 92 `scripts/gate-glimmer-norms.sh` PASS.
+
+## 2026-12-27 — issue #676 pinned split-after-down on cache-off and the 16 GiB recommendation (r673)
+
+**`WORKLOG.md` 261227.031** + [`2026-12-27-issue676-pinned-split-lowmem.md`](2026-12-27-issue676-pinned-split-lowmem.md) —
+GitHub issue #676 (`@zbldr`, gfx1101 RX 7800 XT 16 GiB, `-ncmoe 8 --host-experts pinned`, upstream ClassLRU via a
+reporter arg toggle) bisected a regression to r664.  The r664 `ffn_down`-name split merges gate+up into one larger
+split set on Qwen4/Flash-Next (`n_ff < n_embd`: Swift tables are down 110 MiB, gate/up 66 MiB each; old `ne0>ne1`
+matched gate/up and missed down).  r673 keeps the name rule with the delivery cache active and closes a split after
+every routed host-weight op again on the cache-off (streamed) path; pool-backed skip unchanged.  Exact Swift model,
+gfx1100 16 GiB emulated: ClassLRU split 8->24 tables, cold 3977-token pp 1618-1631 -> 1654-1663 t/s, hit-571 pp
+1027-1041 -> 1043-1056; the reporter's 17 % gfx1101 delta did not reproduce here (gfx1201 split arms within 1 %);
+text identical `79 chars sha=8dbb49155be7`, NemoChonk anchor `117 chars sha=77e8cc853f26`.  Delivery arena beats
+ClassLRU on this low-memory shape: explicit 1536 173.28 vs 173.74 sustained gen, auto arena (drop
+`--moe-cache-mib`, 1854 MiB) 175.04, and auto + `--spec-draft-mtp-vocab auto` **180.82 (+4.1 %)** with ~3-4 %
+higher prefill.
+
+## 2026-12-27 — PR #673 RDNA4 dense NVFP4 on MMB default ON (r672)
+
+**`WORKLOG.md` 261227.030** + [`2026-12-27-pr673-mmb-nvfp4-dense-rdna4.md`](2026-12-27-pr673-mmb-nvfp4-dense-rdna4.md) —
+contributor PR #673 (`@briansp2020`, `register`) folded into block `0006`: NVFP4 joins the RDNA4 MMB weight-type
+and dense masks via `mmb_nvfp4_rdna4()`, default ON (`GGML_CUDA_MMB_NVFP4=0` restores MMQ), routed `MUL_MAT_ID`
+stays on MMQ and gfx11 masks are unchanged.  The arm is a BF16/WMMA numeric exception default ON on RDNA4 while
+opt-in on RDNA3/3.5 (maintainer-approved recorded cross-arch exception `r672-rdna4-dense-nvfp4`).  Qwen3.8-27B-NVFP4-Q8_0
+1x R9700 A/B: pp512/pp2048 **+3.7/+3.5 %** at ub 512 and **+4.2/+9.6 %** at ub 2048, decode flat; numeric point
+**0.000960 / 98.990 %** (base PPL 5.4749), canonical Q8_0 gate **0.000000 / 100.000 %**; `test-backend-ops -o
+MUL_MAT` 3796/3796; validate-set, coherence, cross-arch builds and release gates clean.
+
+## 2026-12-27 — PR #672 F16 KV decode/verify-width sparse attention uses the sparse tile kernel (r671)
+
+**`WORKLOG.md` 261227.028** + [`2026-12-27-pr672-nemochonk-f16-sparse-decode.md`](2026-12-27-pr672-nemochonk-f16-sparse-decode.md) —
+contributor PR #672 (`@briansp2020`, `register`) adapted into block `0012`: F16 K/V at decode/verify width
+(`n_tokens / k->ne[3] <= 8`) takes the dense top-k mask branch with `attn_n_kv_max = n_top`, selecting the F16-only
+sparse tile kernel; non-F16 KV types keep the r667 `kv_rows` form and `LLAMA_NEMOCHONK_DECODE_SPARSE=0` still
+restores the dense fallback for every type.  2x R9700 F16 KV A/B vs the r670 default (NemoChonk UD-Q4_K_XL, MTP-3):
+ms/step 32K/131K/261K **23.23 -> 22.35**, **27.90 -> 25.20**, **32.12 -> 27.62**; plain 32K/131K **14.08 -> 13.17**,
+**14.59 -> 14.23** ms/token.  F16 numeric point `r671-nemochonk-decode-sparse-f16` **0.000054 / 99.805 %** (base PPL
+7.2074); gate 91 gains F16 anchors (`c9756d944848` default vs `6dc6594e5d70` nospares) and decode-width sparse-FA
+census arms; canonical prefill-logit gate, coherence and cross-arch builds clean.
+
+## 2026-12-27 — PR #671 unified-KV scattered compaction reads cells in windows (r670)
+
+**`WORKLOG.md` 261227.025** + [`2026-12-27-pr671-kv-park-windowed-reads.md`](2026-12-27-pr671-kv-park-windowed-reads.md) —
+contributor PR #671 (`@briansp2020`, `register`) folded into block `0012`: `cells_move()` no longer falls back to
+one synchronous read per consecutive run when the coalesced range exceeds `2 * n`; gaps up to 256 cells are read
+through and windows span at most `max(n, 4096)` cells (host buffer sized by the largest window; write side
+unchanged).  Local 2-GPU tensor 4B (4 interleaved slots then solo): 400 tokens 0.70 -> 0.30 s; 1,000 tokens
+1.45 -> 0.43 s; the contributor's Flash-Next 2x R9700 table is 4,000 tokens 6.38 -> 1.83 s (compaction 4.36 ->
+0.04 s).  No arithmetic change; `gate-park-idle-slots.sh`, `gate-ckpt-reuse.sh`, `gate-state-pipe.sh` and the
+canonical prefill-logit gate PASS; coherence and cross-arch builds clean.
+
+## 2026-12-27 — host-expert coverage: cgroup-aware loader figure, visible verdict, `/props`, `-lme` guard (r666)
+
+**`WORKLOG.md` 261227.017** + [`2026-12-27-host-expert-coverage-cgroup.md`](2026-12-27-host-expert-coverage-cgroup.md) —
+the 56 GiB cgroup rig (`archive/work/bench-56gb/run.sh`) now sizes the loader from **55.7-55.9 GiB** instead of the host's
+~78 GiB (`host_experts_available_bytes` and `pool_available_ram_bytes` walk cgroup v2 ancestors); the RESOLVED
+pool WARN leads with `MIRROR` / `NEAR-MIRROR` / `COMPLEMENT` + coverage + `fills: buffered`/`O_DIRECT` and is
+exposed in `/props` as `host_experts`; an explicit `-lme N` WARN names the set size, byte coverage, mirror value
+and available memory (`-lme 52` -> set 46.84 GiB, 100.0 %, `-lme 47`, 55.9 GiB available).  **Finding:** with the
+shipped `MOE_HOST_LIMIT_FRAC=80`, 80 % of 55.8 GiB is 44.6 GiB < the 46.84 GiB set, so `-lme auto` still lands
+partial (95.3 %, `COMPLEMENT 488/512`); a mirror needs `MOE_HOST_LIMIT_FRAC>=86` or `-lme 47`/`mirror`.
+`validate-set.sh` PASS; gate 21 `gate-host-pool.sh` 64/64 (`83d058e8af9c`); `gate-host-read-transport.sh` 33/33
+(`bcff534f778e`); `check-shlib-symbols.sh` 16/16; all build rc 0.
+
+## 2026-12-27 — NemoChonk decode-width fused indexer + sparse attention and the covering host-pool partial repair (r667)
+
+**`WORKLOG.md` 261227.020** + [`2026-12-27-nemochonk-decode-promotion.md`](2026-12-27-nemochonk-decode-promotion.md) —
+two default-on promotions from `archive/work/nemochonk-prefill/` in existing blocks (`0008`/`0010`/`0012`):
+`MOE_HOST_POOL_PARTIAL_REPAIR` (partial covering host pools take the sub-mirror current-routing repair path; exact,
+-0.000000 / 100.000 % vs `=0`, NemoChonk UD-Q4_K_XL short MTP-3 79.3 vs 73.4 t/s) and
+`LLAMA_NEMOCHONK_DECODE_INDEXER` / `LLAMA_NEMOCHONK_DECODE_SPARSE` (decode-width warp-cooperative fused indexer,
+exact 0.000000 / 100.000 % at a ub=1 decode-width point; `n_tokens <= 8` routed through the `kv_rows` + compact-mask
+sparse attention form, family switch 0.000509 / 98.876 %, 131K `n=512` pinned 57.2 vs 51.8 t/s plain and 63.4 vs
+52.3 MTP-3).  Anchors 8K `c9756d944848` / `77e8cc853f26`, short `6ef84c3c8334` / `bf979aeb58c4`, 131K `n=64`
+`271c568b23d5`; gates `gate-moe-devremap-partial.sh` (88, `pool-*` arms) and `gate-nemochonk-decode.sh` (91).
+
 ## 2026-12-27 — PR #670 restored prompt kept in the prompt cache is the last to be evicted (r665)
 
 **`WORKLOG.md` 261227.013** + [`2026-12-27-pr670-prompt-cache-keep-last.md`](2026-12-27-pr670-prompt-cache-keep-last.md) —

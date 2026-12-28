@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 20:41:03 +0000
-Subject: [PATCH 04/25] server / llama: checkpoint and state copies --
+Subject: [PATCH 04/24] server / llama: checkpoint and state copies --
  verify-shape checkpoint tail, ubatch data block reuse, state copies in rounds
 
 * server: checkpoint tail with the verify shape (LLAMA_CKPT_TAIL_OUTPUTS)
@@ -161,10 +161,10 @@ index a9f6a37014..e79fdd548f 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index c3e34f8c36..6e71af998b 100644
+index a0584b933e..6604a1a051 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -6764,6 +6764,57 @@ static bool llama_state_async_enabled(size_t total) {
+@@ -6786,6 +6786,57 @@ static bool llama_state_async_enabled(size_t total) {
      return total <= max_bytes || llama_state_banded_enabled();
  }
  
@@ -222,7 +222,7 @@ index c3e34f8c36..6e71af998b 100644
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
  // pinned regions and the device copies back to back, so a 112.6 MiB recurrent checkpoint paid ~5.3 ms of
  // memcpy plus ~6.4 ms of device copies per restore (and 5.7 + 6.3 per save) serially.  The pieces are cut into
-@@ -7554,6 +7605,25 @@ public:
+@@ -7576,6 +7627,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -248,7 +248,7 @@ index c3e34f8c36..6e71af998b 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -7869,6 +7939,25 @@ public:
+@@ -7891,6 +7961,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -287,10 +287,10 @@ index dd0e8d8dd1..d90944a514 100644
  #include <vector>
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 6e4f332554..f9fa7da886 100644
+index b6cfe8828d..8409685666 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -6171,6 +6171,23 @@ private:
+@@ -6175,6 +6175,23 @@ private:
                          // extract the logits only for the last token
                          batch.set_output(batch.size() - 1, true);
  

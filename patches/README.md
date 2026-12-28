@@ -53,6 +53,281 @@ tree equals `release.json.tree` on the strict path.  `beta/` is empty at r420 (t
 `archive/work/prefill-decode-arms/artifact-r382/` and is never applied — its campaign is
 `wip/prefill-decode-arms-v2/`; the Qwen4 candidate was promoted to `0301`).
 
+### 261227.031 amendment (r673, GitHub issue #676, register @zbldr): restore per-table routed host-weight splits on the cache-off path (`0019`)
+
+**What it carries.**  In `ggml_backend_sched_split_graph` (block `0019`), the r664 name-based `ffn_down` split
+alone merges gate and up into one larger split set.  Qwen4-35B-A3B and Flash-Next both have `n_ff < n_embd`
+(Swift Swift-Qwen4-35B-A3B tables are down 110 MiB, gate 66 MiB, up 66 MiB; the old `ne[0] > ne[1]` test matched
+gate/up and missed down), so on the reporter's pinned low-VRAM cache-off shape the merged split set is the wrong
+trade.  When the backend's delivery expert-cache band is 0 (cache disabled/streamed) the split pass now closes a
+split after every routed host-weight op (gate, up and down), restoring per-table splits; when the delivery cache
+is active it keeps the r664 name-based down split (measured slightly better there), and pool-backed masters still
+skip the split.  `GGML_SCHED_SPLIT_AFTER_DOWN=0` still disables all of it.  Scheduler-only, exact, no new env var,
+option, `#define`, block or numeric register row.
+
+**Measurements.**  Exact Swift model on gfx1100 with 16 GiB emulated (`gpu-ballast --leave-free 15.95`), reporter
+flags; with the reporter's upstream-ClassLRU arg toggle (`MOE_EXPERT_CACHE_MIB=0`) the split log goes 8/27 ->
+24/43 tables and cold 3977-token pp 1618-1631 -> 1654-1663 t/s, hit-571 pp 1027-1041 -> 1043-1056 t/s; the
+reporter's ~17 % gfx1101 delta did not reproduce on gfx1100/gfx1201 (gfx1201 split arms within ~1 %), so the
+mechanism is pinned and the magnitude remains theirs.  Default vs `GGML_SCHED_SPLIT_AFTER_DOWN=0` greedy text is
+identical (`79 chars sha=8dbb49155be7`, exact Swift, cache-off); NemoChonk UD-Q8_K_XL numeric row still reads
+`117 chars sha=77e8cc853f26` default vs switch off.  Delivery arena vs upstream ClassLRU on the low-memory shape:
+explicit 1536 sustained gen 173.28 vs 173.74 t/s, auto arena (drop `--moe-cache-mib`, 1854 MiB plain fallback)
+175.04, auto + `--spec-draft-mtp-vocab auto` **180.82 (+4.1 %)**; delivery prefill ~3-4 % above ClassLRU.
+Recommendation delivered to the reporter: keep `-ncmoe 8 --host-experts pinned`, drop `--moe-cache-mib 1536`
+(let the delivery arena auto-size) and add `--spec-draft-mtp-vocab auto`; no upstream-mixed support is added.
+
+**Placement and validation.**  Block `0019` only (commit message carries the r673 note); no block added, renumbered
+or retired.  `scripts/validate-set.sh` PASS (strict 21/21 fresh-tarball apply, tree match, whitespace OK, closure
+17 within ratchet 32, block syntax 73 within 76, rung 0 unexplained, hub churn 0, credit 66 handles / 257 rows / 0
+debt, numeric register 66 rows); canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %** PASS; coherence
+Qwen3.5-4B Q8_0 `111 chars sha=7e6229b260f6` on 1 GPU and 3-GPU `-sm tensor`; NemoChonk UD-Q8_K_XL 8K `117 chars
+sha=77e8cc853f26` default == switch off; `check-gen-docs.sh`, `check-credit.sh`, `check-shlib-symbols.sh` 16/16.
+Records: `WORKLOG.md` 261227.031; `INVARIANTS.md` r673;
+`benchmarks/2026-12-27-issue676-pinned-split-lowmem.md`; `CONTRIBUTORS.md` issue #676; `DIAGNOSTIC.md` §70;
+`scripts/numeric-defaults.tsv` `r656-nemochonk-split-after-down`.
+
+### 261227.030 amendment (r672, contributor PR #673, register @briansp2020): RDNA4 dense NVFP4 on MMB default ON (`GGML_CUDA_MMB_NVFP4=0` restores MMQ) (`0006`)
+
+**What it carries.**  `mmb_wtype_mask()` and `mmb_dense_tmask()` (`ggml/src/ggml-cuda/mmb.cu`, block `0006`) admit
+NVFP4 to the RDNA4 masks through `mmb_nvfp4_rdna4()`, default ON with the `GGML_CUDA_MMB_NVFP4=0` kill switch.  The
+routed MMB path stays RDNA3-only, so NVFP4 `MUL_MAT_ID` experts remain on MMQ; RDNA3/RDNA3_5 masks are unchanged
+(their generic dense NVFP4 path stays opt-in via `GGML_CUDA_MMB_DENSE[_TYPES]`).  This is a BF16/WMMA approximate
+numeric arm default ON on one arch while opt-in on another: the maintainer approved the recorded cross-arch numeric
+exception on 2026-12-27 (`r672-rdna4-dense-nvfp4`, 0.000960 mean KLD / 98.990 % same-top-p on
+Qwen3.8-27B-NVFP4-Q8_0, base PPL 5.4749; canonical Q8_0 gate 0.000000 / 100.000 %).  No new block, CLI option,
+`#define` or `TODO.md` item; block `0006`'s commit message carries the r672 note; blocks `0007`-`0300` replayed
+strictly.
+
+**Placement and records.**  Block `0006` only.  PR #673 was merged into `main` for the formal merged-PR
+acknowledgement, then folded into block `0006`; submission archived at
+`archive/work/pr-673-mmb-nvfp4-dense-rdna4-r665/` with `RESOLUTION.md`.  `CONTRIBUTORS.md` PR #673 row (`register`);
+`scripts/numeric-defaults.tsv` row `r672-rdna4-dense-nvfp4`; `DIAGNOSTIC.md` §10.3; `INVARIANTS.md` r672;
+`GREEDY-PURITY.md` §135; `benchmarks/2026-12-27-pr673-mmb-nvfp4-dense-rdna4.md`; `WORKLOG.md` 261227.030;
+patches `0000`-`0300` and `rdna-boosts-all.patch` regenerated; `release.json` derived
+(`v20-9c6a37dab-r672`, tree `61062a64c3131656829d3a5fe4930b1f434de42d`, derived tip `c401ca0d3`).
+
+**Evidence (tree `61062a64c3131656829d3a5fe4930b1f434de42d`, derived tip `c401ca0d3`, release `v20-9c6a37dab-r672`).**
+`scripts/validate-set.sh` PASS; whole-set `all` build rc 0 on gfx1201, gfx1100 (`fingon`) and gfx1151 (`halo`);
+`test-backend-ops -o MUL_MAT` **3796/3796**; NVFP4 prefill-logit A/B **0.000960 / 98.990 %** PASS (base PPL 5.4749,
+candidate PPL 5.4758); canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; greedy anchor Qwen3.8-27B
+NVFP4-Q8_0 default == `GGML_CUDA_MMB_NVFP4=0` (`110 chars sha=da2e2d192e21`); coherence Qwen3.5-4B Q8_0 `111 chars
+sha=7e6229b260f6` (1 GPU and 3-GPU `-sm tensor`), gfx1100 9B `116 chars sha=0fcee4c7c9cb`, gfx1151 4B `111 chars
+sha=7e6229b260f6`; A/B on Qwen3.8-27B-NVFP4-Q8_0 (1x R9700, `ROCBLAS_USE_HIPBLASLT=0`, `llama-bench -fa on -r 3`,
+two interleaved rounds): pp512/pp2048 +3.7/+3.5 % at ub 512 and +4.2/+9.6 % at ub 2048, tg64 flat; release gates
+`check-gen-docs.sh`, `check-credit.sh`, `check-shlib-symbols.sh` (16/16), `check-offline-tests.sh`,
+`gate-park-idle-slots.sh`, `gate-ckpt-reuse.sh`, `gate-state-pipe.sh`, `test-kv-cache`, `build-containers.sh
+--check-module --force`, `gate-optional-build.sh` SKIP; GPU journal clean.
+
+### 261227.028 amendment (r671, contributor PR #672, register @briansp2020): F16 KV decode/verify-width sparse attention uses the sparse tile kernel (`0012`)
+
+**What it carries.**  At decode/verify width (`n_tokens / k->ne[3] <= 8`) an F16 K/V pair now takes the dense
+top-k mask branch and passes `attn_n_kv_max = n_top` to the flash-attention chooser, so the F16-only sparse tile
+kernel gathers the visible cells instead of scanning the whole cache.  The r667 `kv_rows` + compact-mask path stays
+for the other KV types (its q8_0/BF16 tile fallback has no sparse kernel at `ncols < 16`), and
+`LLAMA_NEMOCHONK_DECODE_SPARSE=0` still restores the dense top-k mask + dense attention fallback for **every** KV
+type.  The mask stays exact if a dense kernel is chosen (softcap/bias/shape ineligible).  Integration note: the
+contributor's original 5-line patch was cut against r665 and landed in the r670 `DECODE_SPARSE=0` fallback branch
+(r667 had already promoted decode-width sparse attention); the idea was adapted onto the current graph structure,
+where an A/B showed it faster than `kv_rows` on F16 at every measured depth.  No new block, env var, CLI option,
+`#define` or `TODO.md` item; the existing `LLAMA_NEMOCHONK_DECODE_SPARSE` kill switch and `family-switch` register
+gain the F16 sibling row `r671-nemochonk-decode-sparse-f16`.  Block `0012`'s commit message carries the r671 note;
+blocks `0013`-`0300` replayed strictly.
+
+**Placement and records.**  Block `0012` only.  PR #672 was merged into `main` for the formal merged-PR
+acknowledgement, then folded into block `0012`; submission archived at
+`archive/work/pr-672-nemochonk-f16-sparse-decode-r665/` with `RESOLUTION.md`.  `CONTRIBUTORS.md` PR #672 row
+(`register`); `patches/0012`..`0300` and `rdna-boosts-all.patch` regenerated; `release.json` derived
+(`v20-9c6a37dab-r671`, tree `8b4ac82239faef45f4552023ac3dd6e746aa4314`, derived tip `74c351302`).
+
+**Evidence (tree `8b4ac82239faef45f4552023ac3dd6e746aa4314`, derived tip `74c351302`, release `v20-9c6a37dab-r671`).**
+`scripts/validate-set.sh` PASS (strict 21/21 fresh-tarball apply, tree match, whitespace check 15, closure 17 within
+ratchet 32, block syntax 73 within 76, rung 0 unexplained, hub churn 0, credit 66 handles / 255 rows / 0 debt,
+numeric register 65 rows); whole-set `all` build rc 0 on gfx1201, gfx1100 (`fingon`) and gfx1151 (`halo`), strict
+21/21 apply on both remote boxes; `gate-nemochonk-decode.sh` (gate 91, F16 arms added) PASS (33 checks: F16 8K
+default `c9756d944848` vs nospares `6dc6594e5d70`, decode-width sparse-FA census present by default and absent
+under `=0`); `gate-park-idle-slots.sh`, `gate-ckpt-reuse.sh`, `gate-state-pipe.sh`, canonical
+`gate-prefill-logits.sh` (**0.000000 / 100.000 %**, Qwen3.8-27B Q8_0, journal clean), coherence Qwen3.5-4B Q8_0
+`111 chars sha=7e6229b260f6` (1 GPU and 3-GPU tensor), gfx1100 9B `116 chars sha=0fcee4c7c9cb`, gfx1151 4B
+`111 chars sha=7e6229b260f6`, `test-kv-cache` rc 0 on all three, `check-offline-tests.sh` PASS (4
+environment-exempt), `check-gen-docs.sh`, `check-shlib-symbols.sh` 16/16, Windows lints and
+`build-containers.sh --check-module --force` (11 image arches) PASS.  F16 numeric point: base PPL 7.2074,
+candidate **0.000054 / 99.805 %** PASS (`r671-nemochonk-decode-sparse-f16`, `GREEDY-PURITY.md` §134).  A/B on 2x
+R9700 F16 KV, NemoChonk UD-Q4_K_XL: MTP-3 32K/131K/261K ms/step 23.23->22.35, 27.90->25.20, 32.12->27.62; plain
+32K/131K 14.08->13.17, 14.59->14.23 ms/token.
+
+### 261227.025 amendment (r670, contributor PR #671, register @briansp2020): unified-KV scattered compaction reads cells in windows (`0012`)
+
+**What it carries.**  `llama_kv_cache::cells_move()` (`src/llama-kv-park.cpp`, block `0012`) no longer falls back to
+one synchronous read per run of consecutive cells when the coalesced range exceeds `2 * n` rows.  Gaps up to 256
+cells are always read through, and the read is split into windows of at most `max(n, 4096)` cells; each window is
+read into one host buffer, the moved rows are reordered into `buf_dst`, and each tensor is written once (unchanged
+write side).  The read buffer is sized by the largest window and allocated before any write.  Integration polish:
+`max_rows` / `n_read` are `size_t`, the window span uses `size_t` arithmetic, and the comment states the real
+`max(n, 4096)` bound.  No new block, env var, CLI option, `#define`, numeric register row or `TODO.md` change; no
+arithmetic change.  Block `0012`'s commit message carries the r670 note; blocks `0013`-`0300` replayed strictly.
+
+**Placement and records.**  Block `0012` only.  PR #671 was merged into `main` for the formal merged-PR
+acknowledgement, then folded into block `0012`; submission archived at
+`archive/work/pr-671-kv-park-windowed-reads-r665/` with `RESOLUTION.md`.  `CONTRIBUTORS.md` PR #671 row
+(`register`); `patches/0012`..`0300` and `rdna-boosts-all.patch` regenerated; `release.json` derived
+(`v20-9c6a37dab-r670`, tree `f415707fb23657526116e97435e3bfabcad4edc9`, derived tip `c71283b2f`).
+
+**Evidence (tree `f415707fb23657526116e97435e3bfabcad4edc9`, derived tip `c71283b2f`, release `v20-9c6a37dab-r670`).**
+`scripts/validate-set.sh` PASS (strict 21/21 fresh-tarball apply, tree match, whitespace check 15, closure 17 within
+ratchet 32, block syntax 73 within 76, rung 0 unexplained, hub churn 0, credit 66 handles / 254 rows / 0 debt,
+numeric register 64 rows); whole-set `all` build rc 0 on gfx1201, gfx1100 (`fingon`) and gfx1151 (`halo`), strict
+21/21 apply on both remote boxes; `gate-park-idle-slots.sh` PASS (3-GPU tensor default: 8 park / 6 unpark,
+post-concurrency compaction traced, E == lazyoff, journal clean); `gate-ckpt-reuse.sh` PASS (3 restored kept, 5 vs 8
+created, A1-A4 identical); `gate-state-pipe.sh` PASS (7 arms, 5/5 cycles identical, banded 28); canonical
+`gate-prefill-logits.sh` **0.000000 / 100.000 %** (Qwen3.8-27B Q8_0, journal clean); coherence Qwen3.5-4B Q8_0
+`111 chars sha=7e6229b260f6` (1 GPU and 3-GPU tensor), gfx1100 9B `116 chars sha=0fcee4c7c9cb`, gfx1151 4B
+`111 chars sha=7e6229b260f6`; `test-kv-cache` rc 0 on all three; `check-offline-tests.sh` PASS (4
+environment-exempt), `check-gen-docs.sh`, `check-shlib-symbols.sh` 16/16, `check-windows-paths.sh`,
+`check-windows-portability.sh`, `build-containers.sh --check-module --force` (11 image arches) PASS.  Local
+scattered-compaction A/B (Qwen3.5-4B Q8_0, 2-GPU tensor, 4 interleaved slots then solo turn): 400 tokens
+0.70 -> 0.30 s; 1,000 tokens 1.45 -> 0.43 s; turn 2 (already compact) 0.16-0.17 s on both.
+
+### 261227.024 amendment (r669, GitHub issue #675, register @DanoPTT): the dense exact k-quant INT8-WMMA arm is declined on RDNA4 (`0006`)
+
+**What it carries.**  `mmb_kquant_i8_supported_mm` (`ggml/src/ggml-cuda/mmb.cu`, block `0006`) admits
+`GGML_CUDA_CC_IS_RDNA3(cc)` only again (RDNA3_0/RDNA3_5).  The r655 scope extension to `GGML_CUDA_CC_IS_RDNA4(cc)`
+is removed: on gfx1201 the arm measured slower than the stock MMQ path it replaces for all three types at every
+tested width (pure Q4_K -0.5..-3.7 %, pure Q5_K -0.3..-3.4 %, pure Q6_K -4.1..-6.1 %; the reporter's
+Qwen3.8-27B UD-Q5_K_XL model -1.9..-5.0 %, matching the reported -1.2..-5.6 %).  RDNA4 keeps its own stock MMQ
+route (and hipBLASLt at the large-T Q4_K/Q6_K route where `ggml_cuda_should_use_mmq()` already returns false);
+RDNA3_0/RDNA3_5 keep the exact arm, its `should_use_mmq()` cutoffs and the `GGML_CUDA_MMB_KQUANT_I8=0` kill
+switch (inert on gfx12).  No arithmetic change, no new env var, option, block or TODO item.
+
+**Placement / re-cut.**  Block `0006` only (its commit message carries the r669 note); blocks `0007`-`0300`
+replayed strictly; no block added, renumbered or retired; closure/syntax/hub churn unchanged; the two stale
+`r655-mmb-kquant-rdna4-*` rows are removed from `scripts/numeric-defaults.tsv` (the register's gfx11/RDNA3.5
+rows remain).
+
+**Evidence (tree `b513fe42506b616a427d84fe894acca3ff54571a`, derived tip `d7fc204cc`, release
+`v20-9c6a37dab-r669`).**  Full table in `benchmarks/2026-12-27-issue675-rdna4-kquant-i8.md`: gfx1201,
+`ROCBLAS_USE_HIPBLASLT=0`, `llama-bench -ub 512` (r=3, both orders): pre-fix default vs `KQUANT_I8=0` pure Q6_K
+pp512/pp2048 1117.90/1070.84 vs 1173.97/1119.07 (-4.8/-4.3 %), UD-Q5_K_XL 1222.85/1192.22 vs 1287.64/1228.01
+(-5.0/-2.9 %); post-fix default == off within ±0.5 % on pure Q4_K/Q5_K, Q6_K and UD-Q5_K_XL, and the gfx1201
+`GGML_CUDA_MMB_LOG=1` arm prints zero `MMB_KQUANT` lines.  Records: `WORKLOG.md` 261227.024; `INVARIANTS.md`
+r669; `CONTRIBUTORS.md` issue #675; `ENVIRONMENT.md` §10.10; `DIAGNOSTIC.md` §10.11.
+
+### 261227.022 amendment (r668, `wip/mtp-vocab-oracle` Phase 2): `--spec-draft-mtp-vocab auto`, model-derived resolution and `--fit`/slab subset charge (`0012` + `0013` + `0014` + `0017` + `0019`)
+
+**What it carries.**  `--spec-draft-mtp-vocab` accepts `auto` alongside `0` (off, unchanged and still the
+default when the option is omitted) and explicit `N` (still wins for A/B, bisection and compatibility).  `auto`
+is a model-derived resolution, not a magic integer:
+
+* **`src/llama-mtp-vocab-plan.h` (block `0012`).**  The r623 planner gets the model-free auto helpers
+  (`llama_mtp_vocab_build_token_stats`, `llama_mtp_vocab_counts_for_n_keep`,
+  `llama_mtp_vocab_auto_choose`): one pass over the vocabulary classifies the same control/user-defined,
+  byte/single-byte, ASCII/Latin, CJK, other and UNUSED buckets; the candidate grid is multiples of 8192 above
+  65,536 head rows (else head_rows/32, at most 64 entries); a candidate is picked only when
+  `N * n_devices < head_rows` **and** the selected-row limits `n_sel < head_rows` / `n_sel * n_devices <
+  head_rows` hold and the calibrated coverage floors clear (ASCII/Latin 30 %, CJK 75 % in balanced mode;
+  other-only vocabularies 75 %; the legacy prefix arm when `LLAMA_MTP_VOCAB_BALANCED=0` applies the ASCII
+  floor only).  It returns the smallest feasible N, or 0 for no subset.
+* **`src/llama-model.{h,cpp}`, `src/llama-context.cpp`, `src/llama-ext.h` (block `0012`).**
+  `llama_model::n_devices_split()` returns the physical device count the model is split across: for
+  `-sm tensor`/`relaxed-tensor` the Meta wrapper's children (`ggml_backend_meta_dev_n_devs`, because
+  `model.devices.size()` and `llama_model_n_devices()` are 1 there), otherwise `model.devices.size()`, and 1
+  for CPU-only.  `mtp_draft_vocab_auto_resolve()` applies the same arch / nextn / shared-head / merge-order
+  guards as the builder, refuses `auto` on `gemma4`/`gemma4-assistant` (recorded cuts below ~245760 halve
+  draft acceptance and 245760 saves nothing; explicit N still overrides), resolves the untrimmed head with
+  the planner above, and on a `d2t`-trimmed head
+  evaluates the mapped prefix as a draft-row count (width, ASCII/other coverage and the mapped-id merge-rank
+  check) before accepting it.  `mtp_draft_vocab_estimate()` (C API
+  `llama_model_mtp_draft_vocab_estimate`/`llama_model_n_devices_split`) computes the non-allocating subset
+  space estimate for `--fit`: `n_sel * (row_bytes + 8)` (head copy plus the I64 id table), mirrored on every
+  Meta child under a tensor split or one copy otherwise; a `no_alloc` fit probe cannot read the mapped
+  `d2t` table so auto there charges the width-bounded worst case.  The MTP context ctor logs the `-lv 4` auto
+  census (`mtp_draft_vocab auto -> N (...)` / `auto -> no subset (reason); leaving the file's d2t trim|the
+  full vocabulary`) and keeps the three-way arm line.  Explicit `N` wins, `0` is unchanged, and no paying
+  candidate leaves the file's `d2t` trim / full vocabulary in charge.
+* **`common/fit.{h,cpp}`, `common/common.cpp` (block `0014`).**  `common_fit_extra_model` gains
+  `subset_bytes`: `common_mtp_vocab_subset_for()` loads a `no_alloc` probe of the draft/target GGUF when the
+  option is non-zero, calls the estimate above and charges the total to `--fit`'s extra-model estimate (both
+  its measured path and the derived-reserve fallback) and the per-device copy to the slab's draft reserve, so
+  the subset (255 MiB head + 0.75 MiB ids at N=98304 on the 4B, 2 x 205 MiB total across 2 tensor devices on
+  Qwen4-35B-A3B Q8_0) no longer comes out of the outside cushion.  No new env var: `LLAMA_ARG_SPEC_DRAFT_MTP_VOCAB`
+  already carries the value.  `tests/test-arg-parser.cpp` covers `0`/`N`/`auto`/invalid parsing.
+* **`tests/test-mtp-vocab-plan.cpp` (block `0013`).**  Model-free auto oracle on the 248,320-token Qwen
+  bucket shape: **98304** at 1 and 2 devices, **0** at 3 (width/coverage rejected), **49152** in the legacy
+  arm, 0 for a 256-row head, and the balanced counts agreeing with the planner.
+* **`common/arg.cpp` (block `0017`) and `tools/{cli,server}/README.md` (block `0019`).**  Help/parse
+  accepts `N|auto` (string callback, `is_autoy` -> sentinel `-1`), documents the resolution policy and the
+  fit charge; generated docs regenerated (`tools/completion/README.md` unchanged).
+
+**Placement.**  No block added, renumbered or retired; no new env var, define or `TODO` item.  `0012` carries
+the planner/model/context/header lines, `0013` the planner test, `0014` the fit/slab charge and arg-parser
+case, `0017` the arg surface, `0019` the regenerated docs.  `ENVIRONMENT.md` §3 and `DIAGNOSTIC.md` §3 carry
+the `auto` value, census line and kill-switch interactions.
+
+**Validation (working tree `364d7b91410a0654af02ce933303a2a29085cca6`, derived tip `47a6ff439`, r668 prepared on the released r667 tree).**
+`test-mtp-vocab-plan` OK (auto Qwen-shaped 98304/98304/0, legacy 49152), `test-arg-parser` OK,
+`test-mtp-draft-vocab -m Qwen3.5-4B-Q8_0 -ngl 99` PASS (58 rows, 0 mismatches, max |diff| 0, legacy arm too);
+`common_mtp_vocab_subset_for` / `mtp_draft_vocab_auto_resolve` census on Qwen3.5-4B Q8_0 1 device: auto ->
+98304 (ascii 49009/140071 35.0 %, cjk 44106/55571 79.4 %), subset estimate 256 MiB (0.75 MiB ids included)
+charged to fit and slab, runtime subset 255.00 MiB; 3-device `-sm tensor`: auto -> no subset (width cap 82773
+below floors), full vocabulary; Qwen4-35B-A3B Q8_0 2-device `-sm tensor` (`-c 4096`): auto -> 98304, subset
+204.00 MiB/device, estimate 205 MiB/device / 410 MiB total, runtime subset built; 3-device `-sm tensor`: auto ->
+no subset, full vocabulary; generated `d2t` fixture (32,768 rows, offset 1000): auto -> no subset, leaves the
+file's d2t trim, explicit 16384 -> runtime subset 16,384 rows mapped through d2t; legacy
+`LLAMA_MTP_VOCAB_BALANCED=0` auto -> 49152 (49,185 prefix rows); explicit 65536 and 0 keep their pre-change
+census/log lines; same-seed greedy text Qwen3.5-4B Q8_0 1 GPU `none` == `auto` == explicit `98304` ==
+`auto`+`LLAMA_MTP_VOCAB_FALLBACK=0` = **280 chars sha=7386359e5dac**; **gemma4** real files (`Gemma4/26B-A4B/Q8_0` target + `mtp-gemma-4-26B-A4B-it.gguf` assistant): tokenizer buckets ascii=162041 / cjk=20950 / other=78764 / fixed=389 (analyser decoder fixed to the forced gemma4 whitespace-escape pre-type), auto refuses (pre-guard 81920 arm: acceptance 0.55401 (159/287) vs full head 0.61338 (165/269), 2-device `-sm layer`, 256-token prose) and leaves the full vocabulary; `check-gen-docs.sh` OK,
+`check-credit.sh` OK (66 handles, 252 rows, 0 debt), `check-offline-tests.sh` **PASS** (4 environment-exempt);
+`scripts/validate-set.sh` PASS (strict 21/21, tree 364d7b91, closure 17 within ratchet 32, block syntax 73 within 76, rung 0 unexplained, hub churn 2 code headers, credit 0 debt, numeric register 66 rows); whole-set `all` build rc 0
+at the release tree; no tag, release, push or container publish performed.  Record: `WORKLOG.md` 261227.022.
+
+### 261227.017 amendment (r666, `wip/host-expert-coverage` steps 1-4 closed): cgroup-aware host-expert memory, the visible RESOLVED verdict + `/props` field, and the `-lme` budget explanation (`0016` + `0019`)
+
+**What it carries.**  Three remaining `host-expert-coverage` items, no default/kernel/text change on a box with
+no memory cgroup:
+
+* **cgroup-aware available memory (`0016`).**  `host_experts_available_bytes()` (`src/llama-expert-tier.cpp`)
+  now takes `min(MemAvailable, cgroup v2 memory.max - memory.current)`, reading `/proc/self/cgroup`'s `0::`
+  path and walking up unlimited ancestors (`memory.max` = `"max"`) so a leaf scope with a limited parent
+  still binds.  `pool_available_ram_bytes()` (`ggml/src/ggml-cuda/moe-expert-cache.cu`) uses the same
+  ancestor walk.  A cgroup v1 shape, a box with no limit, and every Windows path keep the pre-existing
+  figure; no-cgroup runs are unchanged.
+* **one visible verdict + `/props` (`0016` + `0019`).**  The RESOLVED pool WARN
+  (`pool_report_layout_once_locked`) now leads with the exact census vocabulary `MIRROR` / `NEAR-MIRROR` /
+  `COMPLEMENT`, the slot ratio and coverage, and the effective fill mode (`fills: buffered (page cache as
+  L3)` / `buffered (pread, page cache as L3)` / `O_DIRECT (page cache bypassed)`); a teardown WARN names
+  `NONE` when no pool was built.  The same verdict is a new device/llama API and `GET /props`
+  `host_experts` object (`state`, `slots`, `n_experts`, `coverage_pct`, `fill_mode`, `verdict`).
+* **explicit `-lme` guard explanation (`0016`).**  `plan_host_expert_placement()` emits one WARN for an
+  explicit `-lme N` naming the host-expert set size, the byte coverage `N` would buy, the smaller `-lme`
+  value that covers the whole set (a `MIRROR`), and the available (cgroup-aware) memory.  The parse-time
+  refusal in `common/arg.cpp` cannot know the set size; this completes the message on the loader path.
+
+**Placement.**  Block `0016` carries the pool/loader changes (`ggml/src/ggml-cuda/moe-expert-cache.{cu,h}`,
+`src/llama-expert-tier.cpp`); block `0019` carries the API/plumbing and `/props` change
+(`ggml/include/ggml-backend.h`, `ggml/src/ggml-backend-impl.h`, `ggml/src/ggml-backend.cpp`,
+`ggml/src/ggml-backend-meta.cpp`, `ggml/src/ggml-cpu/ggml-cpu.cpp`, `ggml/src/ggml-rpc/ggml-rpc.cpp`,
+`ggml/src/ggml-cuda/ggml-cuda.cu`, `src/llama-ext.h`, `src/llama-model.cpp`, `tools/server/server-context.cpp`) so
+no earlier block uses a later symbol (closure 17 unchanged) and the temporary `0300` replays cleanly.  No block
+added, renumbered or retired; no new env var, CLI option, `#define`, `TODO` item or numeric register row.
+
+**Evidence (tree `576beb2e6702cc0319e239996ce0a6bc8eeb6e52`, derived tip `fc82bdb10`, release `v20-9c6a37dab-r666`).**
+`scripts/validate-set.sh` PASS (strict 21/21, whitespace OK, closure 17 within ratchet 32, block syntax 73
+within 76, rung 0 unexplained / 0 new, hub churn 1 code header `ggml-backend.h` 34 tokens, credit 0 debt,
+numeric register 63 rows); `scripts/gate-host-pool.sh` **64/64** (new `visible` arm at `-lv 2`, verdict state/
+coverage/fill checks, `dio` `O_DIRECT`, `pin0` `NONE`; hash `83d058e8af9c`, KLD mixture 0.000000 / 100.000 %,
+GPU journal clean); `scripts/gate-host-read-transport.sh` **33/33** (verdict fill mode on `refc`/`filec`/`dioc`;
+text `bcff534f778e`); `scripts/check-shlib-symbols.sh` 16/16; whole-set `all` build rc 0.  56 GiB cgroup rig
+(`archive/work/bench-56gb/run.sh`, Flash-Next GSQ-RCO-IQ3_S 47 962.5 MiB host set): default auto reports **57 060.4 MiB
+= 55.7 GiB** available (host `MemAvailable` ~78 GiB), budget 45 648.3 MiB, `COMPLEMENT 488/512 (95.3 %)`;
+`-lme 52` prints set 46.84 GiB / 100.0 % / `-lme 47` / 55.9 GiB available and resolves `MIRROR 512/512`;
+`MOE_HOST_LIMIT_FRAC=90` resolves `NEAR-MIRROR 510/512` with a 1 024 MiB arena (the overflow-only planner left
+2 slots in VRAM).  **Finding:** with the shipped `MOE_HOST_LIMIT_FRAC=80`, 80 % of 55.8 GiB is 44.6 GiB < the
+46.84 GiB set, so `-lme auto` with the default still lands partial (95.3 %, not a mirror); a mirror needs
+`MOE_HOST_LIMIT_FRAC >= 86` or explicit `-lme 47`/`mirror`.  Server `/props` returned the `host_experts` object
+(COMPLEMENT 62/512, 12.109375 %, buffered fill) on an IQ4_NL run, and `MOE_HOST_POOL_PIN=0` printed the `NONE`
+verdict.  Records: `WORKLOG.md` 261227.017, `INVARIANTS.md` r666,
+`benchmarks/2026-12-27-host-expert-coverage-cgroup.md`, `archive/work/host-expert-coverage/`.
+
 ### 261227.013 amendment (r665, contributor PR #670, register @briansp2020): a restored prompt kept in the prompt cache is the last to be evicted (`0016`)
 
 **What it carries.**  The r666 keep path (`LLAMA_SERVER_CACHE_KEEP`, default on) kept the restored prompt-cache
@@ -321,9 +596,9 @@ faults).  Pinned 8K NemoChonk MXFP4 greedy text: default == dense reference (`SP
 (plain/MTP) `89 chars sha=d7202f8ede4d`.  Server smoke with the exact `runme` flags (2-device tensor, 131K,
 unified KV, checkpoints, cache-ram 0) healthy and clean; coherence Qwen3.5-4B `100 chars sha=1c5d32ac537d`;
 GPU journal clean.  Detail: `benchmarks/2026-12-26-r657-nemochonk-decode-fix.md`, `WORKLOG.md` 261226.026,
-`INVARIANTS.md` r657, `DIAGNOSTIC.md`/`ENVIRONMENT.md` §70, `wip/nemochonk-prefill/MEASUREMENTS.md` §25.
+`INVARIANTS.md` r657, `DIAGNOSTIC.md`/`ENVIRONMENT.md` §70, `archive/work/nemochonk-prefill/MEASUREMENTS.md` §25.
 
-### 261226.024 amendment (r656, no external contribution): NemoChonk prefill campaign subset promoted from `wip/nemochonk-prefill/` — sparse attention, filtered indexer, RDNA4 MXFP4 grouped experts, GDN/STEP 6 folds, derived kq mask and staging fixes (`0000` + `0004` + `0005` + `0006` + `0007` + `0010` + `0012` + `0016`)
+### 261226.024 amendment (r656, no external contribution): NemoChonk prefill campaign subset promoted from `archive/work/nemochonk-prefill/` — sparse attention, filtered indexer, RDNA4 MXFP4 grouped experts, GDN/STEP 6 folds, derived kq mask and staging fixes (`0000` + `0004` + `0005` + `0006` + `0007` + `0010` + `0012` + `0016`)
 
 **What it carries.**  The maintainer-approved promotion of the validated NemoChonk prefill campaign subset (STEP 1-6 bits 0-12 + the derived causal kq mask; the refuted STEP 4 bits 2/3 and STEP 5 bit 1 are NOT promoted; the campaign stays OPEN).  No new block, no renumbering, no new CLI option and no `TODO.md` change; the feature code is folded into the existing LAYER blocks by line ownership, and the promoted chain is 21 proper commits from `9c6a37dab` (final tree `a597a4b88d26eccda3db9ce0f240b45127350ee9`, derived tip `73de104ef`, release `v20-9c6a37dab-r656`):
 * **block `0000`** — shared op/interface layer: `GGML_OP_LIGHTNING_INDEXER_TOPK` in `ggml.h`, the delivery-only declarations moved to `ggml-ext.h` (`ggml_flash_attn_ext_set_sparse_topk`, `ggml_lightning_indexer_top_k`, `ggml_lightning_indexer_top_k_set_config`, `ggml_lightning_indexer_top_k_add_kq_derived` and the `GGML_FA_EXT_SRC_SPARSE_TOPK` / `GGML_IDX_TOPK_SRC_KQ_DERIVED_*` slots), `ggml.c` op/params plumbing, RPC protocol patch version 13 / assert 111, CPU dispatch entry, Meta split handler for the new op, and the `test-backend-ops` op count 111 / group mapping.
@@ -339,7 +614,7 @@ GPU journal clean.  Detail: `benchmarks/2026-12-26-r657-nemochonk-decode-fix.md`
 
 **Re-cut facts.**  `patches/FILE-SET-RETIREMENTS.tsv` gains 4 rows scoped to `v20-9c6a37dab-r655`: three `env` LOSS rows for block `0012` (`LLAMA_GRAPH_REUSE_DISABLE`, `LLAMA_KV_ROWS_DISABLE`, `LLAMA_MOE_RANDOM_ROUTING` are retained upstream base context lines, not lost) and one `file` SHRUNK row for block `0003` `ggml/src/ggml-cuda/ggml-cuda.cu` (line ownership re-derived by the re-cut, block `0003` adds 8 lines where it previously added 26, same final content).  Block closure reads 17 within ratchet 32 (8 pre-existing delivery-name inversions from line-ownership shifts: `GGML_ENV_STR` in `0000`<-`0001` x2, `sched_pipe_choose_bufs` `0000`<-`0019`, `batch_has_pos_2d` `0000`<-`0001`, `ggml_backend_dev_implements_kq_derived` `0000`<-`0013`, `ggml_backend_dev_moe_cache_preflight` `0008`<-`0013`, `ggml_cuda_low_free_warn` `0012`<-`0015`; no new NemoChonk symbol is an inversion and the ratchet is NOT raised); block syntax 73 within 76; hub-header churn OK (5 hub headers carry real code changes, declarations moved to `ggml-ext.h`).  Cross-backend consistency included: CPU reference `ggml_compute_forward_lightning_indexer_topk`, RPC protocol 13/assert 111, Meta split handler, `test-backend-ops` count/group, and `ggml-ext.h` includes in CPU/CUDA files.
 
-**Evidence (tree `a597a4b88d26eccda3db9ce0f240b45127350ee9`, derived tip `73de104ef`, release `v20-9c6a37dab-r656`).**  `scripts/validate-set.sh` PASS (strict 21/21, tree match, closure 17 within 32, block syntax 73 within 76, rung 0 unexplained / 4 allowed rows, hub churn OK, credit 0 debt, numeric register 62 rows); `check-gen-docs.sh` PASS; `check-credit.sh` PASS; `check-rung-file-sets.py` PASS; `check-block-syntax.py` 73; `check-block-closure.py` 17; `check-hub-header-churn.py` OK; `check-offline-tests.sh` PASS (see `WORKLOG.md` 261226.024 for the run record); pinned 8K greedy text `117 chars sha=77e8cc853f26`, production-default 8K `110 chars sha=c9756d944848`; 8K/32K final-token logits vs §22 dumps `mean_KLD=0.000000 same_top1=True maxabs=0.000000`; 32K prefill-logit KLD `0.000570 / 98.968 % PASS` vs r646 base; family-switch 8K gate PASS (`0.000589 / 98.852 %`, control `0.000558 / 98.999 %`); MTP 8K plain == draft-mtp `77e8cc853f26`; `test-recurrent-state-depth` PASS (`total failures = 0`); 299K pinned `sched_reserve` ROCm0 compute buffer `4420.72 MiB` (+580.8 MiB held `x_root` from the conv+front alloc deps) + ROCm_Host `491.09 MiB`, auto-cache floor `8225.3 MiB`, final arena `17502.6 MiB` > floor, prompt eval `1222.9 tok/s` vs baseline `1116.79` (+9.5 %); decode `-n 1024` `47.04/47.08 tok/s` unchanged; shipping-default `llama-bench` 32K `4588.58 ± 13.27`, 64K `3941.25`, 131K `3216.28` tok/s (single-run session sanity, consistent with §22's 4511.5 / 3976.6 / 3302.0 within run-to-run spread); all 19 promoted kill switches individually restore the anchor (exact ones `77e8cc853f26`, sparse off `08925572e725`) and the all-off census run prints zero promoted census lines; key censuses fire on the default (`conv_front_fused`, `sparse FA ... mask=0.0 MiB derived=1`, `gdn_scan_bv32`, `kkt_stage_k`, `TAIL_PREFILL`, `ffn_act_bf16`, `PREFILL_NORM`, `gdn_front_b128`, `filter_opt`, `split-after-down`, `STEP5 qkv_direct_store`, `STEP3 pass census`, `MXFP4_EXPERT tiling=tail_32_64_96_128`).  The unreachable refuted STEP 4 arms (compact-order `compact_x`/`row_map` path and fixed-tiling mode bit 16/32 branches; `ggml_cuda_nemochonk_mxfp4_expert_mode()` returns only 0/1) remain compiled in `mmb.cu`/`mmb.cuh` as historically documented dead code -- no env can reach them; removing them is deferred so the validated tree stays byte-identical.  Campaign record: `wip/nemochonk-prefill/README.md`, `HANDOVER.md`, `MEASUREMENTS.md` §23 (campaign stays OPEN for STEP 6 leftovers and STEP 7); `benchmarks/2026-12-26-nemochonk-prefill-promotion.md`; `WORKLOG.md` 261226.024; `INVARIANTS.md` r656; `GREEDY-PURITY.md` §132; `DIAGNOSTIC.md`/`ENVIRONMENT.md` §70; `scripts/numeric-defaults.tsv` rows `r656-nemochonk-*`; `CONTRIBUTORS.md` unchanged (independent internal work, no new external credit).
+**Evidence (tree `a597a4b88d26eccda3db9ce0f240b45127350ee9`, derived tip `73de104ef`, release `v20-9c6a37dab-r656`).**  `scripts/validate-set.sh` PASS (strict 21/21, tree match, closure 17 within 32, block syntax 73 within 76, rung 0 unexplained / 4 allowed rows, hub churn OK, credit 0 debt, numeric register 62 rows); `check-gen-docs.sh` PASS; `check-credit.sh` PASS; `check-rung-file-sets.py` PASS; `check-block-syntax.py` 73; `check-block-closure.py` 17; `check-hub-header-churn.py` OK; `check-offline-tests.sh` PASS (see `WORKLOG.md` 261226.024 for the run record); pinned 8K greedy text `117 chars sha=77e8cc853f26`, production-default 8K `110 chars sha=c9756d944848`; 8K/32K final-token logits vs §22 dumps `mean_KLD=0.000000 same_top1=True maxabs=0.000000`; 32K prefill-logit KLD `0.000570 / 98.968 % PASS` vs r646 base; family-switch 8K gate PASS (`0.000589 / 98.852 %`, control `0.000558 / 98.999 %`); MTP 8K plain == draft-mtp `77e8cc853f26`; `test-recurrent-state-depth` PASS (`total failures = 0`); 299K pinned `sched_reserve` ROCm0 compute buffer `4420.72 MiB` (+580.8 MiB held `x_root` from the conv+front alloc deps) + ROCm_Host `491.09 MiB`, auto-cache floor `8225.3 MiB`, final arena `17502.6 MiB` > floor, prompt eval `1222.9 tok/s` vs baseline `1116.79` (+9.5 %); decode `-n 1024` `47.04/47.08 tok/s` unchanged; shipping-default `llama-bench` 32K `4588.58 ± 13.27`, 64K `3941.25`, 131K `3216.28` tok/s (single-run session sanity, consistent with §22's 4511.5 / 3976.6 / 3302.0 within run-to-run spread); all 19 promoted kill switches individually restore the anchor (exact ones `77e8cc853f26`, sparse off `08925572e725`) and the all-off census run prints zero promoted census lines; key censuses fire on the default (`conv_front_fused`, `sparse FA ... mask=0.0 MiB derived=1`, `gdn_scan_bv32`, `kkt_stage_k`, `TAIL_PREFILL`, `ffn_act_bf16`, `PREFILL_NORM`, `gdn_front_b128`, `filter_opt`, `split-after-down`, `STEP5 qkv_direct_store`, `STEP3 pass census`, `MXFP4_EXPERT tiling=tail_32_64_96_128`).  The unreachable refuted STEP 4 arms (compact-order `compact_x`/`row_map` path and fixed-tiling mode bit 16/32 branches; `ggml_cuda_nemochonk_mxfp4_expert_mode()` returns only 0/1) remain compiled in `mmb.cu`/`mmb.cuh` as historically documented dead code -- no env can reach them; removing them is deferred so the validated tree stays byte-identical.  Campaign record: `archive/work/nemochonk-prefill/README.md`, `HANDOVER.md`, `MEASUREMENTS.md` §23 (campaign stays OPEN for STEP 6 leftovers and STEP 7); `benchmarks/2026-12-26-nemochonk-prefill-promotion.md`; `WORKLOG.md` 261226.024; `INVARIANTS.md` r656; `GREEDY-PURITY.md` §132; `DIAGNOSTIC.md`/`ENVIRONMENT.md` §70; `scripts/numeric-defaults.tsv` rows `r656-nemochonk-*`; `CONTRIBUTORS.md` unchanged (independent internal work, no new external credit).
 
 ### 261226.022 amendment (r655, TODO #496): r621's dense k-quant, routed MXFP4 and FFN-activation optimizations extended to RDNA3_0 and RDNA4 (`0006` + `0012` + `0016`)
 
@@ -5412,6 +5687,8 @@ double-charged draft weights (`INVARIANTS.md` r440 item 3).
 
 **Credit** @plchldr (the `-sm layer` garbage-prefill / event-ordering fix), @xxyygt (the MoE device-remap findings).
 
+**261227.020 amendment (r667, covering host-pool partial repair) -- a PARTIAL covering host pool uses the sub-mirror current-routing repair path.**  `devremap_pinned_partial_repair_locked()` generalises to `devremap_partial_repair_locked(t)` (pinned partial masters unchanged; a covering pool `-lme mirror`/`--host-experts pool` with `t.slots < t.n_experts` joins them, gated by `MOE_HOST_POOL_PARTIAL_REPAIR` default 1 / `=0` restores the async cold map), and `devremap_submirror_job_locked()`/`devremap_ok_locked()` call it.  Placement path only (same expert bytes), exact (`r667-host-pool-partial-repair`, 0.000000 / 100.000 % vs `=0` on the NemoChonk Q8_K_XL mirror prefill point; covering-pool arms of `scripts/gate-moe-devremap-partial.sh` read submirror_repairs>0 and one greedy hash `16c01822b96f`).  The `devremap_prep_locked()` map-construction half is block `0012`.  `INVARIANTS.md` r667, `DIAGNOSTIC.md` §71, `WORKLOG.md` 261227.020.
+
 ### `0009` — F3 · TQ1_0/TQ2_0 on the GPU *(author: @overdoingism)*
 *+718 / −0 · 4 files · absorbed r382 17 (75 %)*
 
@@ -5554,6 +5831,8 @@ finisher and `BPR=320` template; `hc_mix_up_collapse_q8_exact<NT,QV,Q6K,BPR>` BP
 `x[a] = d[a] + (a<2 ? d[8+a] : 0)` reduction; census `band320-rows-exact`; `ggml.h`/`ggml.c` comments; `qwen4exp.cpp`
 comment in block `0012` (see the 261219.001 amendment above).
 
+**261227.020 amendment (r667, decode-width fused indexer) -- the filtered indexer gains a decode-width (`tokens <= 7`) warp-cooperative path, gated by `LLAMA_NEMOCHONK_DECODE_INDEXER=0`.**  `LI_TOPK_DECODE_MAX_TOKENS 7`; `li_topk_decode_sample_kernel` / `_filter_kernel` (one block per 64-key tile/row, score arithmetic matching `lightning_indexer_kernel_vec`), `li_topk_decode_merge_kernel` (parallel block-prefix scan over per-tile candidate lists), `li_topk_decode_select_kernel` (4-bit ballot radix select emitting ascending key indices for VALID rows) and `li_topk_decode_sort_invalid_kernel` (sorts the rare non-VALID rows); `li_topk_launch_typed()` selects it at `n_batch <= 7` and disables the derived K-tile bound / half2 pre-dequant there; `GGML_CUDA_DISABLE_GRAPHS`-independent census skips its host-side sync under graph capture (`ctx.capturing`, prints `stats_available=0`); the forced-fallback decode arm marks `row_flag` non-VALID so `sort_invalid` still orders it; the **CPU reference** in `ggml-cpu/ops.cpp` emits ascending key order at `q->ne[2] <= 7` (matching the GPU decode contract the graph relies on to skip the rows argsort).  Exact row `r667-nemochonk-decode-indexer` (decode-width ub=1 point 0.000000 / 100.000 %; op oracle decode cases n_tokens 1/4/8 ALL PASS).  The graph wiring is block `0012`.  `INVARIANTS.md` r667, `DIAGNOSTIC.md` §71, `WORKLOG.md` 261227.020.
+
 ### `0011` — F4 · the fusion extension
 *+5940 / −2682 · 22 files · absorbed r382 10 (20 %), 12 (8 %)*
 
@@ -5673,13 +5952,29 @@ contraction there.  Measured r428: tg128 **+13.0 %** gfx1201, **+15.7 %** gfx110
 **698 -> 499** launches/token; 1-token graphs only, so a batched (`-np 4/8`) decode sees +3.3 % / +0.3 %.  See
 `benchmarks/2026-12-04-gemma4-decode2-fusions.md`.
 
+**r674 (contributor PR #674, co-author @briansp2020): Muse Glimmer sandwich norms in one launch.**
+`ggml_cuda_rms_norm_post_pre_try_fuse()` (`norm.cu`) runs a Muse Glimmer layer's post-attention/post-FFN norm +
+residual (`RMS_NORM MUL ADD`) and the next input norm (`RMS_NORM MUL`) with its Q8_1 rows as ONE
+`rms_norm_post_pre_f32` launch for 1..8 rows and 1024 <= ncols <= 8192 (`ncols % Q8_1 == 0`).  Each half repeats the
+code of the launch it replaces (`rms_norm_f32` scalar wide path and `rms_norm_q8_1_f32`); the matcher lives in the
+`RMS_NORM MUL ADD` arm of `ggml-cuda-try-fuse.cu` behind `norm_q8_1_match(i+3)` and carries its own alias rule.
+`GGML_CUDA_FUSE_NORM_PP`: unset = on for RDNA3_0/RDNA4 (bit-identical there: KLD 0.000000 / 100.000 % at ub1 and
+ub8 on gfx1201, ub8 on gfx1100), `0` = off, `1` = every arch; RDNA3_5 stays off (forced `=1` measured -0.000002 /
+100.000 % at ub8).  `GGML_CUDA_FUSE_NORM_PP_CENSUS=1` logs each fused/refused chain (103 fused chains on
+Glimmer 1.5 30B).  Measured: tg128 **+2.35 %** gfx1201 (36.85/36.87 vs 36.01/36.00), **+1.47 %** gfx1100; gate 92
+`scripts/gate-glimmer-norms.sh`; `DIAGNOSTIC.md` §72, `INVARIANTS.md` r674,
+`benchmarks/2026-12-27-pr674-glimmer-sandwich-norms.md`.
+
 **Gate** `gate-lora-fusion.sh`, `gate-fusion-alias-copy.sh`, `gate-fused-probe-splits.sh`, `gate-gdn-epi.sh`,
 `gate-norm-rows-alias.sh`, `gate-glu-inplace.sh`, `gate-gemma4-decode-fusions.sh` (the r411 pair AND the r428
 three: every census fires and covers the same layers, each of the six switches prints nothing, eight text arms
-per split read one hash, the dense/control arms stay inert, and the prefill-logit exact-fallback per split).
+per split read one hash, the dense/control arms stay inert, and the prefill-logit exact-fallback per split),
+`gate-glimmer-norms.sh` (the r674 Glimmer sandwich-norm fusion: census, kill switch, text/neutral, exact-fallback
+KLD at ub1/ub8, width probe and GPU journal).
 
 **Credit** @Nyshone (the Q8_1 MUL fusion's view-aware reader count), @briansp2020 (the gemma4 decode fusions, PR
-#396 and PR #402 -- `Co-authored-by` in this block's message).
+#396 and PR #402, and the r674 Muse Glimmer sandwich-norm fusion PR #674 -- `Co-authored-by` in this block's
+message).
 
 **r437 (PR #436, co-author @briansp2020): consecutive `GET_ROWS` on one index tensor in one launch.**  The rs_replay
 GDN layer gathers its pending k / v / gate-beta rows with three `build_rs` gathers on the same `s_copy` ids, one
@@ -6144,6 +6439,8 @@ Record: `DIAGNOSTIC.md` §59, `GREEDY-PURITY.md` §123, `benchmarks/2026-12-18-h
 **261215.017 (r536, PR #515):** block `0012` also carries the generalized `hc_gate_mix` generalization (exact RDNA4 INT8 `IQ4_NL`/`Q8_0`, BF16 opt-in, RDNA3/3.5 default at `mmb_min_t()`), the `hc_gate_mix:` teardown census and the `DSV4_HC_PRE` test cases (see the 261215.017 amendment above; `ENVIRONMENT.md` §10.9 / `DIAGNOSTIC.md` §10.10).
 
 **r572 amendment (contributor PRs #565 + #569, @zhq445078388, widened to Linux at review).**  (1) `wddm_free()` clamps a discrete GPU's free figure to `Budget - CurrentUsage` and logs `(local-budget clamped)` once (APUs/iGPUs and `GGML_CUDA_WDDM_FREE=0` unchanged).  (2) `optional_alloc_within_free_cap()` takes the incremental request and enforces the slab-inactive free-VRAM floor (`GGML_CUDA_OPTIONAL_ALLOC_MIN_FREE_MIB`, default 768 MiB, auto-raised by `GGML_CUDA_LOW_FREE_MIB + 256` / `GGML_CUDA_MIN_FREE_MIB`; `0` or `OPTIONAL_ALLOC_MAX_FREE_PCT=0` disables) on every HIP build, not only `_WIN32` — Linux dense models, declined slabs and `GGML_CUDA_SLAB=0` are covered; `h2d_scratch` is also under the existing slab-active cap on Linux.
+
+**261227.020 amendment (r667, NemoChonk decode-width sparse attention + covering-pool map construction) -- the r657 decode-width dense fallback is replaced by the `kv_rows` + compact-mask sparse form (`LLAMA_NEMOCHONK_DECODE_SPARSE=0` restores it), and `devremap_prep_locked()` leaves a covering pool's non-resident map entries at `-1`.**  `llama_nemochonk_decode_sparse_enabled()` / `llama_nemochonk_decode_indexer_sorted()` and the `n_tokens <= 8` branch in `build_attn()` (after the `n_tokens > 8` sparse-direct branch) route decode/verify width through `build_rows_in_cell_order()` + compact mask, or `ggml_reshape_2d(top_k, ...)` directly when the fused decode indexer already emitted ascending rows (`tokens <= 7`, key type not F16/F32, power-of-two `top_k <= 4096`); `llama_nemochonk_decode_indexer_enabled()` in `models/nemochonk.cpp` widens `indexer_filtered_ok` to `tokens <= 7` under `LLAMA_NEMOCHONK_DECODE_INDEXER`.  In `moe-expert-cache.cu`, `devremap_prep_locked()`'s `if (submirror && !devremap_cold_ok_locked(t))` stops seeding a covering pool's cold ids so the block-`0008` repair path runs on the current routing (the `MOE_HOST_POOL_PARTIAL_REPAIR=0` kill switch stays in `0008`).  Sparse rows attention is a `family-switch` (`r667-nemochonk-decode-sparse`, decode-width ub=1 point 0.000509 / 98.876 %, near-tie text flip at 131K `n=512`, `GREEDY-PURITY.md` §133); the map construction and indexer wiring are exact.  Gate: `scripts/gate-nemochonk-decode.sh` (gate 91), `scripts/gate-moe-devremap-partial.sh` (gate 88).  `INVARIANTS.md` r667, `DIAGNOSTIC.md` §71, `WORKLOG.md` 261227.020.
 
 ### `0013` — F5/F6 · the MTP draft family
 
