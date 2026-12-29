@@ -1,0 +1,35 @@
+# The compose file we run in production for the `ours` series (2x Radeon AI PRO R9700, -sm tensor, Mistral
+# NemoChonk-Nano-95B-A7B UD-Q4_K_XL, all in VRAM, 384K context), with local paths replaced by ./models.
+# group_add "991" is our host's render gid: use yours (`stat -c %g /dev/kfd`).
+services:
+  llama-cpp:
+    image: llama.cpp-rdna-ours    # docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours (README: Reproducing it)
+    container_name: llama.cpp
+    network_mode: host
+    ipc: host
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - "991"                # host "render" gid (the image has no render group)
+    ulimits:
+      memlock: -1
+    volumes:
+      - ./models:/models
+    restart: unless-stopped
+    # Sampling comes from the GGUF (temp 1.0, top-p 1, min-p 0.005).  --reasoning-effort and --n-predict: our agent sends neither.
+    command: >-
+      llama-server --host 0.0.0.0 --port 8080
+      -m /models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+      -ngl 99 -sm tensor -fa on -fit off
+      -c 393216 -np 4 -kvu -ctk q8_0 -ctv q8_0 -ub 2048 -b 2048 -cram 10240
+      --jinja --reasoning-effort low --n-predict 32768
+      --spec-type draft-mtp -md /models/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf
+      -ngld 99 -ctkd q8_0 -ctvd q8_0 --spec-draft-n-max 3 --spec-draft-sampling probabilistic
+    environment:
+      - ROCR_VISIBLE_DEVICES=0,1                 # the two R9700s, not the iGPU
+      - HIP_VISIBLE_DEVICES=0,1
+      - GGML_CUDA_AR_SPIN_TIMEOUT_MS=20000       # GPU queue stops can exceed the default 2 s: partial sums = wrong output
+      - LLAMA_SERVER_PREFILL_DUTY=32             # keeps running replies fast during another request's long prompt
+      - LLAMA_SERVER_KV_ADMIT_RESERVE=16384      # reply room per request, so two long prompts fit side by side
