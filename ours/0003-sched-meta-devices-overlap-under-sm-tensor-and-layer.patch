@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 23:32:10 +0000
-Subject: [PATCH 03/29] sched / meta: devices overlap under -sm tensor and
+Subject: [PATCH 03/21] sched / meta: devices overlap under -sm tensor and
  layer pipelining -- ROCm pipeline parallelism, no alloc drain when nothing
  grows, pinned async graph inputs, ubatch overlap, split-input sizing, cheaper
  split-state misses
@@ -191,7 +191,7 @@ index d19adae53c..2bfe12258f 100644
              if (galloc->buffers[j] == galloc->buffers[i]) {
                  galloc->buffers[j] = NULL;
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index 709587060b..b90ad00243 100644
+index b915527f38..e6bc195b16 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -609,8 +609,69 @@ static size_t ggml_backend_meta_buffer_type_get_compute_chunk_bytes(ggml_backend
@@ -261,10 +261,10 @@ index 709587060b..b90ad00243 100644
 +            return slice_size;
 +        }
 +    }
-     size_t max_alloc_size = 0;
-     for (size_t i = 0; i < n_simple_bufts; i++) {
-         const size_t alloc_size = ggml_backend_buft_get_alloc_size(ggml_backend_meta_buft_simple_buft(buft, i), tensor);
-@@ -1161,6 +1222,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(co
+     // The score matrix of a token-split indexer, [n_kv, n_tokens] F32: a device holds the rows of its token slice only, at
+     // most ceil(n_tokens/n) of them (see TOKEN_SCATTER in the split states).  At 262144 cells and 2048 tokens the whole
+     // matrix is 2 GiB on every device.
+@@ -1176,6 +1237,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(co
  // dense layer under `-sm tensor`, i.e. a --fit that reduced n_gpu_layers): the split-state walk then
  // inspects the classic attention `ggml_view_4d` -> `ggml_permute` pair and aborted on the unallocated
  // intermediate view (issue #170).
@@ -277,7 +277,7 @@ index 709587060b..b90ad00243 100644
  static ggml_backend_buffer_t ggml_backend_meta_view_chain_buffer(const struct ggml_tensor * tensor) {
      while (tensor != nullptr && tensor->buffer == nullptr && tensor->view_src != nullptr) {
          tensor = tensor->view_src;
-@@ -1901,24 +1968,65 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1927,24 +1994,65 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
              return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
          }
  
@@ -345,7 +345,7 @@ index 709587060b..b90ad00243 100644
                  ggml_backend_dev_t mdev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buffer));
                  const ggml_backend_meta_device_context * mctx =
                          mdev != nullptr ? (const ggml_backend_meta_device_context *) mdev->context : nullptr;
-@@ -1954,12 +2062,22 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1980,12 +2088,22 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                                      ret.n_segments = 1;
                                  }
                              }
@@ -370,7 +370,7 @@ index 709587060b..b90ad00243 100644
              }
              GGML_ASSERT(src_ss[i].axis != GGML_BACKEND_SPLIT_AXIS_UNKNOWN);
          }
-@@ -2545,8 +2663,46 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -2571,8 +2689,46 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
  
      if (it == cache->end() || verify_hit) {
          ss_verify_active = ss_verify_active || verify_hit;   // the recomputation's own source lookups are not verified
@@ -419,7 +419,7 @@ index 709587060b..b90ad00243 100644
          if (verify_hit) {
              bool same = ss.axis == c.axis && ss.n_segments == c.n_segments;
              for (uint32_t sg = 0; same && sg < ss.n_segments; sg++) {
-@@ -3786,6 +3942,7 @@ struct ggml_backend_meta_context {
+@@ -3812,6 +3968,7 @@ struct ggml_backend_meta_context {
      int   stage_n_slots   = 3;              // the transport's buffer count, read from the devices (see the ctor)
      std::vector<std::vector<ggml_backend_event_t>> stage_done_ev; // [device][slot], upload complete
      std::vector<std::vector<ggml_backend_event_t>> stage_free_ev; // [device][slot], slot reusable
@@ -427,7 +427,7 @@ index 709587060b..b90ad00243 100644
  
      void *                               comm_ctx       = nullptr;
      ggml_backend_comm_allreduce_tensor_t comm_allreduce = nullptr;
-@@ -3850,6 +4007,8 @@ struct ggml_backend_meta_context {
+@@ -3876,6 +4033,8 @@ struct ggml_backend_meta_context {
              for (size_t j = 0; j < n_devs; j++) {
                  stage_done_ev[j].resize(stage_n_slots, nullptr);
                  stage_free_ev[j].resize(stage_n_slots, nullptr);
@@ -436,7 +436,7 @@ index 709587060b..b90ad00243 100644
              }
          }
  
-@@ -4101,6 +4260,13 @@ static void ggml_backend_meta_set_tensor_async(ggml_backend_t backend, ggml_tens
+@@ -4127,6 +4286,13 @@ static void ggml_backend_meta_set_tensor_async(ggml_backend_t backend, ggml_tens
              }
              backend_ctx->seg_upload_async_pending = false;
          }
@@ -450,7 +450,7 @@ index 709587060b..b90ad00243 100644
          ggml_backend_tensor_set(tensor, data, offset, size);
          return;
      }
-@@ -4366,6 +4532,19 @@ static bool ggml_backend_meta_stage_input(ggml_backend_t backend, ggml_tensor *
+@@ -4392,6 +4558,19 @@ static bool ggml_backend_meta_stage_input(ggml_backend_t backend, ggml_tensor *
          }
      }
      backend_ctx->stage_slot_next = (backend_ctx->stage_slot_next + 1) % backend_ctx->stage_n_slots;
@@ -470,7 +470,7 @@ index 709587060b..b90ad00243 100644
  
      // Reserve every device's ring slot before anything is uploaded: a ring that cannot hold its chunk
      // aborts the whole attempt, because staging only part of an upload would leave the rest on the
-@@ -4562,6 +4741,7 @@ struct ggml_backend_meta_stage_guard {
+@@ -4588,6 +4767,7 @@ struct ggml_backend_meta_stage_guard {
                      simple_tensor->data = chunk.orig;
                  }
                  ggml_backend_event_record(ctx->stage_free_ev[chunk.device][entry.slot], chunk.backend);

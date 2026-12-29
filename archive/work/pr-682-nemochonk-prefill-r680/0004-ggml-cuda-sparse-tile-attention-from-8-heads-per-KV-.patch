@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From fe89a7dadc180d6cb9068bf88409ce8b28f7e9c0 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 28 Dec 2026 08:52:40 +0000
-Subject: [PATCH 26/29] ggml-cuda: sparse tile attention from 8 heads per KV
- head on RDNA4 with a quantized cache
+Subject: [PATCH 4/7] ggml-cuda: sparse tile attention from 8 heads per KV head
+ on RDNA4 with a quantized cache
 
 The decode choice kept the dense kernel below 12 heads per KV head, because the whole cache had to be converted.  The
 sparse kernel converts the picked rows only.  2048 cells of a Q8_0 cache, 8 heads, R9700, dense -> sparse, 1 query: equal

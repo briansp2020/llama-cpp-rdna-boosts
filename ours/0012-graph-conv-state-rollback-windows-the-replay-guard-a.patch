@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 4 Dec 2026 04:44:58 +0000
-Subject: [PATCH 12/29] graph: conv-state rollback windows -- the replay guard
+Subject: [PATCH 12/21] graph: conv-state rollback windows -- the replay guard
  and one slot order per (graph, device)
 
 The release's rollback windows (K = n_rs_seq + 1, build_conv_state_store) let the SSM-form archs that roll back
@@ -21,10 +21,10 @@ Depth 0 is unchanged.
  2 files changed, 51 insertions(+), 6 deletions(-)
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 59d3913b78..9b0099b135 100644
+index 61ecce4400..916112e742 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -5080,6 +5080,18 @@ void llm_graph_context::build_conv_state_store(
+@@ -5114,6 +5114,18 @@ void llm_graph_context::build_conv_state_store(
          return;
      }
  
@@ -43,7 +43,7 @@ index 59d3913b78..9b0099b135 100644
      // [TAG_RECURRENT_ROLLBACK_SPLITS]
      // this logic assumes that the last (n_rs_seq + 1) tokens of a sequence in a batch are inside
      //   the same ubatch, which `split_equal()` guarantees via its n_keep_tail argument
-@@ -5087,12 +5099,33 @@ void llm_graph_context::build_conv_state_store(
+@@ -5121,12 +5133,33 @@ void llm_graph_context::build_conv_state_store(
      const int64_t K  = (int64_t) cparams.n_rs_seq + 1;
      const int64_t Kw = std::min(n, K);
  

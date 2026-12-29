@@ -16,6 +16,209 @@ index below.  That is the whole roll-over: one move, one row.
 A reference written `WORKLOG.md` 261124.012 means entry `261124.012` — it is in this file if it is today's,
 otherwise look its day up in the index.
 
+## 261228.016 (r684, contributor PR #682, register @briansp2020) -- NemoChonk prefill: top-k filter, derived-mask indexer + per-device token slices, bitmap sparse lists, query-head tensor split, Q8_0 prefill WMMA indexer and 8-head sparse-tile threshold (`0000` + `0001` + `0004` + `0007` + `0012` + `0016`); release `v20-96585a55b-r684` prepared
+
+**Submission.**  GitHub PR #682 (`@briansp2020`, `register`, `wip/nemochonk-prefill-r680`) packages seven patches on
+r680/r681.  The PR branch was merged into `main` (`d3f5a02b`) for the formal merged-PR acknowledgement, then
+adapted and folded into existing blocks; the submission moved whole to
+`archive/work/pr-682-nemochonk-prefill-r680/` with `RESOLUTION.md` (no stub).
+
+**Assessment / adaptation.**  Accepted; no rejection.  Fold placement: block `0000` (`ggml-ext.h`, `ggml.c`,
+`ggml-backend-meta.cpp`: derived-mask op params + `TOKEN_SCATTER` split state), `0001` (`ggml-cpu.cpp` CPU derived
+mask), `0004` (`fattn-common.cuh` + `fattn.cu` bitmap sparse-list hunks), `0007` (`top-k.cu` filtered long-row
+selection), `0012` (`fattn.cu` STEP 1B comment, `lightning-indexer.cu`, `llama-kv-region.cpp`, `llama-model.cpp`,
+`nemochonk.cpp`), `0016` (`fattn.cu` `gqa_min` hunk, because `n_q_band` is block-0016-owned).  No block
+added/renumbered/retired.  Polish: `gqa_min` in `ggml_cuda_get_best_fattn_kernel` is gated on
+`GGML_CUDA_FA_TILE_Q8_SPARSE` so `=0` restores the pre-0004 dispatch; `LLAMA_NC_TP_CENSUS=1` diagnostic added
+(once-per-model model-keyed `NemoChonk tensor-split attention: nc_attn_split=... tp_attn=...`, and per-shape
+`NemoChonk indexer prefill: derived=1 tokens=... devs=... split=... rows_max=... parts=...`); the `llama-kv-region.cpp`
+window warning now names NemoChonk with `LLAMA_NC_TP_ATTN`.
+
+**Numeric (final tree).**  Six rows in `scripts/numeric-defaults.tsv` (`GREEDY-PURITY.md` §140): exact
+`r684-topk-filter` (ctx 16384 q8_0 1 GPU vs `GGML_CUDA_TOP_K_FILTER=0` **0.000000 / 100.000 %**, base PPL 3.6965),
+`r684-derived-mask-tp-indexer` (ctx 8192 2-GPU tensor F16 vs `LLAMA_NEMOCHONK_DERIVED_MASK=0` **-0.000000 /
+100.000 %**, base PPL 6.5271; ctx 2048 vs derived=0 and vs `LLAMA_NC_TP_INDEXER=0` both **0.000000 / 100.000 %**,
+base PPL 5.1456), `r684-sparse-list-bitmap` (`fah` harness 36/36 hashes equal r680/r683 on gfx1201, clean on
+gfx1100/gfx1151); family-switch `r684-q8-sparse-tile-gqa8` (ctx 3072 2-GPU tensor q8_0 ub8/control 4 vs
+`GGML_CUDA_FA_TILE_Q8_SPARSE=0` **0.001019 / 98.502 %**, base 7.1434 / control 7.1471, control 0.001592 / 97.329 %;
+ctx 4096 read 97.460 % vs 97.362 % control and was not used), `r684-nc-tp-attn` (ctx 8192 2-GPU tensor q8_0
+ub1024/control 512 vs `LLAMA_NC_TP_ATTN=0` **0.001271 / 98.120 %**, base 6.5264 / control 6.5201, control 0.001236 /
+98.120 %), `r684-q8-wmma-indexer-prefill` (ctx 8192 1 GPU q8_0 ub1024/control 512 vs
+`GGML_CUDA_LIGHTNING_INDEXER4_Q8=0` **0.001197 / 98.095 %**, base 6.5224 / control 6.5214, control 0.001337 /
+97.851 %).  Op matrices: `TOP_K` 534/534, `LIGHTNING_INDEXER` 374/374; `tkh` 637/637 on gfx1201/gfx1100/gfx1151.
+
+**Gate 93 / release gates.**  New gate 93 `scripts/gate-nemochonk-prefill.sh` covers the `LLAMA_NC_TP_CENSUS` arms
+(2-GPU default `nc_attn_split=1 tp_attn=1` and `derived=1 tokens=64 devs=2 split=1`, `LLAMA_NC_TP_ATTN=0`
+`nc_attn_split=0 tp_attn=0`, `LLAMA_NC_TP_INDEXER=0` `devs=1 split=0`, 1-GPU `derived=1 ... devs=1 split=0`, absence
+under `LLAMA_NEMOCHONK_DERIVED_MASK=0` and `GGML_CUDA_LIGHTNING_INDEXER4_Q8=0`), the seven KLD comparisons above
+(tight 0.000001 / 99.99 for exact, default limits with controls for family-switches) and the GPU journal: gate 93
+**PASS 21/21** on tree `f4c5770791f208be505f9009efb1f0f67ad87397`.  Also PASS on that tree (derived tip
+`dc4e2bfc4`, release `v20-96585a55b-r684`): `validate-set.sh` (strict 21/21 fresh-tarball apply, tree match,
+whitespace OK, closure 17 within ratchet 32, block syntax 73 within 76, rung 0 unexplained / 5 new envs, hub churn 1
+code header, credit 66 handles / 262 rows / 0 debt, numeric 78 rows); whole-set `all` build rc 0 (and on gfx1100
+`fingon` + gfx1151 `halo`); canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; gate 74
+`gate-nemochonk-tensor-split.sh` PASS (3-device Q8 `7237543b6dda`, 2-device Q4 `7237543b6dda` / MTP-3
+`7c30b7613866`, Qwen3.8 Q6_K `d6b95785f1b4`); gate 91 `gate-nemochonk-decode.sh` PASS 40 checks (anchors
+`6ef84c3c8334` / `c9756d944848` / `271c568b23d5`, F16 `6dc6594e5d70`, short-prefill tight arm);
+`gate-spec-purity.sh` PASS (q8_0 `7faa30b876f7`, bf16 `9fde951db8b9`, four axes, width probe PASS);
+`check-gen-docs.sh` OK; `check-credit.sh` OK; `check-shlib-symbols.sh` 16/16; `check-offline-tests.sh` PASS (4
+environment-exempt).  Coherence Qwen3.5-4B Q8_0 n24 `111 chars sha=7e6229b260f6` (1 GPU and 3-GPU tensor);
+cross-arch `fingon` gfx1100 9B `116 chars sha=0fcee4c7c9cb`, `halo` gfx1151 4B `111 chars sha=7e6229b260f6` and 9B
+`116 chars sha=0fcee4c7c9cb`, strict 21/21 apply with deterministic tip `dc4e2bfc4` on both, GPU journals clean.
+Gate evidence recorded with `scripts/gate-evidence.sh` on tree `f4c5770791f208be505f9009efb1f0f67ad87397` for all
+twelve gates above (`validate-set`, `gate-nemochonk-prefill`, `gate-nemochonk-tensor-split`, `gate-nemochonk-decode`,
+`gate-spec-purity`, `gate-prefill-logits`, `coherence`, `cross-arch-coherence`, `check-gen-docs`, `check-credit`,
+`check-shlib-symbols`, `check-offline-tests`).
+
+**Records.**  Patch set regenerated and `release.json` derived `v20-96585a55b-r684` (tree
+`f4c5770791f208be505f9009efb1f0f67ad87397`, derived tip `dc4e2bfc4`, 20 official + 0300 = 21 default, 0 optional);
+`DIAGNOSTIC.md`/`ENVIRONMENT.md` §75 (extended §73), `scripts/numeric-defaults.tsv`, `INVARIANTS.md` r684,
+`GREEDY-PURITY.md` §140, `CONTRIBUTORS.md` PR #682, `benchmarks/2026-12-28-pr682-nemochonk-prefill.md` +
+`benchmarks/README.md`, `patches/README.md` 261228.016, `scripts/README.md` gate 93, `MANIFESTS.md` gate 93,
+`wip/CAMPAIGNS.md` archived note, archived submission + `RESOLUTION.md`.
+
+## 261228.015 (r683) -- release actions: `v20-96585a55b-r683` tagged/pushed, fork `rdna-boosts` refreshed; cross-arch, offline tests and PR acknowledgement; container publish owed
+
+**Release state.**  Integration commit `56490ced065a88829cb7929d4f77835c4a5fbe05` on `main` tagged annotated
+**`v20-96585a55b-r683`** (tag object `417b2a155ba707fa4ca724ded350d8ff5a2033b2`) and pushed to `origin main` + tag
+(`git ls-remote origin refs/heads/main refs/tags/v20-96585a55b-r683` -> `56490ced` / `417b2a15`).  The tag sits on
+the integration commit; this post-release records commit follows it on `main`.  `release.json` =
+`v20-96585a55b-r683` (base `96585a55b`, base_tree `df62369cce6e7bd3ca402a48988487746f25455c`, tree
+`e9c1bce73f397600894c4fb2f53fe4bd39797a77`, tip `12ec5d1cd`, 20 official + 0300 = 21 default blocks, 0 optional).
+
+**Personal fork.**  `scripts/fork-refresh.sh --push --yes`: strict 21/21 apply at `96585a55b`; applied tree
+`e9c1bce73f397600894c4fb2f53fe4bd39797a77` == `release.json.tree`; applied tip `12ec5d1cd` == `release.json.tip`;
+force-with-lease push to `git@github.com:stew675/llama.cpp.git` `rdna-boosts` (`fc296ae34 -> 12ec5d1cd`, personal
+fork only); `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` confirms
+`12ec5d1cdac316db3a1837138e6a16d0f3b7e725`.  `~/llama.cpp` left on branch `rdna-boosts` at `12ec5d1cd` (tree
+`e9c1bce73f397600894c4fb2f53fe4bd39797a77`).
+
+**Cross-arch / evidence.**  Remote gfx1100 (`fingon`) and gfx1151 (`halo`) fetched `56490ced`, applied the set via
+strict 21/21 `scripts/apply-all.sh` (tree `e9c1bce7`), rebuilt the whole set `UI=0` `all` rc 0, and read the same-seed
+references: gfx1100 9B `116 chars sha=0fcee4c7c9cb`; gfx1151 4B `111 chars sha=7e6229b260f6` and 9B `116 chars
+sha=0fcee4c7c9cb`; 4B absent on fingon.  The NemoChonk short-prefill point was also run on both non-RDNA4 arches
+(GSQ-RCO-IQ3_S, 3584 tokens `-ub 1024`, Q8_0 KV, vs `LLAMA_NEMOCHONK_SPARSE_ATTN=0`, tight 0.0005 / 99.5 %): gfx1100
+`-ncmoe 40 -lme mirror` **0.000000 / 100.000 %** (base PPL 7.0546) and gfx1151 1 GPU **-0.000000 / 100.000 %** (base
+PPL 7.0612), proving the non-RDNA4 default path is the dense top-k mask and matches the reference.  `check-offline-tests.sh`
+PASS on the CPU-only 21-block build (4 environment-exempt); journals/logs clean.  Gate evidence recorded on tree
+`e9c1bce73f397600894c4fb2f53fe4bd39797a77` for `validate-set`, `gate-nemochonk-decode` (43 checks), `gate-prefill-logits`
+(canonical 0.000000 / 100.000 % plus `r683-nemochonk-sparse-short-prefill`), `gate-spec-purity`, `coherence`,
+`cross-arch-coherence`, `cross-arch-nemochonk-short-prefill`, `check-gen-docs`, `check-credit` (66 handles / 261 rows /
+0 debt), `check-shlib-symbols` (16/16) and `check-offline-tests`.
+
+**PR acknowledgement.**  PR #681 merged (`26c75ab0`) and answered with the reproduction, the adaptation (full
+eligibility mirror + `llama_dev_all_rdna4()`), the claim correction (the HIP tile / CDNA / NVIDIA sparse paths also
+read the top-k list when selected; RDNA4-only condition kept conservative), the extended gate 91 arm and the
+validation: https://github.com/stew675/llama-cpp-rdna-boosts/pull/681#issuecomment-8160413691.
+
+**CI.**  GitHub Actions on `56490ced`: `Validate delivery set` (both push and tag runs) and `Release patch set
+v20-96585a55b-r683` all completed successfully; GitHub Release assets published.
+
+**Containers (owed).**  `scripts/build-containers.sh --verify-only` immediately after the tag reported
+`3 missing, 0 stale, 0 module-coverage, 0 unverifiable, 3/6 present` for `v20-96585a55b-r683` (present
+`full-rocm-10.2`, `full-rocm-10.2-96585a55b`, `rocm-10.2`, `latest` at digest `aa5d36d39bfc`; missing
+`full-rocm-10.2-v20-96585a55b-r683`, `rocm-10.2-v20-96585a55b-r683` and module coverage of the release-tagged full
+image).  The off-host `radiance` worker (`scripts/container-watch.sh`) builds and pushes them from the tag; re-run
+`--verify-only` after it reports.
+
+## 261228.014 (r683, contributor PR #681, register @briansp2020) -- NemoChonk prefill hands the top-k list to FLASH_ATTN_EXT only where a kernel reads it (`0012`); release `v20-96585a55b-r683` prepared
+
+**Submission.**  GitHub PR #681 (`@briansp2020`, `register`) packages `wip/nemochonk-short-prompt-topk-r680`: one
+patch in `src/llama-graph.cpp` for the NemoChonk prefill top-k sparse attention defect.  The PR branch was merged
+into `main` (`26c75ab0`) for the formal merged-PR acknowledgement, then adapted and folded into existing block
+`0012`; the submission moved whole to `archive/work/pr-681-nemochonk-short-prompt-topk-r680/` with `RESOLUTION.md`.
+
+**Assessment / adaptation.**  The claims reproduce exactly on gfx1201/ROCm 10.2: the direct sparse branch
+(`LLAMA_NEMOCHONK_SPARSE_ATTN=3`, default) handed `top_k` to `FLASH_ATTN_EXT` without a dense top-k mask for every
+`n_tokens > 8` prefill, but only the RDNA4 head-256 sparse MMA kernel consumes that list; any other kernel ignores
+it and attends to every visible cell.  Nano UD-Q4_K_XL 2x R9700 `-sm tensor` q8_0 `-ub 1024`, 5 x 3584-token chunks
+vs `LLAMA_NEMOCHONK_SPARSE_ATTN=0` (base PPL 5.3633): pre-fix tree `aade4e40` **0.001356 / 98.392 %**, fixed tree
+`e9c1bce7` **0.000000 / 99.978 %** (control `-ub 512` 0.001681 / 98.314 %).  **Adaptation:** `direct_sparse` now
+mirrors the kernel's remaining guards (`k->ne[0]`/`k->ne[1] > 0`, mask shape, `!attn_soft_cap`, ALiBi 0) and a
+new `llama_dev_all_rdna4()` helper requires EVERY device of a meta layer to be RDNA4 (`llama_hint_device_rdna4` is
+any-of); every other shape builds the dense top-k mask.  The PR's blanket "only the RDNA4 kernel reads the list"
+is corrected in the record: the HIP tile sparse launcher and the CDNA/NVIDIA MMA sparse kernels also read it when
+selected, and are deliberately not mirrored (conservative, unvalidated there, other backends out of scope).  No
+new env var, option, `#define`, block or default; no block added, renumbered or retired.
+
+**Numeric / gates (docs-only PR; no kernel change).**  New numeric row `r683-nemochonk-sparse-short-prefill`
+(family-switch; base 5.3633 / control 5.3683, candidate 0.000000 / 99.978 %, control 0.001681 / 98.314 %).  Gate 91
+gained a tight-threshold single-GPU short-prefill KLD arm (`-ncmoe 40 -lme mirror`, 3584 tokens `-ub 1024`,
+`--max-kld 0.0005 --min-top-p 99.5`): pre-fix **0.001276 / 98.437 %**, fixed **0.000000 / 100.000 %**; the full
+gate PASSes 43 checks.  Also PASS on tree `e9c1bce73f397600894c4fb2f53fe4bd39797a77` (derived tip `12ec5d1cd`):
+`validate-set.sh` (strict 21/21 fresh-tarball apply, tree match, whitespace, closure 17/32, syntax 73/76, rung 0
+unexplained / 0 new, hub churn 0, credit 66 handles / 261 rows / 0 debt, numeric 72 rows); whole-set `all` build rc 0;
+canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; `gate-spec-purity.sh --no-probe` PASS (q8_0
+`7faa30b876f7`, bf16 `9fde951db8b9`, four axes); `check-gen-docs.sh`, `check-credit.sh`, `check-shlib-symbols.sh`
+16/16; coherence Qwen3.5-4B Q8_0 `111 chars sha=7e6229b260f6` (1 GPU and 3-GPU tensor); offline tests and
+cross-arch builds recorded in 261228.015.
+
+**Records.**  Patch set regenerated and `release.json` derived `v20-96585a55b-r683` (tree
+`e9c1bce73f397600894c4fb2f53fe4bd39797a77`, tip `12ec5d1cd`, 20 official + 0300 = 21 default, 0 optional);
+`patches/README.md` 261228.014, `INVARIANTS.md` r683, `CONTRIBUTORS.md` PR #681, `scripts/README.md` gate 91,
+`scripts/numeric-defaults.tsv`, `benchmarks/2026-12-28-pr681-nemochonk-short-prefill.md`, archived submission +
+`RESOLUTION.md`.
+
+## 261228.013 (r682) -- release actions: `v20-96585a55b-r682` tagged/pushed, fork `rdna-boosts` refreshed; CI green; container publish owed
+
+**Release state.**  Integration commit `8cfcc1f7b0fba989bea98f5dc67840c68dcd1f15` on `main` tagged annotated **`v20-96585a55b-r682`** (tag object `d944133bad81276b02357012054e61226b93b751`) and pushed to `origin main` + tag (`git ls-remote origin refs/heads/main refs/tags/v20-96585a55b-r682` -> `8cfcc1f7` / `d944133b`).  The tag sits on the integration commit; this post-release records commit follows it on `main`.  `release.json` = `v20-96585a55b-r682` (base `96585a55b`, base_tree `df62369cce6e7bd3ca402a48988487746f25455c`, tree `aade4e40188e4c0a579c21c0e7d278930d1e4db6`, tip `fc296ae34`, 20 official + 0300 = 21 default blocks, 0 optional).
+
+**Personal fork.**  `scripts/fork-refresh.sh --push --yes`: strict 21/21 apply at `96585a55b`; applied tree `aade4e40188e4c0a579c21c0e7d278930d1e4db6` == `release.json.tree`; applied tip `fc296ae34` == `release.json.tip`; force-with-lease push to `git@github.com:stew675/llama.cpp.git` `rdna-boosts` (already at `fc296ae34`, everything up-to-date); `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` confirms `fc296ae34f8321dcfbb79cc3af812f7c96b0c7a7`.  `~/llama.cpp` left on branch `rdna-boosts` at `fc296ae34` (tree `aade4e40188e4c0a579c21c0e7d278930d1e4db6`).
+
+**CI.**  GitHub Actions on the push/tag: `Validate delivery set` on `main` and on tag `v20-96585a55b-r682`, and `Release patch set v20-96585a55b-r682` all completed successfully; GitHub Release assets published.
+
+**Containers (owed).**  `scripts/build-containers.sh --verify-only` immediately after the tag reported `3 missing, 0 stale, 0 module-coverage, 0 unverifiable, 3/6 present` for `v20-96585a55b-r682` (present `full-rocm-10.2`, `full-rocm-10.2-96585a55b`, `rocm-10.2`, `latest` at digest `6d4c610376e9`; missing `full-rocm-10.2-v20-96585a55b-r682`, `rocm-10.2-v20-96585a55b-r682` and module coverage of the release-tagged full image).  The off-host `radiance` worker (`scripts/container-watch.sh`) builds and pushes them from the tag; re-run `--verify-only` after it reports.
+
+## 261228.012 (r682, `TODO` #502-#505 closed) -- final-tree validation refresh on `aade4e40`, gate-script lazy-mode/ITL/lone-prefill fixes, SYCL env scope note; release `v20-96585a55b-r682` prepared
+
+**Scope.**  Resolved the four r677 follow-ups on the current release tree `aade4e40188e4c0a579c21c0e7d278930d1e4db6` (`v20-96585a55b-r681`; the r677 items were superseded by r678-r681, so the validation was refreshed on the current tree rather than the superseded `83bb8dc8`).  No delivery patch artifact changed; `release.json` tree/tip stay `aade4e40...` / `fc296ae34` (derived), with only the release revision moved to **`v20-96585a55b-r682`**.
+
+**`#502` closed -- cross-arch validation on current tree.**  `fingon` (gfx1100) and `halo` (gfx1151) pulled the tree, ran whole-set `UI=0` `all` builds rc 0, and read the same-seed references: gfx1100 Qwen3.5-9B Q8_0 **116 chars sha=0fcee4c7c9cb**; gfx1151 Qwen3.5-4B Q8_0 **111 chars sha=7e6229b260f6**; local gfx1201 Qwen3.5-4B Q8_0 **111 chars sha=7e6229b260f6** on 1 GPU and 3-GPU tensor.  GPU journals and step logs clean; evidence `cross-arch-coherence` recorded on `aade4e40...`.
+
+**`#503` closed -- release/blocker gates, extra gate-16 shapes and BF16 arms on `aade4e40...`.**  All six blocker gates **PASS**: `gate-hc-base-copy` (anchor `a6aa7c878368`, `hc=0`, `made>0`, `mmb=4`/`bf16=1`, per-device retained 123.1/123.1/114.1 MiB <= 512 MiB, cache-off `bf16=0`, `MUL_MAT_ID` 119/119), `gate-gdn-epi` (`GPU_MERGED=0,1,2`; f32/q4k/merged mechanism + bit-identical on/off text at ub 2/4/8/512), `gate-hc-fusions` (STEW675 IQ4_NL, HIP_VISIBLE_DEVICES=0,1,2; all hard arms `446 2913056a7b48`), `gate-kv-residency` (full gate; 1-GPU pool text `5fe6a1bd77a4`, stale re-prefill `bad 0` vs control `224583911`, 2-device pool 849 chars same text), `gate-prefill-fairness` (all four MANIFESTS gate-16 shapes: dense 4B 2.6x/share 15-15; streamed host-expert Flash-Next IQ3_XXS `-sm tensor --n-cpu-moe 47` `MOE_EXPERT_CACHE_MIB=8192` 2.4x/share 15-15; pooled KV Flash-Next `--kv-unified --kv-attendance-pool on` 4.1x; 27B + `draft-mtp n3` 4.3x, acceptance 0.943) and `gate-prefill-duty` (all three shapes: dense 4B 14->121 tokens 8.6x/stretch 2.16x; 27B + `draft-mtp n3` 52->393 7.6x/stretch 1.81x/acceptance 0.93237 both; 35B-A3B `-n-cpu-moe 47 MOE_EXPERT_CACHE_MIB=8192` 14->199 14.2x/stretch 1.57x).  BF16 opt-in candidate canonical point re-read **0.000783 / 98.696 %** (base F32 `0.000000 / 100.000 %`), and BF16 on/off arms (4B, 35B-A3B, Qwen4 IQ4_XS, Flash-Next IQ3_S, 27B NVFP4; `--act-type`/env precedence, tensor/relaxed-tensor, `-ncmoe`+`--moe-cache-mib`, `--host-experts pool`, KV window+pool) all rc 0 with `resolve_act_type: act_type = bf16` on opt-in arms.  Release checks re-recorded on the tree: `validate-set`, `check-gen-docs`, `check-credit` (66h/260r/0d), `check-shlib-symbols` 16/16, `check-offline-tests` PASS (4 env-exempt), `coherence`, `check-rung-file-sets` 0 unexplained.  Evidence recorded for every PASS on `aade4e40...`.
+
+**Gate-script fixes found during the refresh.**  (1) **`--lazy-mode on` for the large PLE/Flash-Next shapes:** the `gate-kv-residency` pool arms plus `gate-host-expert-text`, `gate-qsa-topk-regular` and `gate-qwen4exp-quant-coherence` still used `-lm none -lzm off`, which loads the PLE table whole (~72 GiB host) and thrashed the 91 GiB box; they now pass `--lazy-mode on` (documented in `scripts/README.md`).  (2) **Streamed host-expert fairness ITL bound:** `gate-prefill-fairness` now treats a host-expert/server-args-detected shape like the streaming-KV fixed-cost case (`baseline_max x 0.75`), because the per-step host-expert/PLE fixed cost does not scale with the chunk; the candidate read 945 ms against the old proportional bound 764 ms while still 1.8x better than baseline.  (3) **Duty lone-prefill ordering:** `gate-prefill-duty` measured its lone-prefill arm after the mixed arm on the same server; on the 27B+draft-mtp shape that reported -7.5..-8.3 % for a correct duty cycle.  It now measures lone prefill on its own fresh server per arm (session-scheduling README §6.1 trap 2), and the shape PASSes.  MANIFESTS gates 30/31 updated to match.
+
+**`#504` closed -- MTP four-axis Protocol A on `aade4e40...`.**  Canonical `Qwen3.8-27B UD-Q4_K_XL`, 1 GPU gfx1201, `-n 3000`, bf16 KV, ctx 32768, seed 42/temp 0, reasoning on for R and off for P/C/K, `ROCBLAS_USE_HIPBLASLT=0`, `--lazy-mode on`, `draft-mtp n3` vs `--spec-type none` in 12 runs (8 text, 4 `-lv 4` draft acceptance).  Purity `none == draft-mtp` on all four axes: R `11746 0ed5339533ab`, P `7348 be8f1b6f9c12`, C `12637 c1c0b6fd8eaa`, K `2174 a87c4318b649`; rates plain -> draft **31.5->60.4 (1.92x) / 31.1->70.4 (2.26x) / 31.5->81.6 (2.59x) / 31.8->87.1 (2.74x) t/s**; draft acceptance **0.59283 / 0.78683 / 0.91781 / 0.99200** (mean len 2.78/3.36/3.75/3.98), all >= 0.45 and MTP >= plain; GPU journal and all 12 logs clean.  Evidence `mtp-four-axis` recorded.
+
+**`#505` closed -- `GGML_SYCL_DNN_DETERMINISTIC` scope record.**  Upstream HOP-4 `27f9abaa5` adds the SYCL-only variable (read only by `ggml/src/ggml-sycl/ggml-sycl.cpp` under `GGML_SYCL_DNNL`, default `0`, documented in upstream `docs/backend/SYCL.md`).  Recorded as **upstream-owned and out of scope** for this AMD/ROCm delivery in `ENVIRONMENT.md` §74 and `DIAGNOSTIC.md` §74 (no HIP/ROCm path reads it; no code change).
+
+**Records.**  No block added/renumbered/retired; no patch artifact changed; `release.json` re-derived `v20-96585a55b-r682` (tree `aade4e40188e4c0a579c21c0e7d278930d1e4db6`, tip `fc296ae34`); `TODO.md` #502-#505 retired (next free handle stays #507); `INVARIANTS.md` r682; `ENVIRONMENT.md`/`DIAGNOSTIC.md` §74; `MANIFESTS.md` gates 30/31; `scripts/README.md`; gate scripts above.
+
+## 261228.011 (r681) -- release actions: `v20-96585a55b-r681` tagged/pushed, fork `rdna-boosts` refreshed; cross-arch, offline tests, canonical KLD and CI green; container publish owed
+
+**Release state.**  Integration commit `7ee9553332a32d4e33c6bd85452eb9322cc97337` on `main` tagged annotated
+**`v20-96585a55b-r681`** (tag object `962136a2de7e7fc888302ab0f6299f37975840b5`) and pushed to `origin main` + tag
+(`git ls-remote origin refs/heads/main refs/tags/v20-96585a55b-r681` -> `7ee95533` / `962136a2`).  The tag sits on
+the integration commit; this post-release records commit follows it on `main`.  `release.json` =
+`v20-96585a55b-r681` (base `96585a55b`, base_tree `df62369cce6e7bd3ca402a48988487746f25455c`, tree
+`aade4e40188e4c0a579c21c0e7d278930d1e4db6`, tip `fc296ae34`, 20 official + 0300 = 21 default blocks, 0 optional).
+
+**Personal fork.**  `scripts/fork-refresh.sh --push --yes`: strict 21/21 apply at `96585a55b`; applied tree
+`aade4e40188e4c0a579c21c0e7d278930d1e4db6` == `release.json.tree`; applied tip `fc296ae34` == `release.json.tip`;
+force-with-lease push to `git@github.com:stew675/llama.cpp.git` `rdna-boosts` (`517be8f3f -> fc296ae34`, personal
+fork only); `gh api repos/stew675/llama.cpp/branches/rdna-boosts --jq .commit.sha` confirms
+`fc296ae34f8321dcfbb79cc3af812f7c96b0c7a7`.  `~/llama.cpp` left on branch `rdna-boosts` at `fc296ae34` (tree
+`aade4e40188e4c0a579c21c0e7d278930d1e4db6`).
+
+**Cross-arch / evidence.**  Remote gfx1151 (`halo`) and gfx1201 (`soar`) pulled `7ee95533`, re-applied the set via
+strict 21/21 `scripts/apply-all.sh` (applied tree `aade4e40188e4c0a579c21c0e7d278930d1e4db6`, tip `fc296ae34`),
+and rebuilt the whole set `all` rc 0.  `test-backend-ops -o MUL_MAT`: gfx1100 (`fingon`) **4126/4126** (was
+4125/4126); gfx1151 (`halo`) **4126/4126** (the targeted BF16 case failed pre-fix `ERR ~2.6` and passes fixed);
+gfx1201 (`soar`) targeted case PASS (full matrix was 4126/4126 pre-fix and is unchanged on the F32 direct path).
+Coherence: gfx1100 9B `116 chars sha=0fcee4c7c9cb`, gfx1151 4B `111 chars sha=7e6229b260f6`, gfx1201 4B
+`111 chars sha=7e6229b260f6`.  Canonical `gate-prefill-logits.sh` on gfx1201 (`soar`, Qwen3.8-27B Q8_0) **0.000000
+mean KLD / 100.000 % same-top-p** PASS (base PPL 5.9322); GPU journal clean.  `check-offline-tests.sh` PASS (4
+environment-exempt); `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `check-credit.sh` PASS (66 handles /
+260 rows / 0 debt); `validate-set.sh` PASS.  CI on the push/tag: `Validate delivery set` (main and tag) and
+`Release patch set` all succeeded; GitHub Release `v20-96585a55b-r681` published `patches.tar.gz`,
+`rdna-boosts-all.patch`, `release.json` and `SHA256SUMS`.
+
+**Containers (owed).**  `scripts/build-containers.sh --verify-only` immediately after the tag reported
+`3 missing, 0 stale, 0 module-coverage, 0 unverifiable, 3/6 present` for `v20-96585a55b-r681`; the off-host
+`radiance` worker (`scripts/container-watch.sh`, `build-containers.sh --push --prune --force`) was building them
+at record time.  Re-run `--verify-only` after it reports.
+
 ## 261228.010 (r681, `TODO` #506 closed) -- BF16 cuBLAS temp-output batch stride uses the actual C element size (`0012`); release `v20-96585a55b-r681` prepared
 
 **Root cause / fix.**  `TODO` #506's lone gfx1100 `MUL_MAT` failure

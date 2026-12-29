@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From de38818aba522e62c9ce00f3c39ad358ba7598a4 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 28 Dec 2026 07:57:57 +0000
-Subject: [PATCH 24/29] nemochonk: no packed kq mask in prefill with the 4-head
+Subject: [PATCH 2/7] nemochonk: no packed kq mask in prefill with the 4-head
  indexer kernel (RDNA4)
 
 The dense lightning indexer was the last reader of the packed [n_kv, n_tokens] F16 mask in prefill, so the target and the
@@ -37,10 +37,10 @@ index 3725d37c14..bb4bc5a5a3 100644
      GGML_API int                   ggml_graph_n_leafs(struct ggml_cgraph * cgraph);
  
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index 8ce67bde12..b1db67864b 100644
+index fca68b0b9f..98dd133f71 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -1814,8 +1814,9 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1733,8 +1733,9 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
  
      auto handle_lightning_indexer = [&](
              const std::vector<ggml_backend_meta_split_state> & src_ss) -> ggml_backend_meta_split_state {
@@ -248,10 +248,10 @@ index 42df0935c7..0aa94cc573 100644
 +    return supports_indexer4(device, dst) || (dst->src[3] && ggml_cuda_lightning_indexer_generic_supported(device, dst));
  }
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 300ec2049e..d22ac761df 100644
+index c7a89d96b1..96b4ac8d5b 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -7369,6 +7369,22 @@ struct ggml_tensor * ggml_lightning_indexer(
+@@ -7362,6 +7362,22 @@ struct ggml_tensor * ggml_lightning_indexer(
      return result;
  }
  

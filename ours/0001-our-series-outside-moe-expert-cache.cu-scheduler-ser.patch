@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 02:13:28 +0000
-Subject: [PATCH 01/29] our series outside moe-expert-cache.cu -- scheduler,
+Subject: [PATCH 01/21] our series outside moe-expert-cache.cu -- scheduler,
  server, MoE / GDN / shared-expert fusions, dedup, slab allocator, the KV
  lending hooks, the checkpoint pool, the RDNA2 rows-abreast K loop
 
@@ -344,10 +344,10 @@ index 5bb00f8e8b..5588fabaa0 100644
          // wip/host-pool-speed (#131): is this routed expert table served by the bounded pinned host POOL
          // (`--host-experts pool`) rather than by a pinned master?  A pool-backed table's whole-table
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index fca68b0b9f..709587060b 100644
+index 71c8fad175..b915527f38 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -953,7 +953,10 @@ struct ggml_backend_meta_buffer_context {
+@@ -968,7 +968,10 @@ struct ggml_backend_meta_buffer_context {
              ne.assign(ss.ne, ss.ne + std::max<size_t>(n_segments, 1)*n_bufs);
          }
          ggml_backend_meta_split_state get() const {
@@ -359,7 +359,7 @@ index fca68b0b9f..709587060b 100644
              ss.axis       = axis;
              ss.n_segments = n_segments;
              memcpy(ss.nr, nr, sizeof(nr));
-@@ -1065,6 +1068,14 @@ struct ggml_tensor * ggml_backend_meta_buffer_simple_tensor(const struct ggml_te
+@@ -1080,6 +1083,14 @@ struct ggml_tensor * ggml_backend_meta_buffer_simple_tensor(const struct ggml_te
      return it->second[index];
  }
  
@@ -374,7 +374,7 @@ index fca68b0b9f..709587060b 100644
  // bytes spanned by all dims except skip_dim
  static size_t ggml_backend_meta_inner_extent(const struct ggml_tensor * tensor, int skip_dim) {
      size_t extent = 0;
-@@ -5922,7 +5933,9 @@ static bool ggml_backend_meta_moe_cache_update(ggml_backend_t backend, const str
+@@ -5948,7 +5959,9 @@ static bool ggml_backend_meta_moe_cache_update(ggml_backend_t backend, const str
      GGML_UNUSED(n_slices_in);
      // Only a routed expert table (a `MUL_MAT_ID` weight with an expert axis) is cacheable, and only the
      // decode/verify band (the narrowest band of the simple backends, see ggml_backend_meta_moe_cache_band).
@@ -385,7 +385,7 @@ index fca68b0b9f..709587060b 100644
          return false;
      }
      if (!ggml_backend_buffer_is_meta(weight_cpy->buffer)) {
-@@ -6353,19 +6366,31 @@ static bool ggml_backend_meta_moe_cache_prefill_stream(ggml_backend_t backend, c
+@@ -6379,19 +6392,31 @@ static bool ggml_backend_meta_moe_cache_prefill_stream(ggml_backend_t backend, c
      return true;
  }
  
@@ -430,7 +430,7 @@ index fca68b0b9f..709587060b 100644
  static bool ggml_backend_meta_moe_cache_remap(ggml_backend_t backend, const struct ggml_tensor * weight,
          const struct ggml_tensor * weight_cpy, const struct ggml_tensor * ids, bool check_only) {
      if (weight == nullptr || weight_cpy == nullptr || ids == nullptr || weight->ne[2] < 2) {
-@@ -6377,11 +6402,11 @@ static bool ggml_backend_meta_moe_cache_remap(ggml_backend_t backend, const stru
+@@ -6403,11 +6428,11 @@ static bool ggml_backend_meta_moe_cache_remap(ggml_backend_t backend, const stru
      const size_t              n_backends = ggml_backend_meta_n_backends(backend);
      const ggml_backend_meta_split_state ss = ggml_backend_meta_get_split_state(weight_cpy, /*assume_sync =*/ false);
      if (ss.n_segments != 1 || ss.nr[0] != 1 || ss.axis < 0 || ss.axis >= GGML_MAX_DIMS) {
@@ -444,7 +444,7 @@ index fca68b0b9f..709587060b 100644
      }
      bool all = true;
      for (size_t j = 0; j < n_backends; j++) {
-@@ -6398,39 +6423,14 @@ static bool ggml_backend_meta_moe_cache_remap(ggml_backend_t backend, const stru
+@@ -6424,39 +6449,14 @@ static bool ggml_backend_meta_moe_cache_remap(ggml_backend_t backend, const stru
              }
              ids_j = si;
          }
@@ -3380,7 +3380,7 @@ index 3e8a906e97..0121d3a27d 100644
      auto & cells = v_cells[0];
  
 diff --git a/src/llama-kv-region.cpp b/src/llama-kv-region.cpp
-index 7d45ce967e..c62e205492 100644
+index fcfa9eecf6..8f8e355cb4 100644
 --- a/src/llama-kv-region.cpp
 +++ b/src/llama-kv-region.cpp
 @@ -928,6 +928,7 @@ bool llama_kv_cache::is_streaming(uint32_t n_kv) const {
@@ -3521,10 +3521,10 @@ index 210e0c1597..c7c5ad84e2 100644
      bool no_alloc;
      bool load_mtp;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index ba13ec6c97..02ce2fd8e7 100644
+index d9ba939e1b..92b09ff41a 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -605,6 +605,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -612,6 +612,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
  
      static const std::regex pattern_output_weight("output\\.weight");
      static const std::regex pattern_output_bias  ("output\\.bias");
@@ -3532,7 +3532,7 @@ index ba13ec6c97..02ce2fd8e7 100644
  
      // NemoChonk recurrent (GDN) layers: h heads, k/v/beta laid out [r][h][x] (r householder steps outermost).  Every
      // tensor splits by whole heads with the SAME head boundary in every segment, so each device holds the same layout
-@@ -885,6 +886,11 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -912,6 +913,11 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
              }
              return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1);
          }
@@ -3544,7 +3544,7 @@ index ba13ec6c97..02ce2fd8e7 100644
          if (std::regex_match(tensor_name, pattern_output_bias)) {
              const ggml_tensor * output_weight = ud->model->get_tensor("output.weight");
              GGML_ASSERT(output_weight != nullptr);
-@@ -2509,6 +2515,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2538,6 +2544,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      // wip/moe-cache-autosize: host-resident MoE expert bytes for the --fit arena floor reservation
      moe_host_expert_bytes = ml.moe_host_expert_bytes;

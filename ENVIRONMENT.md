@@ -1882,3 +1882,22 @@ The two default-on RDNA4 mechanisms added in `v20-96585a55b-r680` (`GGML_CUDA_FA
 end-user option, tuning value or CLI flag was added; both are ON when unset on RDNA4 and `0` restores the pre-r680
 path (`family-switch` rows `r680-q8-sparse-tile` and `r680-q8-wmma-indexer`; `exact` row
 `r680-rdna4-indexer-kernels` for the bit-identical indexer kernels).
+
+## 74. (scope note) upstream SYCL `GGML_SYCL_DNN_DETERMINISTIC` — upstream-owned, out of scope for this AMD/ROCm delivery
+
+`GGML_SYCL_DNN_DETERMINISTIC` (value-gated, default `0`; `1` asks oneDNN's deterministic mode for the oneDNN
+matmuls) was added by upstream HOP-4 commit `27f9abaa5` and is read only by `ggml/src/ggml-sycl/ggml-sycl.cpp`
+under `GGML_SYCL_DNNL`.  The delivery is AMD/ROCm (HIP) specific and adds no SYCL backend code: this variable is
+**upstream-owned and out of scope** here, not shipped or read by any HIP/ROCm path, and is catalogued by reference
+to upstream's `docs/backend/SYCL.md` and [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §74.  It is not a supported or
+delivery-tested configuration; setting it on a HIP build has no effect.
+
+## 75. (pointer) NemoChonk prefill tensor split, derived-mask indexer, top-k filter and Q8_0 prefill/sparse thresholds — kill switches, not end-user variables
+
+The PR #682 mechanisms added in `v20-96585a55b-r684` (`GGML_CUDA_TOP_K_FILTER`, `LLAMA_NC_TP_ATTN`,
+`LLAMA_NC_TP_INDEXER`, the extended `GGML_CUDA_FA_TILE_Q8_SPARSE` 8-head threshold and prefill
+`GGML_CUDA_LIGHTNING_INDEXER4_Q8`, and the `LLAMA_NC_TP_CENSUS` diagnostic) are kill switches and diagnostics,
+catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §75 (extended switches in §73).  No end-user option, tuning value or
+CLI flag was added; each is ON when unset and `0` restores the pre-r684 path (`exact` rows `r684-topk-filter`,
+`r684-sparse-list-bitmap`, `r684-derived-mask-tp-indexer`; `family-switch` rows `r684-nc-tp-attn`,
+`r684-q8-wmma-indexer-prefill`, `r684-q8-sparse-tile-gqa8`).

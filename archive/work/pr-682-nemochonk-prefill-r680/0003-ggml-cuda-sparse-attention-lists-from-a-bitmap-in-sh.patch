@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 1474923a5b2caea643153585e1602e2fa25870a2 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 28 Dec 2026 08:07:11 +0000
-Subject: [PATCH 25/29] ggml-cuda: sparse attention lists from a bitmap in
- shared memory (up to 262144 cells)
+Subject: [PATCH 3/7] ggml-cuda: sparse attention lists from a bitmap in shared
+ memory (up to 262144 cells)
 
 flash_attn_topk_to_sparse_indices_kernel wrote and scanned a byte per cell of the whole cache for every 8 queries above
 32768 cells.  A bitmap in shared memory gives the same ascending list, and its popcounts the place of each picked cell for
@@ -16,10 +16,10 @@ FLASH_ATTN_EXT with top_k 2048, 1024 queries, Q8_0 K/V, R9700: 6.95 -> 6.65 ms a
  2 files changed, 60 insertions(+), 31 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
-index 9db9a1eaeb..95db69e41f 100644
+index 3a80c8b546..5a64e05714 100644
 --- a/ggml/src/ggml-cuda/fattn-common.cuh
 +++ b/ggml/src/ggml-cuda/fattn-common.cuh
-@@ -1906,7 +1906,9 @@ void launch_fattn(
+@@ -1902,7 +1902,9 @@ void launch_fattn(
              const size_t n_mem = size_t(n_kv_max)*n_lists;
              sparse_membership.alloc((n_mem + sizeof(int) - 1)/sizeof(int));
              uint8_t * cell_mem = nullptr;

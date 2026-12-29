@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 484b37a415f93161959fd9a97aa1f39c252f2b3e Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 28 Dec 2026 08:52:40 +0000
-Subject: [PATCH 27/29] nemochonk: -sm tensor splits the query heads of the
+Subject: [PATCH 5/7] nemochonk: -sm tensor splits the query heads of the
  attention layers
 
 With one KV head the generic rules put a whole attention layer on one device while the other waits.  K, V and their cache
@@ -15,7 +15,7 @@ this costs 0.5-1.0 GiB more per device at 262144 cells.  LLAMA_NC_TP_ATTN=0 keep
  1 file changed, 16 insertions(+), 2 deletions(-)
 
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index a5c2ec382b..e58c356a7d 100644
+index ba13ec6c97..3f201da61c 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -464,6 +464,13 @@ llama_model * llama_model_create(llama_model_loader & ml, const llama_model_para
@@ -32,7 +32,7 @@ index a5c2ec382b..e58c356a7d 100644
  struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const struct ggml_tensor * tensor, void * userdata) {
      const llama_meta_device_get_split_state_userdata * ud = (const llama_meta_device_get_split_state_userdata *) userdata;
      const llama_hparams & hparams = ud->model->hparams;
-@@ -645,6 +652,8 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -640,6 +647,8 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
              std::regex_match(tensor_name, pattern_ssm_dt) || std::regex_match(tensor_name, pattern_nc_ssm_norm);
      }();
  
@@ -41,7 +41,7 @@ index a5c2ec382b..e58c356a7d 100644
      struct tensor_config {
          ggml_backend_meta_split_axis axis;
  
-@@ -741,6 +750,9 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -736,6 +745,9 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
                  return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "attn_output.weight");
              }
          }
@@ -51,7 +51,7 @@ index a5c2ec382b..e58c356a7d 100644
          if (is_dsv4) {
              if (std::regex_match(tensor_name, pattern_kv_cache) ||
                      std::regex_match(tensor_name, pattern_dsv4_state)) {
-@@ -1212,7 +1224,9 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -1185,7 +1197,9 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
              }
          } else {
              // regular attention
@@ -62,7 +62,7 @@ index a5c2ec382b..e58c356a7d 100644
              const uint32_t n_embd_q = n_gqa * hparams.n_embd_head_k(il);
  
              // to handle head sizes like 80, only increase granularity while it doesn't cause underutilization
-@@ -3434,7 +3448,7 @@ bool llama_model::kv_cache_split_mirrored() const {
+@@ -3394,7 +3408,7 @@ bool llama_model::kv_cache_split_mirrored() const {
          return true;
      }
      return arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41 ||

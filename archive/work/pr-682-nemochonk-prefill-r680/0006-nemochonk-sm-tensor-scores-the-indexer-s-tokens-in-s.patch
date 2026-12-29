@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 480ac3c633f2afa69201212ef9aa65da518a32e7 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 28 Dec 2026 09:04:15 +0000
-Subject: [PATCH 28/29] nemochonk: -sm tensor scores the indexer's tokens in
+Subject: [PATCH 6/7] nemochonk: -sm tensor scores the indexer's tokens in
  slices, one per device
 
 Every device scored and sorted all tokens of a prefill batch.  Now each takes its own token slice (TOKEN_SCATTER of the
@@ -18,13 +18,13 @@ same text.
  2 files changed, 71 insertions(+), 9 deletions(-)
 
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index b1db67864b..aaaf153e32 100644
+index 98dd133f71..71c8fad175 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -668,6 +668,21 @@ static size_t ggml_backend_meta_buffer_type_get_alloc_size(ggml_backend_buffer_t
-             return slice_size;
-         }
-     }
+@@ -611,6 +611,21 @@ static size_t ggml_backend_meta_buffer_type_get_compute_chunk_bytes(ggml_backend
+ 
+ static size_t ggml_backend_meta_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
+     const size_t n_simple_bufts = ggml_backend_meta_buft_n_bufts(buft);
 +    // The score matrix of a token-split indexer, [n_kv, n_tokens] F32: a device holds the rows of its token slice only, at
 +    // most ceil(n_tokens/n) of them (see TOKEN_SCATTER in the split states).  At 262144 cells and 2048 tokens the whole
 +    // matrix is 2 GiB on every device.
@@ -43,7 +43,7 @@ index b1db67864b..aaaf153e32 100644
      size_t max_alloc_size = 0;
      for (size_t i = 0; i < n_simple_bufts; i++) {
          const size_t alloc_size = ggml_backend_buft_get_alloc_size(ggml_backend_meta_buft_simple_buft(buft, i), tensor);
-@@ -1814,6 +1829,16 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1733,6 +1748,16 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
  
      auto handle_lightning_indexer = [&](
              const std::vector<ggml_backend_meta_split_state> & src_ss) -> ggml_backend_meta_split_state {

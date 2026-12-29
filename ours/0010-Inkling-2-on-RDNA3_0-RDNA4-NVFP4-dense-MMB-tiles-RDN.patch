@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Tue, 1 Dec 2026 17:20:56 -0800
-Subject: [PATCH 10/29] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 dense MMB tiles
+Subject: [PATCH 10/21] Inkling 2 on RDNA3_0 / RDNA4 -- NVFP4 dense MMB tiles
  (RDNA4), short conv state read in place, relative-bias table in one launch,
  bias index filled in place, 64-column FA tile for the indexed bias, MoE GEMV
  rows-per-block packing, depth mix read without a copy, NVFP4 MoE decode on
@@ -182,7 +182,7 @@ LLAMA_INKLING_LEVEL_ORDER=0 turns it off.
  create mode 100644 ggml/src/ggml-cuda/inkling2-rdna3.cuh
 
 diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
-index 3a80c8b546..9db9a1eaeb 100644
+index 5a64e05714..95db69e41f 100644
 --- a/ggml/src/ggml-cuda/fattn-common.cuh
 +++ b/ggml/src/ggml-cuda/fattn-common.cuh
 @@ -1600,7 +1600,11 @@ void launch_fattn(
@@ -198,7 +198,7 @@ index 3a80c8b546..9db9a1eaeb 100644
  ) {
      constexpr int ncols = ncols1 * ncols2;
  
-@@ -2224,6 +2228,9 @@ void launch_fattn(
+@@ -2226,6 +2230,9 @@ void launch_fattn(
          }
      }
  #endif // GGML_USE_HIP

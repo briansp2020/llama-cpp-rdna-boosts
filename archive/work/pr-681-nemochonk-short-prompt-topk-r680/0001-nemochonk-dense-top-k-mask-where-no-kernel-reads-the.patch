@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From f71c9310860b622c063f45d3dbae68ef0c0a40f5 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 28 Dec 2026 09:24:03 +0000
-Subject: [PATCH 22/29] nemochonk: dense top-k mask where no kernel reads the
- top-k list
+Subject: [PATCH] nemochonk: dense top-k mask where no kernel reads the top-k
+ list
 
 In prefill the graph hands the top-k list to FLASH_ATTN_EXT without a top-k mask.  On HIP only the RDNA4 sparse kernel
 reads that list, and it starts at 4096 cells.  Any other kernel attends to every visible cell instead of the 2048 picked
@@ -16,10 +16,10 @@ ones, without an error.  That is the case for batches at 2304-3840 cells, which 
  1 file changed, 19 insertions(+), 1 deletion(-)
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index e3d7dd54a9..ef6ccda5b9 100644
+index 59d3913b78..b6c348805a 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -4023,6 +4023,19 @@ static bool llama_nemochonk_decode_sparse_enabled() {
+@@ -4017,6 +4017,19 @@ static bool llama_nemochonk_decode_sparse_enabled() {
      return v;
  }
  
@@ -39,7 +39,7 @@ index e3d7dd54a9..ef6ccda5b9 100644
  // Q8_0 K/V has a sparse tile kernel on RDNA4 only (GGML_CUDA_FA_TILE_Q8_SPARSE=0: off, the row list form instead)
  static bool llama_nemochonk_tile_q8_sparse(const llama_model & model, int il) {
      static const bool enabled = [] {
-@@ -4132,6 +4145,11 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -4126,6 +4139,11 @@ ggml_tensor * llm_graph_context::build_attn(
                      n_tokens / k->ne[3] <= 8 &&
                      ((k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16) ||
                       (k->type == GGML_TYPE_Q8_0 && v->type == GGML_TYPE_Q8_0 && llama_nemochonk_tile_q8_sparse(model, il)));
@@ -51,7 +51,7 @@ index e3d7dd54a9..ef6ccda5b9 100644
              const bool gather_host_kv =
                  cparams.flash_attn && !cparams.kv_offload_dir.empty() &&
                  ggml_backend_sched_get_n_backends(sched) > 1 &&
-@@ -4156,7 +4174,7 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -4150,7 +4168,7 @@ ggml_tensor * llm_graph_context::build_attn(
                  ggml_build_forward_expand(gf, kv_rows);
                  ggml_build_forward_expand(gf, mask);
              } else if (llama_nemochonk_sparse_topk_mode() == 3 && mask && mask->ne[3] == 1 && mask->ne[1] == n_tokens &&

@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 1a4e06710d6facf899fa4661b0099e3f50fa4131 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Mon, 28 Dec 2026 14:54:57 +0000
-Subject: [PATCH 29/29] nemochonk: Q8_0 indexer keys use the WMMA kernel in
+Subject: [PATCH 7/7] nemochonk: Q8_0 indexer keys use the WMMA kernel in
  prefill too, where it scores in parts (RDNA4)
 
 Prefill kept the fused filtered op for Q8_0 keys because the whole score matrix did not fit with -ub 2048.  The part form
