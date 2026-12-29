@@ -16,8 +16,8 @@ git clone -b v20-96585a55b-r684 https://github.com/stew675/llama-cpp-rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout 96585a55b
 bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r684 release
-git am ../ours-branch/ours/*.patch                               # 22 patches (0001-0022)
-git rev-parse HEAD^{tree}                                        # 09905ff4095b...
+git am ../ours-branch/ours/*.patch                               # 23 patches (0001-0023)
+git rev-parse HEAD^{tree}                                        # c29b1f60d9bf...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
@@ -83,7 +83,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `09905ff4095b`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `c29b1f60d9bf`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -157,7 +157,7 @@ results for several engines on R9700 cards with its own runner.
 - **0001** is everything outside `moe-expert-cache.cu` that predates the 2026-12-01 cleanup; **0005** is our
   `--host-experts mmap` expert-cache tier. The release's `moe-expert-cache.cu` stays as released: our code lives in
   `moe-expert-tier.inc` and `moe-expert-tier-state.inc` and runs only for sparse (mmap) tables.
-- **0002-0022** each cover one area; a patch lists its changes in the order they were added.
+- **0002-0023** each cover one area; a patch lists its changes in the order they were added.
 - A fix to one of our patches goes into that patch, not into a new one.
 - Every behaviour change has an environment switch. The table gives the value that turns it off (or the opt-in).
   Changes marked bit-identical give the same output on or off.
@@ -188,6 +188,7 @@ results for several engines on R9700 cards with its own runner.
 | 0020 | **moe cache: a layer that runs twice per graph shares its remap launch**<br>A layer visited twice per graph (a looped model) alternates between two routing buffers, so its tables never shared one device remap launch; the last two buffers are now remembered (124 -> 64 launches per graph there). A layer that runs once is unaffected | (none) |
 | 0021 | **expert ids kept alive for the down + weighted reduction fold**<br>The fold's down launch also writes the reduction, so it declined whenever the allocator had placed that output over the expert ids. The ids are now an allocation dependency of the output, and the fold no longer declines for this. Output unchanged on the models here | (none) |
 | 0022 | **sparse attention lists from the shared-memory bitmap up to 393,216 cells (was 262,144)**<br>Above the limit the lists came from a per-list byte plane, which is slower and takes extra VRAM. At 393,216 cells the bitmap takes 60 KiB of the GPU's 64 KiB of shared memory, so this is the ceiling of the form. NemoChonk-Nano at a 384K context, 378K-token prompt: prefill 4,312 -> 4,777 t/s, peak VRAM per GPU 32,504 -> 31,857 MiB. Output unchanged | (none) |
+| 0023 | **server: whole prompt ubatches go to the prompts with the fewest tokens left (recurrent / hybrid models)**<br>These models take whole ubatches while a prompt continues. With more prompts than a step has room for (two are enough at `-b` = `-ub`), the lowest slots took every step. NemoChonk-Nano, a 1.6K-token follow-up sent during the read of a 165K cold prompt on a lower slot: first token after 33.7 s -> 1.4 s at `-b 2048` (1.8 s at `-b 4096`, with or without the patch). A prompt that got nothing for 16 steps in a row goes first, so a long one still finishes under a stream of short ones. Output unchanged | `LLAMA_SERVER_PREFILL_SHORT_FIRST=0` |
 
 ## Settings that matter for this series
 
@@ -290,7 +291,30 @@ History, measured on our builds while these patches were ours: Unsloth `NemoChon
 
 `-sm layer` without MTP decodes 70 t/s at depth 0. The table was measured on r578 + 36; the folds added in r586 + 41 (the former 0034-0041) gave about 8 % more decode and 14 % more MTP decode at depth 0 (`-sm tensor` 95 -> 103 t/s, `-sm tensor` + MTP n-max 3 131-134 -> 151-152 t/s), not re-measured with `bench/llbench.py`. With MTP (and MTP + `ngram-mod`) the greedy text equals the text without it in each split mode. `-sm tensor` against `-sm layer`: full-logit KLD 0.0015, same top token 98.2 % (wikitext, 4 x 2048), the size of the release-vs-upstream difference on this model; `-ts 5,6` gives the same. A slot saved under one split mode restores under the other (byte-identical re-save). With `ngram-mod` and no model drafter (rollback window 0) every draft takes the server's checkpoint path, which is not exact for NemoChonk in either split mode.
 
-## Validation (r684 + 22, 2026-12-29)
+## Validation (r684 + 23, 2026-12-29)
+
+- r684 + 22 plus 0023 (server only): the order in which waiting prompts are read on recurrent / hybrid models. The production
+  compose file now runs `-b 4096` (was 2048).
+- First token of a 1.6K-token follow-up sent during the read of a 165K cold prompt, NemoChonk-Nano, cold prompt on the lowest /
+  highest slot: without the patch 33.7 / 1.5 s at `-b 2048` and 1.8 / 1.8 s at `-b 4096`; with it 1.4 / 1.4 s and 1.8 / 1.8 s. A
+  new 10K prompt during the same read: 1.9 s and 4.2 s. A 60K prompt under a constant stream of 5K prompts finished in 173 s and
+  134 s. These runs predate the last edit, which turns the new order off while a request is paused for KV space; that
+  case was reviewed but not run.
+- The production compose settings, NemoChonk-Nano at 384K: greedy text `acae5de9afcf` at 100K. That is the text of `-b 4096`, with
+  or without the patch (`-b 2048`: `c8f11a1d9249`, as before). 15 of 15 tool-call runs. A 52K-token code context with the model's
+  default sampling: 112 t/s for one request, 133 t/s for two together. 0 faults.
+- The same model at 256K, `-b 2048`: prefill at 31K / 130K / 253K 5,522 / 5,220 / 4,946 t/s, decode 135 / 127 / 127 t/s, peak
+  30,967 MiB.
+- Qwen3.8-Flash-Next with its compose file: the same output as before. Greedy `d7a351727c4d`, the 4.4K prompt set
+  `48c8dc8d1949`, mid prefill `1997f40e8a3c`, depth texts `8bb1a8df2fa9` / `1eef80d2cd8b`, 256K needle 6,358 (4,192 t/s
+  prefill); 0 faults. Qwen4-35B-A3B (Q4_K_M): `883dd2a237df` / `8474808ebf1b`. 45 of 45 tool-call runs.
+- Validation suites on all 23 patches (7-model comparison against the stock r684 release, one-GPU configuration, `-sm layer` and
+  `-sm tensor`, Inkling-2-Mini): PASS, 0 problems, 0 warnings. The gfx1100 compile was not repeated for this server-only patch.
+- No KLD run and no stress run. `--act-type bf16` was not tested with this series.
+- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
+  from a fresh clone) is tree `c29b1f60d9bf`.
+
+### r684 + 22 (2026-12-29)
 
 - r684 + 21 plus 0022: the sparse attention lists come from the shared-memory bitmap up to 393,216 cells (was 262,144). The
   production compose file now runs a 384K context (`-c 393216`), shared by its 4 slots.
@@ -329,25 +353,4 @@ History, measured on our builds while these patches were ours: Unsloth `NemoChon
 - `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
   from a fresh clone) is tree `bd467fb26808`.
 
-### r681 + 29 (2026-12-28)
-
-- Production is now Mistral NemoChonk-Nano-95B-A7B (UD-Q4_K_XL), all in VRAM. The Qwen3.8-Flash-Next setup it replaces stays
-  in `deploy/docker-compose.qwen3.8-flash-next.yaml` and still runs on this series.
-- Rebased from r674 onto r681 (upstream `96585a55b`). Dropped, in the release now: 0022-0024 (PR #679). New: 0022-0029, NemoChonk
-  prefill (0022 is PR #681, in the release since r683; 0023-0029 are PR #682).
-- The runs marked (a) are on this series before one last change to 0001: `GGML_CUDA_FA_TILE_PERM=0` now also reaches the sparse
-  tile kernel. The default path is the same; the runs marked (b) are on the published tree.
-- (b) The production compose file, NemoChonk-Nano: 253K prompt 5,041 t/s prefill and 128 t/s decode, two 110K prompts at once, all
-  codes found; peak 31,105 of 32,624 MiB per GPU; 45 of 45 tool-call runs; longest wait for the server 0.53 s; 0 faults.
-- (b) UD-Q4_K_XL against UD-Q8_K_XL (the same MXFP4 experts, BF16 instead of Q8_0 elsewhere): KLD 0.0016, same top token 98.3 %; Q8
-  against itself at another ubatch 0.0009, 98.9 %. Q8 decodes 21-24 % slower and leaves about 180 MiB per GPU.
-- (a) Qwen3.8-Flash-Next with its compose file: the same output as r674 + 24. Greedy `d7a351727c4d`, the 4.4K prompt set
-  `48c8dc8d1949` (165 t/s), mid prefill `1997f40e8a3c`, depth texts `8bb1a8df2fa9` / `1eef80d2cd8b`, 256K needle 6,358 (4,204 t/s
-  prefill); 0 faults. Qwen4-35B-A3B (Q4_K_M): `883dd2a237df` / `8474808ebf1b`. 45 of 45 tool-call runs.
-- (a) Validation suites on all 29 patches (7-model comparison against the stock r681 release, one-GPU configuration, `-sm layer` and
-  `-sm tensor`, Inkling-2-Mini): PASS, 0 problems, 0 warnings. Compiles for gfx1100.
-- No stress run. `--act-type bf16` was not tested with this series.
-- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
-  from a fresh clone) is tree `a1d1777e4ccd`.
-
-Earlier validation runs (r542 to r674) are in this file's git history.
+Earlier validation runs (r542 to r681) are in this file's git history.

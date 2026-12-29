@@ -23,7 +23,7 @@ services:
       llama-server --host 0.0.0.0 --port 8080
       -m /models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
       -ngl 99 -sm tensor -fa on -fit off
-      -c 393216 -np 4 -kvu -ctk q8_0 -ctv q8_0 -ub 2048 -b 2048 -cram 10240
+      -c 393216 -np 4 -kvu -ctk q8_0 -ctv q8_0 -ub 2048 -b 4096 -cram 10240
       --jinja --reasoning-effort low --n-predict 32768
       --spec-type draft-mtp -md /models/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf
       -ngld 99 -ctkd q8_0 -ctvd q8_0 --spec-draft-n-max 3 --spec-draft-sampling probabilistic
