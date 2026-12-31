@@ -224,7 +224,7 @@ prefill widths, where the layer grouping above runs first (with the plan's Issue
  create mode 100644 ggml/src/ggml-cuda/moe-expert-tier.inc
 
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index af05cf0003..b6a8fbe328 100644
+index 746f2463fe..4220568f34 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -1640,6 +1640,11 @@ struct ggml_backend_sched_split {
@@ -387,7 +387,7 @@ index af05cf0003..b6a8fbe328 100644
      int n = 0;
      size_t total = 0;
      ggml_backend_t split_backend = sched->backends[split->backend_id];
-@@ -4984,7 +5041,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4997,7 +5054,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
          // wip/flash-next-prefill: in PIPELINE mode the split input IS an offset inside the current buffer -- wait
          // for that buffer's fill, point the input at it, and consume it in place.  No lookup, no drain, and the
          // capture-safety width check below.
