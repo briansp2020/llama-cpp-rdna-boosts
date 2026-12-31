@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bsp2020 <bsp2020@gmail.com>
+Date: Sat, 26 Dec 2026 16:50:41 +0000
+Subject: [PATCH 20/23] ggml-cuda: keep the expert ids alive for the down +
+ weighted reduction fold
+
+---
+ ggml/src/ggml-cuda/ggml-cuda.cu | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index a9c4b8a92a..63a2dc0821 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -14373,6 +14373,10 @@ static void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx
+             if (ggml_match_moe_weighted_reduction(cgraph, i, match)) {
+                 params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(match.experts), match.dst);
+                 params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(match.weights), match.dst);
++                if (match.experts->op == GGML_OP_MUL_MAT_ID && match.experts->ne[2] == 1) {
++                    // the down launch that also writes this reduction (ggml_cuda_mwr_fold_mark) still reads its ids
++                    params->add_alloc_dep(params->user_data, match.experts->src[2], match.dst);
++                }
+                 if (match.expert_scale != nullptr) {
+                     params->add_alloc_dep(
+                         params->user_data, const_cast<ggml_tensor *>(match.expert_scale), match.dst);
+-- 
+2.53.0
+
