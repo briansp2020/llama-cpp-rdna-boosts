@@ -38,7 +38,7 @@ set, both first-token sets).
  6 files changed, 214 insertions(+), 16 deletions(-)
 
 diff --git a/src/llama-batch.cpp b/src/llama-batch.cpp
-index f23de8109d..0b898194bf 100644
+index 5d100e1b66..05ffb19d6f 100644
 --- a/src/llama-batch.cpp
 +++ b/src/llama-batch.cpp
 @@ -8,6 +8,7 @@
@@ -49,7 +49,7 @@ index f23de8109d..0b898194bf 100644
  #include <cassert>
  #include <cstring>
  #include <algorithm>
-@@ -1062,13 +1063,71 @@ void llama_batch_allocr::clear() {
+@@ -1075,13 +1076,71 @@ void llama_batch_allocr::clear() {
      std::fill(seq_idx.begin(), seq_idx.end(), -1);
  }
  
@@ -123,7 +123,7 @@ index f23de8109d..0b898194bf 100644
      const bool mixed_batch = !is_embd_vec.empty();
  
      // a ubatch with a single kind of rows is emitted as a plain token or embd ubatch
-@@ -1081,9 +1140,6 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
+@@ -1094,9 +1153,6 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
      const bool mixed     = mixed_batch && n_embd_rows > 0 && n_embd_rows < n_tokens;
      const bool use_token = batch.token && !(mixed_batch && n_embd_rows == n_tokens);
      const bool use_embd  = batch.embd  && !(mixed_batch && n_embd_rows == 0);
@@ -133,7 +133,7 @@ index f23de8109d..0b898194bf 100644
      const bool has_state = !state_vec.empty();
      const bool has_row   = !embd_row_vec.empty();
      const bool has_srow  = !state_row_vec.empty();
-@@ -1092,6 +1148,11 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
+@@ -1105,6 +1161,11 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
      const int64_t n_state_all = has_state ? (int64_t) n_tokens*n_embd_state : 0;
      const int64_t n_pos_all   =             (int64_t) n_tokens*n_pos_per_embd;
  
@@ -146,10 +146,10 @@ index f23de8109d..0b898194bf 100644
      udata->embd      .resize(n_embd_all);
      udata->embd_state.resize(n_state_all);
 diff --git a/src/llama-batch.h b/src/llama-batch.h
-index a9f6a37014..e79fdd548f 100644
+index 6bcb8e179b..2a19b6ecac 100644
 --- a/src/llama-batch.h
 +++ b/src/llama-batch.h
-@@ -289,6 +289,10 @@ private:
+@@ -293,6 +293,10 @@ private:
      std::vector<int32_t>        span_type;  // empty if no entry has a span
      std::vector<int32_t>        attn_scope; // empty if no entry has one
  
@@ -161,10 +161,10 @@ index a9f6a37014..e79fdd548f 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 2b19977b52..e3e29ecbca 100644
+index c383c0e127..680a8c8b39 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -6964,6 +6964,57 @@ static bool llama_state_async_enabled(size_t total) {
+@@ -7052,6 +7052,57 @@ static bool llama_state_async_enabled(size_t total) {
      return total <= max_bytes || llama_state_banded_enabled();
  }
  
@@ -222,7 +222,7 @@ index 2b19977b52..e3e29ecbca 100644
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
  // pinned regions and the device copies back to back, so a 112.6 MiB recurrent checkpoint paid ~5.3 ms of
  // memcpy plus ~6.4 ms of device copies per restore (and 5.7 + 6.3 per save) serially.  The pieces are cut into
-@@ -7754,6 +7805,25 @@ public:
+@@ -7842,6 +7893,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -248,7 +248,7 @@ index 2b19977b52..e3e29ecbca 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -8069,6 +8139,25 @@ public:
+@@ -8157,6 +8227,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -275,7 +275,7 @@ index 2b19977b52..e3e29ecbca 100644
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 6c0731056d..bbac7bafc3 100644
+index 110aa492bf..2e7a0d318d 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -13,6 +13,7 @@
@@ -287,10 +287,10 @@ index 6c0731056d..bbac7bafc3 100644
  #include <vector>
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index b6cfe8828d..8409685666 100644
+index d63900c55c..738a896b18 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -6175,6 +6175,23 @@ private:
+@@ -6238,6 +6238,23 @@ private:
                          // extract the logits only for the last token
                          batch.set_output(batch.size() - 1, true);
  

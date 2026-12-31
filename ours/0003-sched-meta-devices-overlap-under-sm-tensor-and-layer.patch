@@ -138,18 +138,18 @@ the same refused fill, no fault, text = GGML_SCHED_PIPELINE=0.
 ---
  ggml/include/ggml-backend.h                   |   6 +
  ggml/src/ggml-alloc.c                         |  13 +
- ggml/src/ggml-backend-meta.cpp                | 192 +++++++++++-
- ggml/src/ggml-backend.cpp                     | 289 +++++++++++++++++-
+ ggml/src/ggml-backend-meta.cpp                | 192 ++++++++++-
+ ggml/src/ggml-backend.cpp                     | 325 ++++++++++++++++--
  .../ggml-cuda/ggml-cuda-moe-cache-hooks.cu    |  21 +-
  src/llama-context.cpp                         |  20 ++
  src/llama-kv-cache.cpp                        |  13 +
- 7 files changed, 539 insertions(+), 15 deletions(-)
+ 7 files changed, 542 insertions(+), 48 deletions(-)
 
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index 014ab92227..e7b2fa884d 100644
+index a5936f399f..f8b57a19fa 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
-@@ -657,6 +657,12 @@ GGML_API bool                 ggml_backend_event_elapsed_time(ggml_backend_event
+@@ -662,6 +662,12 @@ GGML_API bool                 ggml_backend_event_elapsed_time(ggml_backend_event
      // Same caller contract as async inputs: synchronize before the next graph. Needs backends with events.
      GGML_API void                 ggml_backend_sched_set_eager_copies(ggml_backend_sched_t sched, bool enable);
      GGML_API void                 ggml_backend_sched_synchronize(ggml_backend_sched_t sched);
@@ -191,10 +191,10 @@ index d19adae53c..2bfe12258f 100644
              if (galloc->buffers[j] == galloc->buffers[i]) {
                  galloc->buffers[j] = NULL;
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index b915527f38..e6bc195b16 100644
+index f06367efb5..923ff87a5d 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -609,8 +609,69 @@ static size_t ggml_backend_meta_buffer_type_get_compute_chunk_bytes(ggml_backend
+@@ -646,8 +646,69 @@ static size_t ggml_backend_meta_buffer_type_get_compute_chunk_bytes(ggml_backend
      return chunk;
  }
  
@@ -264,7 +264,7 @@ index b915527f38..e6bc195b16 100644
      // The score matrix of a token-split indexer, [n_kv, n_tokens] F32: a device holds the rows of its token slice only, at
      // most ceil(n_tokens/n) of them (see TOKEN_SCATTER in the split states).  At 262144 cells and 2048 tokens the whole
      // matrix is 2 GiB on every device.
-@@ -1176,6 +1237,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(co
+@@ -1213,6 +1274,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(co
  // dense layer under `-sm tensor`, i.e. a --fit that reduced n_gpu_layers): the split-state walk then
  // inspects the classic attention `ggml_view_4d` -> `ggml_permute` pair and aborted on the unallocated
  // intermediate view (issue #170).
@@ -277,7 +277,7 @@ index b915527f38..e6bc195b16 100644
  static ggml_backend_buffer_t ggml_backend_meta_view_chain_buffer(const struct ggml_tensor * tensor) {
      while (tensor != nullptr && tensor->buffer == nullptr && tensor->view_src != nullptr) {
          tensor = tensor->view_src;
-@@ -1927,24 +1994,65 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1964,24 +2031,65 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
              return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
          }
  
@@ -345,7 +345,7 @@ index b915527f38..e6bc195b16 100644
                  ggml_backend_dev_t mdev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buffer));
                  const ggml_backend_meta_device_context * mctx =
                          mdev != nullptr ? (const ggml_backend_meta_device_context *) mdev->context : nullptr;
-@@ -1980,12 +2088,22 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -2017,12 +2125,22 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                                      ret.n_segments = 1;
                                  }
                              }
@@ -370,7 +370,7 @@ index b915527f38..e6bc195b16 100644
              }
              GGML_ASSERT(src_ss[i].axis != GGML_BACKEND_SPLIT_AXIS_UNKNOWN);
          }
-@@ -2571,8 +2689,46 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -2608,8 +2726,46 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
  
      if (it == cache->end() || verify_hit) {
          ss_verify_active = ss_verify_active || verify_hit;   // the recomputation's own source lookups are not verified
@@ -419,7 +419,7 @@ index b915527f38..e6bc195b16 100644
          if (verify_hit) {
              bool same = ss.axis == c.axis && ss.n_segments == c.n_segments;
              for (uint32_t sg = 0; same && sg < ss.n_segments; sg++) {
-@@ -3812,6 +3968,7 @@ struct ggml_backend_meta_context {
+@@ -3854,6 +4010,7 @@ struct ggml_backend_meta_context {
      int   stage_n_slots   = 3;              // the transport's buffer count, read from the devices (see the ctor)
      std::vector<std::vector<ggml_backend_event_t>> stage_done_ev; // [device][slot], upload complete
      std::vector<std::vector<ggml_backend_event_t>> stage_free_ev; // [device][slot], slot reusable
@@ -427,7 +427,7 @@ index b915527f38..e6bc195b16 100644
  
      void *                               comm_ctx       = nullptr;
      ggml_backend_comm_allreduce_tensor_t comm_allreduce = nullptr;
-@@ -3876,6 +4033,8 @@ struct ggml_backend_meta_context {
+@@ -3918,6 +4075,8 @@ struct ggml_backend_meta_context {
              for (size_t j = 0; j < n_devs; j++) {
                  stage_done_ev[j].resize(stage_n_slots, nullptr);
                  stage_free_ev[j].resize(stage_n_slots, nullptr);
@@ -436,7 +436,7 @@ index b915527f38..e6bc195b16 100644
              }
          }
  
-@@ -4127,6 +4286,13 @@ static void ggml_backend_meta_set_tensor_async(ggml_backend_t backend, ggml_tens
+@@ -4169,6 +4328,13 @@ static void ggml_backend_meta_set_tensor_async(ggml_backend_t backend, ggml_tens
              }
              backend_ctx->seg_upload_async_pending = false;
          }
@@ -450,7 +450,7 @@ index b915527f38..e6bc195b16 100644
          ggml_backend_tensor_set(tensor, data, offset, size);
          return;
      }
-@@ -4392,6 +4558,19 @@ static bool ggml_backend_meta_stage_input(ggml_backend_t backend, ggml_tensor *
+@@ -4434,6 +4600,19 @@ static bool ggml_backend_meta_stage_input(ggml_backend_t backend, ggml_tensor *
          }
      }
      backend_ctx->stage_slot_next = (backend_ctx->stage_slot_next + 1) % backend_ctx->stage_n_slots;
@@ -470,7 +470,7 @@ index b915527f38..e6bc195b16 100644
  
      // Reserve every device's ring slot before anything is uploaded: a ring that cannot hold its chunk
      // aborts the whole attempt, because staging only part of an upload would leave the rest on the
-@@ -4588,6 +4767,7 @@ struct ggml_backend_meta_stage_guard {
+@@ -4630,6 +4809,7 @@ struct ggml_backend_meta_stage_guard {
                      simple_tensor->data = chunk.orig;
                  }
                  ggml_backend_event_record(ctx->stage_free_ev[chunk.device][entry.slot], chunk.backend);
@@ -479,10 +479,10 @@ index b915527f38..e6bc195b16 100644
          }
          ctx->stage_pending.clear();
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 402b2af703..4a05c9dbd0 100644
+index a2e623871d..af05cf0003 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -1656,6 +1656,15 @@ struct ggml_backend_sched_moe_ns {
+@@ -1670,15 +1670,21 @@ struct ggml_backend_sched_moe_ns {
  // unstaged path this transport exists to replace -- which is why filling it warns once instead of being silent.
  #define GGML_SCHED_PIPE_SPLITS 512
  
@@ -498,7 +498,16 @@ index 402b2af703..4a05c9dbd0 100644
  struct ggml_backend_sched {
      int64_t stage_min_tokens; // the staging width gate set by the owner, 0: calibrate it from the link
      bool    offload_all;      // set by the owner: ops with host weights run on the device at any batch size
-@@ -1719,6 +1728,8 @@ struct ggml_backend_sched {
+     bool upfront_on; // GGML_SCHED_UPFRONT_INPUTS for the graphs allocated from now on (ggml_backend_sched_set_upfront_inputs)
+     bool is_reset; // true if the scheduler has been reset since the last graph split
+     bool is_alloc;
+-    // GGML_SCHED_DEFER_ALLOC_SYNC: the last alloc_splits skipped the full multi-device sync on a non-growing re-point,
+-    // so the blocking split-input copy fallbacks must synchronize their whole destination backend
+-    bool defer_alloc_sync_active;
+ 
+     int n_backends;
+ 
+@@ -1736,6 +1742,8 @@ struct ggml_backend_sched {
      // the scheduler drives more than one device (a Meta backend or more than one non-CPU backend).
      // GGML_SCHED_LAZY_EVENTS=0 / =1 forces them off / on.
      bool events_pending[GGML_SCHED_MAX_BACKENDS][GGML_SCHED_MAX_COPIES];
@@ -507,7 +516,7 @@ index 402b2af703..4a05c9dbd0 100644
      bool lazy_events;
      struct ggml_tensor ** graph_inputs;
      int n_graph_inputs;
-@@ -1806,6 +1817,19 @@ struct ggml_backend_sched {
+@@ -1823,6 +1831,19 @@ struct ggml_backend_sched {
  
      // inputs of the next split read from the backend of the current split before it computes, see ggml_backend_sched_prefetch_inputs
      ggml_backend_event_t prefetch_events[GGML_SCHED_MAX_BACKENDS]; // created on first use, NULL if the backend has no events
@@ -527,7 +536,7 @@ index 402b2af703..4a05c9dbd0 100644
      bool                 prefetch_tried [GGML_SCHED_MAX_BACKENDS];
  
      // backends that take host inputs with set_tensor_async, see ggml_backend_dev_caps
-@@ -3373,6 +3397,22 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -3390,6 +3411,22 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
      for (int i = 0; i < sched->n_splits; ++i) {
          sched->splits[i].graph.uid = ggml_graph_next_uid();
      }
@@ -550,7 +559,24 @@ index 402b2af703..4a05c9dbd0 100644
  }
  
  static void ggml_backend_sched_on_realloc(ggml_backend_sched_t sched, bool backend_ids_changed, bool graph_size_changed) {
-@@ -3444,7 +3484,8 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+@@ -3417,16 +3454,6 @@ static size_t ggml_backend_sched_get_buffers_size(ggml_backend_sched_t sched) {
+     return size;
+ }
+ 
+-// GGML_SCHED_DEFER_ALLOC_SYNC=1 (opt-in, -sm layer): when no buffer grows, do not wait for every device before the next
+-// graph is re-pointed, so device 0 can start ubatch N+1 while device 1 finishes ubatch N.  The re-point only rewrites
+-// host-side tensor pointers, but it can move an input copy onto memory that the previous graph still uses, and the
+-// event of the current copy slot does not cover that graph (pipeline parallelism keeps several in flight).  A blocking
+-// input upload is not ordered on the compute stream, so it then waits for its whole backend instead of the slot's event.
+-static bool sched_defer_alloc_sync() {
+-    static const bool on = [] { const char * e = GGML_ENV_STR("GGML_SCHED_DEFER_ALLOC_SYNC"); return e != nullptr && atoi(e) != 0; }();
+-    return on;
+-}
+-
+ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+     bool backend_ids_changed = false;
+     for (int i = 0; i < sched->graph.n_nodes; i++) {
+@@ -3471,7 +3498,8 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
          // split) a previous graph's kernels may still be in flight on other devices when the
          // re-point happens, which races cross-device (in-kernel spin / memory faults at multi-ubatch
          // prefill, reproduced on 3x R9700 gfx1201) - so the multi-device path keeps the full
@@ -560,10 +586,13 @@ index 402b2af703..4a05c9dbd0 100644
          // the raw backend count, so a single GPU plus a CPU backend keeps the fast path.
          // A Meta backend (tensor split) presents as a single META device here, but it wraps
          // multiple real devices and drives them on separate device streams.  Counting it as one
-@@ -3469,11 +3510,27 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+@@ -3496,21 +3524,26 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
                  sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids);
          const size_t size_prev = shared ? ggml_backend_sched_get_buffers_size(sched) : 0;
  
+-        const bool skip_sync = sched_defer_alloc_sync() && !buffers_grown && !multi_device;
+-        sched->defer_alloc_sync_active = skip_sync && n_async_devices > 1;
+-
 -        if (buffers_grown || n_async_devices > 1 || multi_device) {
 +        // GGML_SCHED_DEFER_ALLOC_SYNC: on more than one device, when no buffer grows, do not drain BEFORE the re-point,
 +        // as the single-device path does.  With no growth the re-point only rewrites host-side tensor->data; device
@@ -582,16 +611,22 @@ index 402b2af703..4a05c9dbd0 100644
 +        if (buffers_grown || multi) {
              // the re-allocation may cause the split inputs to be moved to a different address
              // synchronize without ggml_backend_sched_synchronize to avoid changing cur_copy
--            for (int i = 0; i < sched->n_backends; i++) {
+-            for (int i = 0; !skip_sync && i < sched->n_backends; i++) {
 -                ggml_backend_synchronize(sched->backends[i]);
+-            }
+-            if (sched->defer_alloc_sync_active) {
+-                static bool logged = false;
+-                if (!logged) {
+-                    logged = true;
+-                    GGML_LOG_INFO("%s: GGML_SCHED_DEFER_ALLOC_SYNC=1: skipped the multi-device sync on a non-growing "
+-                                  "re-point (%d async device(s))\n", __func__, n_async_devices);
 +            if (drain_now) {
 +                for (int i = 0; i < sched->n_backends; i++) {
 +                    ggml_backend_synchronize(sched->backends[i]);
-+                }
+                 }
              }
  
-             if (!ggml_gallocr_reserve_n(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids)) {
-@@ -3489,6 +3546,11 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+@@ -3527,6 +3560,11 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
              GGML_LOG_ERROR("%s: failed to allocate graph\n", __func__);
              return false;
          }
@@ -603,7 +638,7 @@ index 402b2af703..4a05c9dbd0 100644
      }
  
      return true;
-@@ -4602,6 +4664,152 @@ static ggml_backend_event_t ggml_backend_sched_next_copy_event(ggml_backend_sche
+@@ -4685,6 +4723,152 @@ static ggml_backend_event_t ggml_backend_sched_next_copy_event(ggml_backend_sche
      return ev;
  }
  
@@ -756,7 +791,7 @@ index 402b2af703..4a05c9dbd0 100644
  // returns true if the copy is reading asynchronously from host memory; the caller must then synchronize the
  // split backend before that host memory is reused (upstream 62d6c8cb3, D103)
  static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, int input_id, ggml_backend_sched_compute_state & st) {
-@@ -4660,6 +4868,39 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4743,6 +4927,39 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
  
      if ((input->flags & GGML_TENSOR_FLAG_INPUT) ||
          (sched_sync_graph_inputs() && ggml_backend_sched_graph_input(input) != nullptr)) {
@@ -796,7 +831,22 @@ index 402b2af703..4a05c9dbd0 100644
          if (sched->async_inputs && input->buffer != NULL && ggml_backend_buffer_is_host(input->buffer) &&
                  split_backend->iface.set_tensor_async != NULL && split_backend->iface.event_wait != NULL) {
              // stream-ordered host input copy: wait for this backend's previous split on-stream, then enqueue the
-@@ -5047,7 +5288,15 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -4754,11 +4971,9 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+             ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input_cpy));
+         } else {
+             // inputs from the user must be copied immediately to prevent the user overwriting the data before the copy is done
+-            if (sched->events[split_backend_id][sched->cur_copy] != NULL && !sched->defer_alloc_sync_active) {
+-                ggml_backend_event_synchronize(sched_event_get(sched, split_backend_id));
+-            } else {
+-                ggml_backend_synchronize(split_backend);
+-            }
++            // the whole backend, not the event of this copy slot: the re-point may have moved input_cpy onto memory an older
++            // graph still reads (GGML_SCHED_DEFER_ALLOC_SYNC)
++            ggml_backend_synchronize(split_backend);
+             ggml_backend_tensor_copy(input, input_cpy);
+         }
+         return false;
+@@ -5130,7 +5345,15 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
                  input->buffer != NULL &&
                  ggml_backend_buffer_get_usage(input->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
                  !sched_async_large_host_input();
@@ -813,7 +863,20 @@ index 402b2af703..4a05c9dbd0 100644
                  split_backend->iface.event_wait != NULL) {
                  if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
                      sched_event_wait_self(sched, split_backend_id);
-@@ -5130,6 +5379,9 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+@@ -5160,11 +5383,7 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+             // TODO: add public function to facilitate this, since applications do not have direct access to the backend interface
+             if (!copied && (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy))) {
+                 ggml_backend_synchronize(input_backend);
+-                if (sched->events[split_backend_id][sched->cur_copy] != NULL && !sched->defer_alloc_sync_active) {
+-                    ggml_backend_event_synchronize(sched_event_get(sched, split_backend_id));
+-                } else {
+-                    ggml_backend_synchronize(split_backend);
+-                }
++                ggml_backend_synchronize(split_backend);
+                 ggml_backend_tensor_copy(input, input_cpy);
+             }
+             }
+@@ -5213,6 +5432,9 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
      if (split_id + 1 >= sched->n_splits) {
          return;
      }
@@ -823,7 +886,7 @@ index 402b2af703..4a05c9dbd0 100644
      struct ggml_backend_sched_split * split = &sched->splits[split_id];
      struct ggml_backend_sched_split * next  = &sched->splits[split_id + 1];
      const int backend_id = split->backend_id;
-@@ -5573,6 +5825,10 @@ static enum ggml_status ggml_backend_sched_compute_split(ggml_backend_sched_t sc
+@@ -5656,6 +5878,10 @@ static enum ggml_status ggml_backend_sched_compute_split(ggml_backend_sched_t sc
              split->stage_ok = sched_pipe_split_set(sched, split, &need) > 0;
          }
  
@@ -834,7 +897,7 @@ index 402b2af703..4a05c9dbd0 100644
          // ensure the previous split's async work has completed before we start
          // this split, the allocator may have reused buffer regions across splits
          if (split->n_inputs == 0 && st.prev_backend_id >= 0 && st.prev_backend_id != split_backend_id) {
-@@ -5977,6 +6233,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -6060,6 +6286,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
              }
          }
          sched->lazy_events = sched_lazy_events(meta || n_gpu > 1);
@@ -842,7 +905,7 @@ index 402b2af703..4a05c9dbd0 100644
      }
  
      ggml_backend_sched_set_graph_size(sched, graph_size);
-@@ -6152,14 +6409,24 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -6235,14 +6462,24 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
      if (sched == NULL) {
          return;
      }
@@ -867,7 +930,7 @@ index 402b2af703..4a05c9dbd0 100644
          for (int s = 0; s < GGML_SCHED_PIPE_MAX_BUFS; s++) {   // one done/free event per pipeline buffer
              ggml_backend_event_free(sched->stage_done_ev[b][s]);
              ggml_backend_event_free(sched->stage_free_ev[b][s]);
-@@ -6276,11 +6543,18 @@ bool ggml_backend_sched_can_reuse(ggml_backend_sched_t sched) {
+@@ -6359,11 +6596,18 @@ bool ggml_backend_sched_can_reuse(ggml_backend_sched_t sched) {
  
  bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
      GGML_ASSERT(sched);
@@ -886,7 +949,7 @@ index 402b2af703..4a05c9dbd0 100644
  
      ggml_backend_sched_split_graph(sched, graph);
  
-@@ -6675,6 +6949,7 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+@@ -6758,6 +7002,7 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
      GGML_ASSERT(sched);
      for (int i = 0; i < sched->n_backends; i++) {
          ggml_backend_synchronize(sched->backends[i]);
@@ -894,7 +957,7 @@ index 402b2af703..4a05c9dbd0 100644
          // r220: every queued copy has completed, so no per-copy event can still be waited on.  Restarting
          // the rings keeps them from synchronizing on the host at every wrap in a long prefill.
          sched->copy_event_next[i] = 0;
-@@ -6688,6 +6963,10 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+@@ -6771,6 +7016,10 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
      }
  }
  
@@ -943,10 +1006,10 @@ index 8a85ef3dea..df95c19685 100644
      }
      if (tail_zero > 0) {
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 1c3b243c22..2b19977b52 100644
+index 83c6b46cbc..c383c0e127 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1307,6 +1307,15 @@ llama_context::llama_context(
+@@ -1356,6 +1356,15 @@ llama_context::llama_context(
                  // use the host buffer of the first device CPU for faster transfer of the intermediate state
                  const auto & dev = model.devices[0];
                  auto * host_buft = ggml_backend_dev_host_buffer_type(dev.dev);
@@ -962,7 +1025,7 @@ index 1c3b243c22..2b19977b52 100644
                  if (host_buft) {
                      buft = host_buft;
                  }
-@@ -4565,6 +4574,8 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -4639,6 +4648,8 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
          if (cparams.pipeline_parallel) {
              ggml_backend_sched_synchronize(lane_sched(lane));
          }
@@ -971,7 +1034,7 @@ index 1c3b243c22..2b19977b52 100644
  
          n_reused++;
      } else {
-@@ -4612,6 +4623,14 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -4686,6 +4697,14 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
                  ggml_backend_dev_slab_compute_plain(d.dev, sched_alt_in_use);
              }
          }
@@ -986,7 +1049,7 @@ index 1c3b243c22..2b19977b52 100644
          const bool alloc_ok = ggml_backend_sched_alloc_graph(lane_sched(lane), gf);
          if (is_draft) {
              for (const auto & d : model.devices) {
-@@ -4648,6 +4667,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
+@@ -4722,6 +4741,7 @@ llm_graph_result * llama_context::prepare_ubatch(const llama_ubatch & ubatch, ll
          if (ubatch.has_embd() && cparams.embeddings_input_dev) {
              ggml_backend_sched_synchronize(sched.get());
          }

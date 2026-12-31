@@ -140,7 +140,7 @@ index cc651f2970..99c25aba6f 100644
                  const int64_t target_slot = n_tokens - 1 - t;
                  if (target_slot >= 0 && target_slot < K) {
 diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
-index 392a14fcf4..e9f13795da 100644
+index ef42902ab0..1029a19f5c 100644
 --- a/ggml/src/ggml-cuda/gated_delta_net.cu
 +++ b/ggml/src/ggml-cuda/gated_delta_net.cu
 @@ -26,6 +26,7 @@ struct gdn_replay_args {
@@ -210,7 +210,7 @@ index 392a14fcf4..e9f13795da 100644
          if (cache != nullptr) {
              for (int i = 0; i < 4; ++i) {
                  rep.st[i]  = cache->in_dst[i];
-@@ -870,7 +893,9 @@ static void ggml_cuda_op_gated_delta_net_t(
+@@ -872,7 +895,9 @@ static void ggml_cuda_op_gated_delta_net_t(
              // then runs those verify rows on the sequential kernel too.  In that deep form only a verify keeps
              // (llama_rs_replay_keep: every token wants logits), so a prefill chunk of the same size stays chunked.  That is correct at any n_pend (the
              // pending and new-token loops have no bound); it only skips the chunked arithmetic for them.
@@ -221,7 +221,7 @@ index 392a14fcf4..e9f13795da 100644
              if (chunked_on && (src_pend == nullptr || replay_chunk)) {
                  // Threshold for the chunked path: a batch above it is chunked on its first
                  // n_tokens - D tokens and finished by the sequential tail.  D is the snapshot-set
-@@ -891,6 +916,7 @@ static void ggml_cuda_op_gated_delta_net_t(
+@@ -893,6 +918,7 @@ static void ggml_cuda_op_gated_delta_net_t(
                      if (replay_chunk && state_d_ext != nullptr) {
                          gdn_replay_args rep_only = rep;
                          rep_only.keep = true;
@@ -229,7 +229,7 @@ index 392a14fcf4..e9f13795da 100644
                          // the pending loop only (n_tokens = 0), writing the state after the replay into the
                          // state output; the GDN_LAUNCH_N macro is defined further down, so name the launcher
                          launch_gated_delta_net<T, false, false, true>(q_d, k_d, v_d, g_d, b_d, s_d, dst_d, state_d_ext,
-@@ -935,10 +961,7 @@ static void ggml_cuda_op_gated_delta_net_t(
+@@ -954,10 +980,7 @@ static void ggml_cuda_op_gated_delta_net_t(
                          // for, so slots 0..D-1 are written and a rollback of up to D tokens is always a
                          // restore of state this batch produced.  D is fixed (not K-dependent) so plain
                          // decode and MTP chunk a prefill identically -- `none == draft-mtp` needs that.
@@ -241,7 +241,7 @@ index 392a14fcf4..e9f13795da 100644
                          const int64_t D = GDN_CHUNKED_MIN_TOKENS;
                          // the state after the prefix lands here: the fused cache slot when the GDN->cpy is
                          // fused, else the snapshot tail of the output (computed from the FULL n_tokens, which
-@@ -965,10 +988,13 @@ static void ggml_cuda_op_gated_delta_net_t(
+@@ -984,10 +1007,13 @@ static void ggml_cuda_op_gated_delta_net_t(
                                          sq1, sq2, sq3, sv1, sv2, sv3, sb1, sb2, sb3, neqk1, rq3,
                                          scale, slot_stride, K, beta_sigmoid, s_ids, s_row_stride, gdn_replay_args{}, stream);
                                  } else {
@@ -256,7 +256,7 @@ index 392a14fcf4..e9f13795da 100644
                                  }
                              }
                              static bool logged_free = false;
-@@ -1047,7 +1073,7 @@ static void ggml_cuda_op_gated_delta_net_t(
+@@ -1066,7 +1092,7 @@ static void ggml_cuda_op_gated_delta_net_t(
          if (ggml_cuda_gdn_mma_launch(ctx.device, args, stream)) {
              return;
          }
@@ -265,7 +265,7 @@ index 392a14fcf4..e9f13795da 100644
          // the chunked kernels (not KDA) do not replay: replay the pending tokens into the state output, then
          // run the new tokens from there in place (each thread reads and writes the same state elements)
          ggml_cuda_gdn_mma_args<T> args = ggml_cuda_gdn_mma_args_from_tensor<T>(dst);
-@@ -1056,6 +1082,7 @@ static void ggml_cuda_op_gated_delta_net_t(
+@@ -1075,6 +1101,7 @@ static void ggml_cuda_op_gated_delta_net_t(
          if (ggml_cuda_gdn_mma_supported(ctx.device, args)) {
              gdn_replay_args rep_only = rep;
              rep_only.keep = true;
@@ -274,10 +274,10 @@ index 392a14fcf4..e9f13795da 100644
              ggml_cuda_gdn_mma_launch(ctx.device, args, stream);
              return;
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 96b4ac8d5b..d22ac761df 100644
+index 6232a9f64d..b5077018db 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -7314,6 +7314,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
+@@ -7318,6 +7318,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
      return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, 1, keep);
  }
  
@@ -292,10 +292,10 @@ index 96b4ac8d5b..d22ac761df 100644
          struct ggml_context * ctx,
          struct ggml_tensor  * q,
 diff --git a/include/llama.h b/include/llama.h
-index f900a5f0c2..563a5ad65e 100644
+index 00831ab451..9fdbaaac3a 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -711,6 +711,14 @@ extern "C" {
+@@ -716,6 +716,14 @@ extern "C" {
  
      LLAMA_API const struct llama_model * llama_get_model   (const struct llama_context * ctx);
      LLAMA_API           llama_memory_t   llama_get_memory  (const struct llama_context * ctx);
@@ -310,7 +310,7 @@ index f900a5f0c2..563a5ad65e 100644
      LLAMA_API  enum llama_pooling_type   llama_pooling_type(const struct llama_context * ctx); // TODO: rename to llama_get_pooling_type
  
      LLAMA_API const struct llama_vocab * llama_model_get_vocab(const struct llama_model * model);
-@@ -1105,6 +1113,10 @@ extern "C" {
+@@ -1110,6 +1118,10 @@ extern "C" {
  // Getting the state for a seq_id with this flag invalidates all prior states gotten for that seq_id with this flag.
  #define LLAMA_STATE_SEQ_FLAGS_ON_DEVICE 2
  
@@ -322,7 +322,7 @@ index f900a5f0c2..563a5ad65e 100644
  
      LLAMA_API size_t llama_state_seq_get_size_ext(
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index e3e29ecbca..c659e12bce 100644
+index 680a8c8b39..1703e3fcb4 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -14,6 +14,7 @@
@@ -333,7 +333,7 @@ index e3e29ecbca..c659e12bce 100644
  #include "llama-kv-cache-iswa.h"
  #include "llama-mmap.h"
  #include "llama-model.h"
-@@ -9942,6 +9943,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
+@@ -10031,6 +10032,34 @@ llama_memory_t llama_get_memory(const struct llama_context * ctx) {
      return ctx->get_memory();
  }
  
@@ -369,7 +369,7 @@ index e3e29ecbca..c659e12bce 100644
      ctx->synchronize();
  
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 916112e742..bb82c270cc 100644
+index cd5f8bfba7..fc175a6deb 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -846,6 +846,8 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
@@ -413,7 +413,7 @@ index 916112e742..bb82c270cc 100644
  
      return res;
  }
-@@ -5015,6 +5021,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
+@@ -5060,6 +5066,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
  
          inp->n_conv = std::max(n_conv_r, n_conv_p);
          inp->n_pend = cparams.n_rs_seq + 1;
@@ -681,7 +681,7 @@ index de81367a6a..cce4544d5f 100644
      }
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 3184bea95b..b5f7ab0334 100644
+index 37302c9af7..42419aa9a0 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -387,6 +387,11 @@ struct server_slot {
@@ -712,7 +712,7 @@ index 3184bea95b..b5f7ab0334 100644
  
      common_context_seq_rm_type ctx_dft_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
  
-@@ -1544,6 +1551,23 @@ private:
+@@ -1553,6 +1560,23 @@ private:
          }
      }
  
@@ -736,7 +736,7 @@ index 3184bea95b..b5f7ab0334 100644
      // a spare of exactly n bytes: no new allocation and no zero fill when the checkpoint is written into it
      common_state_data ckpt_take(size_t n) {
          for (auto it = ckpt_spare.begin(); it != ckpt_spare.end(); ++it) {
-@@ -1974,6 +1998,7 @@ private:
+@@ -1983,6 +2007,7 @@ private:
          slots.clear();
  
          ctx_tgt_seq_rm_type = common_context_can_seq_rm(ctx_tgt);
@@ -744,7 +744,7 @@ index 3184bea95b..b5f7ab0334 100644
          if (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO) {
              SRV_WRN("%s", "speculative decoding not supported by this context\n");
          }
-@@ -3927,7 +3952,10 @@ private:
+@@ -3990,7 +4015,10 @@ private:
      }
  
      // n_tokens_cur: the number of tokens added to the batch for the current slot
@@ -756,7 +756,7 @@ index 3184bea95b..b5f7ab0334 100644
          const int id_task = slot.task->id;
  
          // nothing decoded since this task restored the checkpoint at this position: it already holds the current state
-@@ -4017,15 +4045,36 @@ private:
+@@ -4080,15 +4108,36 @@ private:
          cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
  
          if (ckpt_reuse) {
@@ -795,7 +795,7 @@ index 3184bea95b..b5f7ab0334 100644
  
          slot.prompt.checkpoints.push_back(std::move(ckpt));
  
-@@ -5999,6 +6048,9 @@ private:
+@@ -6062,6 +6111,9 @@ private:
                              ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                              n_swa > 0);
  
@@ -805,7 +805,7 @@ index 3184bea95b..b5f7ab0334 100644
                      // TODO: do the same for all models, then remove process_mtmd_chunk()
                      if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
                          if (!add_prompt_mixed(slot)) {
-@@ -6155,11 +6207,25 @@ private:
+@@ -6218,11 +6270,25 @@ private:
                          //  - 4 + n_ubatch
                          //  - 4
                          // ref: https://github.com/ggml-org/llama.cpp/pull/20288
@@ -832,7 +832,7 @@ index 3184bea95b..b5f7ab0334 100644
                                  const int n_last = std::min(n_batch, offset);
                                  if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
                                      should_break = true;
-@@ -6218,6 +6284,11 @@ private:
+@@ -6281,6 +6347,11 @@ private:
  
                          slot.stats.n_gen = 0;
                          slot.i_batch     = batch.size() - 1;
@@ -844,7 +844,7 @@ index 3184bea95b..b5f7ab0334 100644
  
                          slot.init_sampler();
                      } else {
-@@ -6471,11 +6542,15 @@ private:
+@@ -6534,11 +6605,15 @@ private:
  
          // fix the batch index of the other slots, then drop the entries of the victim
          victim->i_batch = -1;
@@ -860,7 +860,7 @@ index 3184bea95b..b5f7ab0334 100644
              for (auto & i : slot.spec_i_batch) {
                  i -= n_removed_before(i);
              }
-@@ -6548,6 +6623,21 @@ private:
+@@ -6611,6 +6686,21 @@ private:
  
          // yield to the queue, so we can still handle metrics tasks while decoding
          // note: the sync is done here too, so that the wait is also covered by the yield
@@ -882,7 +882,7 @@ index 3184bea95b..b5f7ab0334 100644
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {
              ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
-@@ -6556,6 +6646,8 @@ private:
+@@ -6619,6 +6709,8 @@ private:
              }
          });
  
@@ -891,7 +891,7 @@ index 3184bea95b..b5f7ab0334 100644
          if (ret != 0) {
              // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
              // get a cell and no smaller batch can fit: make room by pausing a request.
-@@ -6639,6 +6731,23 @@ private:
+@@ -6702,6 +6794,23 @@ private:
              }
          }
  

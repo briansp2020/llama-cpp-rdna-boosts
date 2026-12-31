@@ -1,4 +1,4 @@
-From 2c12daf1da1c0c547da867976467d48e7b59daf9 Mon Sep 17 00:00:00 2001
+From 9473e9b404993520111fda163aa5c90fcb542f2b Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:45 -0600
 Subject: [PATCH 03/20] rdna-boosts: block 0003: the quantize/dispatch API:
@@ -91,6 +91,7 @@ r625 (contributor PR #630, @briansp2020, register in CONTRIBUTORS.md): gfx1100 (
  ggml/src/ggml-cuda/common-math.cuh            |  11 +
  ggml/src/ggml-cuda/common-rdna-dev.cuh        |  31 +
  ggml/src/ggml-cuda/common-rdna-host.cuh       |   8 +
+ ggml/src/ggml-cuda/convert.cuh                |   9 +
  ggml/src/ggml-cuda/cpy-batch.cu               |   7 +
  ggml/src/ggml-cuda/dequantize.cuh             |  63 ++
  ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh   |  46 ++
@@ -113,9 +114,9 @@ r625 (contributor PR #630, @briansp2020, register in CONTRIBUTORS.md): gfx1100 (
  ggml/src/ggml-cuda/mmq-vec-dot.cuh            | 100 ++-
  ggml/src/ggml-cuda/mmvf.cu                    | 598 +++++++++++++++-
  ggml/src/ggml-cuda/mmvf.cuh                   |  28 +-
- ggml/src/ggml-cuda/mmvq-rdna-params.cuh       | 169 +++++
+ ggml/src/ggml-cuda/mmvq-rdna-params.cuh       | 176 +++++
  ggml/src/ggml-cuda/mmvq-rdna.cuh              | 158 +++++
- ggml/src/ggml-cuda/mmvq-vecdot.cuh            | 100 +++
+ ggml/src/ggml-cuda/mmvq-vecdot.cuh            | 111 +++
  ggml/src/ggml-cuda/mmvq-wmma.cu               | 395 +++++++++++
  ggml/src/ggml-cuda/mmvq-wmma.cuh              |  20 +
  ggml/src/ggml-cuda/mmvq.cuh                   | 143 ++++
@@ -139,7 +140,7 @@ r625 (contributor PR #630, @briansp2020, register in CONTRIBUTORS.md): gfx1100 (
  tests/test-backend-ops/gemm.cpp               |   5 +
  tests/test-fp8.cpp                            |   5 +-
  tools/server/server-common.h                  |   5 +
- 60 files changed, 3749 insertions(+), 178 deletions(-)
+ 61 files changed, 3776 insertions(+), 178 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/fusion-predicates.cuh
  create mode 100644 ggml/src/ggml-cuda/mmvq-rdna-params.cuh
  create mode 100644 ggml/src/ggml-cuda/mmvq-rdna.cuh
@@ -1219,6 +1220,23 @@ index e30bb04e0..733b95abb 100644
  static inline bool ggml_cuda_hc_post_rms_on() {
      static const bool on = [] { const char * e = getenv("GGML_CUDA_HC_POST_RMS"); return e == nullptr || atoi(e) != 0; }();
      return on;
+diff --git a/ggml/src/ggml-cuda/convert.cuh b/ggml/src/ggml-cuda/convert.cuh
+index 69a385e57..ff4809b1b 100644
+--- a/ggml/src/ggml-cuda/convert.cuh
++++ b/ggml/src/ggml-cuda/convert.cuh
+@@ -106,3 +106,12 @@ template <ggml_type type> struct ggml_cuda_float_type;
+ template <> struct ggml_cuda_float_type<GGML_TYPE_F32>  { typedef float       type; };
+ template <> struct ggml_cuda_float_type<GGML_TYPE_BF16> { typedef nv_bfloat16 type; };
+ template <ggml_type type> using ggml_cuda_float_type_t = typename ggml_cuda_float_type<type>::type;
++
++// Load one element of a tensor whose values are F32 or BF16 into a float.
++static __device__ __forceinline__ float ggml_cuda_load_f32(const void * p, const ggml_type type, const int64_t idx) {
++    switch (type) {
++        case GGML_TYPE_F32:  return ((const float *) p)[idx];
++        case GGML_TYPE_BF16: return ggml_cuda_cast<float>(((const nv_bfloat16 *) p)[idx]);
++        default: return 0.0f;
++    }
++}
 diff --git a/ggml/src/ggml-cuda/cpy-batch.cu b/ggml/src/ggml-cuda/cpy-batch.cu
 index db9ac49ac..a01fb8418 100644
 --- a/ggml/src/ggml-cuda/cpy-batch.cu
@@ -3335,10 +3353,10 @@ index e6da480be..ac035066b 100644
  void ggml_cuda_op_mul_mat_vec_f(
 diff --git a/ggml/src/ggml-cuda/mmvq-rdna-params.cuh b/ggml/src/ggml-cuda/mmvq-rdna-params.cuh
 new file mode 100644
-index 000000000..300c08ec6
+index 000000000..05c6073d9
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/mmvq-rdna-params.cuh
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,176 @@
 +#pragma once
 +
 +#include "common.cuh"
@@ -3470,7 +3488,14 @@ index 000000000..300c08ec6
 +            (type == GGML_TYPE_IQ3_S || type == GGML_TYPE_IQ3_XXS || type == GGML_TYPE_IQ2_S)) {
 +        return 2;
 +    }
-+    if (table_id == MMVQ_PARAMETERS_RDNA4 && ncols_dst >= 2 && ncols_dst <= MMVQ_MAX_BATCH_SIZE) {
++    // RDNA3_5: the verify-width multi-row row-block decomposition was only the RDNA4 rule.  A
++    // gfx1151 batched-decode sweep (npl 1/4/8, Qwen4 GSQ / NemoChonk GSQ/MXFP4 / Glimmer, q8_0 KV)
++    // showed ncols_dst 2..4 flat and ncols_dst 5..8 a large win on dense k-quants (Glimmer Q4_K
++    // npl8 +35 % TG, NemoChonk GSQ +4.2 %), so RDNA3_5 takes the rule for ncols 5..8 except Q8_0
++    // (whose 2-warp block was flat/slightly worse).  Rows are an independent row-block
++    // decomposition, so each row keeps its own unchanged dot product (bit-identical).
++    // Kill switch (host, mmvq.cu): GGML_CUDA_MMVQ_RDNA35_VERIFY_RPB=0 restores one row per block.
++    if ((table_id == MMVQ_PARAMETERS_RDNA4 || (table_id == MMVQ_PARAMETERS_RDNA3_5 && ncols_dst >= 5 && type != GGML_TYPE_Q8_0)) && ncols_dst >= 2 && ncols_dst <= MMVQ_MAX_BATCH_SIZE) {
 +        // Multi-row blocks only pay off for one-wave blocks: the 8-wave Q8_0 short-K block
 +        // (calc_nwarps_weight) was measured slower at every row count (K = 2880, 8 tokens:
 +        // +21..41 %, issue #71). Two rows beat one from 4 tokens on (gfx1201, K 640 / 2560 / 2880, 512..10240
@@ -3673,7 +3698,7 @@ index 000000000..850394d54
 +    return on && type == GGML_TYPE_Q6_K && ncols <= 2*QK_K;
 +}
 diff --git a/ggml/src/ggml-cuda/mmvq-vecdot.cuh b/ggml/src/ggml-cuda/mmvq-vecdot.cuh
-index def3cb799..58c821ab4 100644
+index def3cb799..e2352e8ff 100644
 --- a/ggml/src/ggml-cuda/mmvq-vecdot.cuh
 +++ b/ggml/src/ggml-cuda/mmvq-vecdot.cuh
 @@ -1,3 +1,11 @@
@@ -3688,7 +3713,7 @@ index def3cb799..58c821ab4 100644
  typedef float (*vec_dot_q_cuda_t)(const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs);
  
  // The wide-VDR MoE expert entry points (mul_mat_vec_q_moe) are a RDNA4/RDNA3_0
-@@ -6,3 +14,95 @@ typedef float (*vec_dot_q_cuda_t)(const void * __restrict__ vbq, const block_q8_
+@@ -6,3 +14,106 @@ typedef float (*vec_dot_q_cuda_t)(const void * __restrict__ vbq, const block_q8_
  // MoE expert matmul reduces exactly like the rest of that arch.  Scope it here,
  // once, for both selectors below: a per-quant gate is how the Q4_K/Q6_K arms
  // (the Q4_K_M expert types) once leaked onto gfx1151.
@@ -3696,6 +3721,8 @@ index def3cb799..58c821ab4 100644
 +#define GGML_CUDA_MMVQ_MOE_DENSE 1
 +#endif
 +
++// Q4_0 dense VDR-4 is a family switch selected at the host dispatch; q4_0_vdr4=false restores stock VDR-2.
++template <bool q4_0_vdr4 = true>
 +static constexpr __device__ vec_dot_q_cuda_t get_vec_dot_q_cuda(ggml_type type, bool moe = false) {
 +#ifdef GGML_CUDA_MMVQ_MOE_DENSE
 +    moe = false;
@@ -3705,7 +3732,11 @@ index def3cb799..58c821ab4 100644
 +        case GGML_TYPE_Q2_0:    return vec_dot_q2_0_q8_1;
 +        case GGML_TYPE_TQ1_0:   return vec_dot_tq1_0_q8_1;
 +        case GGML_TYPE_TQ2_0:   return vec_dot_tq2_0_q8_1;
++#if defined(RDNA4)
++        case GGML_TYPE_Q4_0:    return (moe || !q4_0_vdr4) ? vec_dot_q4_0_q8_1 : vec_dot_q4_0_q8_1_dense;
++#else
 +        case GGML_TYPE_Q4_0:    return vec_dot_q4_0_q8_1;
++#endif
 +        case GGML_TYPE_Q4_1:    return vec_dot_q4_1_q8_1;
 +        case GGML_TYPE_Q5_0:    return vec_dot_q5_0_q8_1;
 +        case GGML_TYPE_Q5_1:    return vec_dot_q5_1_q8_1;
@@ -3753,6 +3784,7 @@ index def3cb799..58c821ab4 100644
 +    }
 +}
 +
++template <bool q4_0_vdr4 = true>
 +static constexpr __host__ __device__ int get_vdr_mmvq(ggml_type type, bool moe = false) {
 +#ifdef GGML_CUDA_MMVQ_MOE_DENSE
 +    moe = false;
@@ -3762,7 +3794,11 @@ index def3cb799..58c821ab4 100644
 +        case GGML_TYPE_Q2_0:    return VDR_Q2_0_Q8_1_MMVQ;
 +        case GGML_TYPE_TQ1_0:   return VDR_TQ1_0_Q8_1_MMVQ;
 +        case GGML_TYPE_TQ2_0:   return VDR_TQ2_0_Q8_1_MMVQ;
++#if defined(RDNA4)
++        case GGML_TYPE_Q4_0:    return (moe || !q4_0_vdr4) ? VDR_Q4_0_Q8_1_MMVQ : 4;
++#else
 +        case GGML_TYPE_Q4_0:    return VDR_Q4_0_Q8_1_MMVQ;
++#endif
 +        case GGML_TYPE_Q4_1:    return VDR_Q4_1_Q8_1_MMVQ;
 +        case GGML_TYPE_Q5_0:    return VDR_Q5_0_Q8_1_MMVQ;
 +        case GGML_TYPE_Q5_1:    return VDR_Q5_1_Q8_1_MMVQ;

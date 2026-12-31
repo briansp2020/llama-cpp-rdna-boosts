@@ -36,7 +36,7 @@ Conflicts with this series: the test arch list; supports_op drops the flash-atte
  8 files changed, 83 insertions(+), 40 deletions(-)
 
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index e6bc195b16..aaaf153e32 100644
+index 923ff87a5d..369b70e403 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
 @@ -222,10 +222,6 @@ static ggml_backend_buffer_type_t ggml_backend_meta_device_get_buffer_type(ggml_
@@ -50,7 +50,7 @@ index e6bc195b16..aaaf153e32 100644
      GGML_ASSERT(ggml_backend_dev_is_meta(dev));
      // ALL_GATHER is the meta backend's own collective (cross-device copies between the simple backends);
      // no simple backend has to implement it for the meta device to run it.
-@@ -1606,7 +1602,10 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1643,7 +1639,10 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
              const size_t nb_axis = tensor->src[0]->nb[axis];
              const size_t nb_next = tensor->src[0]->nb[axis+1];
              for (int dim = 0; dim < GGML_MAX_DIMS; dim++) {
@@ -62,7 +62,7 @@ index e6bc195b16..aaaf153e32 100644
                      continue;
                  }
                  bool others_ok = true;
-@@ -1752,6 +1751,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1789,6 +1788,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
              GGML_ASSERT(src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
              GGML_ASSERT(src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
              GGML_ASSERT(tensor->src[4] == nullptr || src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
@@ -71,7 +71,7 @@ index e6bc195b16..aaaf153e32 100644
              return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
          }
  
-@@ -1797,6 +1798,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1834,6 +1835,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                  mask_k == mask_v && (mask_q & mask_k) == mask_k;
          GGML_ASSERT(kv_split || kv_mirrored || kv_whole);
          GGML_ASSERT(tensor->src[4] == nullptr || src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_0);
@@ -80,7 +80,7 @@ index e6bc195b16..aaaf153e32 100644
          return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
      };
  
-@@ -2902,12 +2905,17 @@ static enum ggml_status ggml_backend_meta_buffer_init_tensor_impl(ggml_backend_m
+@@ -2939,12 +2942,17 @@ static enum ggml_status ggml_backend_meta_buffer_init_tensor_impl(ggml_backend_m
              t_ij->view_src = ggml_backend_meta_buffer_simple_tensor(tensor->view_src, j);
              if (t_ij->view_offs > 0 && split_dim >= 0 && split_dim < GGML_MAX_DIMS) {
                  GGML_ASSERT(tensor->ne[split_dim] != 0);
@@ -130,7 +130,7 @@ index e4337486fb..99025fb549 100644
          // corresponds to RWKV's wkv_states size
          return n_embd * wkv_head_size;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 92b09ff41a..98c3bdb7b7 100644
+index 67f93e257f..2ab905a5e6 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -544,6 +544,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
@@ -245,10 +245,10 @@ index 92b09ff41a..98c3bdb7b7 100644
                  std::regex_match(tensor_name, pattern_v_exps_weight) ||
                  std::regex_match(tensor_name, pattern_kv_bias) ||
 diff --git a/src/llama-model.h b/src/llama-model.h
-index dd28413edb..fbb811cfbf 100644
+index 2fd2321455..82e3c0bc8d 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
-@@ -1163,6 +1163,8 @@ struct llama_model {
+@@ -1168,6 +1168,8 @@ struct llama_model {
      ggml_backend_dev_t dev_layer(int il) const;
      ggml_backend_dev_t dev_output() const;
  

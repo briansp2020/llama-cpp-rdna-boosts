@@ -1,4 +1,4 @@
-From a81b8a12cbc601c9d4174035de2a66f756bffe42 Mon Sep 17 00:00:00 2001
+From baa068af1b1cfef9a4d1b41d0da5d1b1450804cd Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:48 -0600
 Subject: [PATCH 07/20] rdna-boosts: block 0007: the small kernels: norm,
@@ -94,56 +94,57 @@ r678 (contributor PR #678, register @briansp2020): the RDNA3_0 Q4_K x2_half acti
  ggml/src/ggml-cuda/allreduce.cuh              |    4 +
  ggml/src/ggml-cuda/argsort.cu                 |   11 +-
  ggml/src/ggml-cuda/common-context.cuh         |   64 +
- ggml/src/ggml-cuda/concat.cu                  |  102 +-
+ ggml/src/ggml-cuda/concat.cu                  |  223 +-
  ggml/src/ggml-cuda/convert.cu                 |   73 +-
  ggml/src/ggml-cuda/fattn-qsa.cu               |    2 +
  ggml/src/ggml-cuda/fattn-qsa3.cu              |    2 +
  ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh   |    2 +
  ggml/src/ggml-cuda/fattn.cu                   |   14 +
- ggml/src/ggml-cuda/fusion-predicates.cuh      |    3 +
+ ggml/src/ggml-cuda/fusion-predicates.cuh      |   30 +
  ggml/src/ggml-cuda/gated_delta_net_chunked.cu |    2 +
  .../ggml-cuda/gated_delta_net_chunked_bf16.cu |    2 +
  .../gated_delta_net_chunked_bf16_gfx11.cu     |    2 +
  ggml/src/ggml-cuda/gdn-conv.cu                |   11 +
  ggml/src/ggml-cuda/gdn-norm-gate.cuh          |   61 +
  ggml/src/ggml-cuda/getrows.cu                 |   59 +-
- ggml/src/ggml-cuda/ggml-cuda-gdn-arms.cu      |  202 +++
+ ggml/src/ggml-cuda/ggml-cuda-gdn-arms.cu      |  202 ++
  ggml/src/ggml-cuda/ggml-cuda-gdn-arms.cuh     |   22 +
  .../ggml-cuda/ggml-cuda-moe-cache-hooks.cu    |   25 +
  .../ggml-cuda/ggml-cuda-moe-cache-hooks.cuh   |    1 +
  ggml/src/ggml-cuda/ggml-cuda-slab.cu          |   65 +
  ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu      |    3 +
  ggml/src/ggml-cuda/ggml-cuda-vmm-region.cu    |  145 ++
- ggml/src/ggml-cuda/ggml-cuda.cu               |  100 ++
+ ggml/src/ggml-cuda/ggml-cuda.cu               |  100 +
  ggml/src/ggml-cuda/hc-mix.cu                  |    2 +
  ggml/src/ggml-cuda/hc-mix.cuh                 |    1 +
  ggml/src/ggml-cuda/kv-pool.cu                 |    6 +
  ggml/src/ggml-cuda/mmb.cu                     |   18 +
- ggml/src/ggml-cuda/mmq-few.cu                 |  321 +++-
- ggml/src/ggml-cuda/mmq-few.cuh                |    5 +
+ ggml/src/ggml-cuda/mmq-few.cu                 |  321 ++-
+ ggml/src/ggml-cuda/mmq-few.cuh                |   18 +
  ggml/src/ggml-cuda/mmvf.cu                    |    6 +
- ggml/src/ggml-cuda/mmvq-ksplit-body.inc       |  385 +++++
+ ggml/src/ggml-cuda/mmvq-ksplit-body.inc       |  385 ++++
  ggml/src/ggml-cuda/mmvq-moe.cu                |   15 +
  ggml/src/ggml-cuda/mmvq-moe.cuh               |    1 +
  ggml/src/ggml-cuda/mmvq-rdna.cuh              |    1 +
  ggml/src/ggml-cuda/mmvq-wmma.cu               |   20 +
- ggml/src/ggml-cuda/mmvq.cu                    |  190 +++
+ ggml/src/ggml-cuda/mmvq.cu                    |  190 ++
  ggml/src/ggml-cuda/mmvq.cuh                   |    4 +
  ggml/src/ggml-cuda/moe-weighted-reduction.cu  |   16 +-
- ggml/src/ggml-cuda/norm-gated.cu              |  234 +++
+ ggml/src/ggml-cuda/norm-gated.cu              |  234 ++
  ggml/src/ggml-cuda/norm-gated.cuh             |   21 +
- ggml/src/ggml-cuda/norm.cu                    | 1333 ++++++++++++++++-
+ ggml/src/ggml-cuda/norm.cu                    | 1333 ++++++++++-
  ggml/src/ggml-cuda/norm.cuh                   |   45 +
- ggml/src/ggml-cuda/ple-conv.cu                |  195 +++
+ ggml/src/ggml-cuda/ple-conv.cu                |  195 ++
  ggml/src/ggml-cuda/ple-conv.cuh               |   19 +
+ ggml/src/ggml-cuda/q4kw-rdna4.cuh             | 1988 +++++++++++++++++
  ggml/src/ggml-cuda/quantize.cu                |  131 +-
  ggml/src/ggml-cuda/quantize.cuh               |   17 +-
- ggml/src/ggml-cuda/rope.cu                    |  529 ++++++-
+ ggml/src/ggml-cuda/rope.cu                    |  529 ++++-
  ggml/src/ggml-cuda/rope.cuh                   |   16 +-
  ggml/src/ggml-cuda/set-rows.cu                |   73 +-
  ggml/src/ggml-cuda/set-rows.cuh               |  133 ++
- ggml/src/ggml-cuda/ssm-gate-beta-q8.cuh       |   85 ++
- ggml/src/ggml-cuda/ssm-scan.cu                |   87 ++
+ ggml/src/ggml-cuda/ssm-gate-beta-q8.cuh       |   90 +
+ ggml/src/ggml-cuda/ssm-scan.cu                |   87 +
  ggml/src/ggml-cuda/ssm-scan.cuh               |    3 +
  .../template-instances/generate_cu_files.py   |   61 +-
  .../template-instances/mmq-instance-q3_k.cu   |    1 +
@@ -151,28 +152,29 @@ r678 (contributor PR #678, register @briansp2020): the RDNA3_0 Q4_K x2_half acti
  .../template-instances/mmq-instance-q5_k.cu   |    1 +
  .../template-instances/mmq-instance-q6_k.cu   |    1 +
  .../template-instances/mmq-instance-q8_0.cu   |    1 +
- ggml/src/ggml-cuda/top-k.cu                   |  357 ++++-
+ ggml/src/ggml-cuda/top-k.cu                   |  473 +++-
  ggml/src/ggml-cuda/top-k.cuh                  |    9 +
- ggml/src/ggml-cuda/topk-moe-body.inc          |  295 ++++
- ggml/src/ggml-cuda/topk-moe-dev.cuh           |  292 ++++
- ggml/src/ggml-cuda/topk-moe.cu                |  479 ++----
- ggml/src/ggml-cuda/topk-moe.cuh               |   45 +
- ggml/src/ggml-cuda/unary.cu                   |  212 +++
+ ggml/src/ggml-cuda/topk-moe-body.inc          |  295 +++
+ ggml/src/ggml-cuda/topk-moe-dev.cuh           |  292 +++
+ ggml/src/ggml-cuda/topk-moe.cu                |  479 ++--
+ ggml/src/ggml-cuda/topk-moe.cuh               |   49 +
+ ggml/src/ggml-cuda/unary.cu                   |  356 ++-
  ggml/src/ggml-cuda/unary.cuh                  |   37 +
- ggml/src/ggml-cuda/vecdotq.cuh                |   65 +
- ggml/src/ggml-cuda/wddm-mem.cu                |  276 ++++
+ ggml/src/ggml-cuda/vecdotq.cuh                |   82 +
+ ggml/src/ggml-cuda/wddm-mem.cu                |  276 +++
  ggml/src/ggml-hip/CMakeLists.txt              |    3 +
  ggml/src/ggml.c                               |   39 +
  src/llama-kv-cache.h                          |   24 +
  src/llama-kv-mask.cpp                         |    6 +
  src/llama-kv-region.cpp                       |   28 +
- src/models/qwen4exp.cpp                       |  418 +++++-
+ src/models/qwen4exp.cpp                       |  418 +++-
  tests/test-fusion-gate-beta-multiseq.cpp      |    2 +
- tests/test-logits-width-probe.cpp             |  238 +++
- tests/test-recurrent-state-depth.cpp          |  316 ++++
- 89 files changed, 7556 insertions(+), 666 deletions(-)
+ tests/test-logits-width-probe.cpp             |  238 ++
+ tests/test-recurrent-state-depth.cpp          |  316 +++
+ 90 files changed, 9982 insertions(+), 675 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/gdn-norm-gate.cuh
  create mode 100644 ggml/src/ggml-cuda/mmvq-ksplit-body.inc
+ create mode 100644 ggml/src/ggml-cuda/q4kw-rdna4.cuh
  create mode 100644 ggml/src/ggml-cuda/ssm-gate-beta-q8.cuh
  create mode 100644 ggml/src/ggml-cuda/topk-moe-body.inc
  create mode 100644 ggml/src/ggml-cuda/topk-moe-dev.cuh
@@ -998,7 +1000,7 @@ index 74f6ada3e..85ef7b074 100644
              }
          }
 diff --git a/ggml/src/ggml-cuda/concat.cu b/ggml/src/ggml-cuda/concat.cu
-index 747518478..c1ad6ceda 100644
+index 747518478..80783a958 100644
 --- a/ggml/src/ggml-cuda/concat.cu
 +++ b/ggml/src/ggml-cuda/concat.cu
 @@ -5,6 +5,12 @@
@@ -1014,7 +1016,142 @@ index 747518478..c1ad6ceda 100644
  
  // contiguous kernels
  template <typename T, int dim>
-@@ -104,6 +110,57 @@ static void concat_cont_cuda(const ggml_tensor * src0, const ggml_tensor * src1,
+@@ -66,6 +72,76 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE) concat_cont(con
+     }
+ }
+ 
++// WIP W2: 16-byte vectorised fast paths for the contiguous 4-byte-element concat (I32 top-k index
++// lists and F32 GDN q|k|v projections).  Every vector is still a plain copy: the result is
++// bit-identical to concat_cont.  =0 restores the scalar kernel (GGML_CUDA_CONCAT_CONT_VEC).
++template <typename T>
++static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE) concat_cont_vec_dim0(
++        const T * __restrict__ x, const T * __restrict__ y, T * __restrict__ dst,
++        int64_t ne00, int64_t ne0, int64_t rows, int64_t ne3,
++        size_t stride_x, size_t stride_y, size_t stride_dst) {
++    static_assert(sizeof(T) == 4, "concat_cont_vec_dim0 is the 4-byte-element fast path");
++    using V = uint4;
++    constexpr int VN = 16 / (int) sizeof(T);
++    const int64_t n0    = ne00 / VN;
++    const int64_t n1    = (ne0 - ne00) / VN;
++    const int64_t total = n0 + n1;
++    ggml_cuda_pdl_sync();
++    for (int64_t i3 = blockIdx.z; i3 < ne3; i3 += gridDim.z) {
++        const V * xv = reinterpret_cast<const V *>(x + i3 * stride_x);
++        const V * yv = reinterpret_cast<const V *>(y + i3 * stride_y);
++        V *       dv = reinterpret_cast<V *>(dst + i3 * stride_dst);
++        for (int64_t r = blockIdx.y; r < rows; r += gridDim.y) {
++            const V * xr = xv + r * n0;
++            const V * yr = yv + r * n1;
++            V *       dr = dv + r * total;
++            for (int64_t v = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; v < total;
++                    v += (int64_t) blockDim.x * gridDim.x) {
++                dr[v] = v < n0 ? xr[v] : yr[v - n0];
++            }
++        }
++    }
++}
++
++template <typename T>
++static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE) concat_cont_vec_dim1(
++        const T * __restrict__ x, const T * __restrict__ y, T * __restrict__ dst,
++        int64_t n0, int64_t n1, int64_t ne2, int64_t ne3,
++        size_t stride_x, size_t stride_y, size_t stride_dst) {
++    static_assert(sizeof(T) == 4, "concat_cont_vec_dim1 is the 4-byte-element fast path");
++    using V = uint4;
++    ggml_cuda_pdl_sync();
++    const int64_t total = n0 + n1;
++    for (int64_t i3 = blockIdx.z; i3 < ne3; i3 += gridDim.z) {
++        const V * xv = reinterpret_cast<const V *>(x + i3 * stride_x);
++        const V * yv = reinterpret_cast<const V *>(y + i3 * stride_y);
++        V *       dv = reinterpret_cast<V *>(dst + i3 * stride_dst);
++        for (int64_t i2 = blockIdx.y; i2 < ne2; i2 += gridDim.y) {
++            const V * xp = xv + i2 * n0;
++            const V * yp = yv + i2 * n1;
++            V *       dp = dv + i2 * total;
++            for (int64_t v = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; v < n0;
++                    v += (int64_t) blockDim.x * gridDim.x) {
++                dp[v] = xp[v];
++            }
++            for (int64_t v = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; v < n1;
++                    v += (int64_t) blockDim.x * gridDim.x) {
++                dp[n0 + v] = yp[v];
++            }
++        }
++    }
++}
++
++template <typename T>
++static bool concat_cont_vec_ok(const void * x, const void * y, const void * d) {
++    if constexpr (sizeof(T) != 4) {
++        GGML_UNUSED(x); GGML_UNUSED(y); GGML_UNUSED(d);
++        return false;
++    }
++    const uintptr_t a = (uintptr_t) x | (uintptr_t) y | (uintptr_t) d;
++    return (a & 15u) == 0u;
++}
++
+ template <typename T>
+ static void concat_cont_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst,
+                              int dim, cudaStream_t stream) {
+@@ -90,6 +166,57 @@ static void concat_cont_cuda(const ggml_tensor * src0, const ggml_tensor * src1,
+     const dim3 grid(static_cast<unsigned int>(std::min<int64_t>(blocks_x, INT32_MAX)),
+                     static_cast<unsigned int>(std::min<int64_t>(ne3, 65535)));
+ 
++    static const bool vec_on = [] {
++        const char * e = getenv("GGML_CUDA_CONCAT_CONT_VEC");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    static const bool census = [] {
++        const char * e = getenv("GGML_CUDA_CONCAT_CONT_CENSUS");
++        return e != nullptr && e[0] != '\0' && atoi(e) != 0;
++    }();
++    if constexpr (sizeof(T) == 4) {
++        constexpr int64_t VN = 4;
++        if (vec_on && concat_cont_vec_ok<T>(x, y, dst_d)) {
++            if (dim == 0) {
++                const int64_t rows = ne1 * ne2;
++                if (ne00 % VN == 0 && (ne0 - ne00) % VN == 0 &&
++                        (ne3 == 1 || (stride_x % VN == 0 && stride_y % VN == 0 && stride_dst % VN == 0))) {
++                    const int64_t nvec = ne0 / VN;
++                    const dim3 vg(static_cast<unsigned int>(std::min<int64_t>((nvec + CUDA_CONCAT_BLOCK_SIZE - 1) / CUDA_CONCAT_BLOCK_SIZE, 65535)),
++                                  static_cast<unsigned int>(std::min<int64_t>(rows, 65535)),
++                                  static_cast<unsigned int>(std::min<int64_t>(ne3, 65535)));
++                    const ggml_cuda_kernel_launch_params launch_params(vg, CUDA_CONCAT_BLOCK_SIZE, 0, stream);
++                    if (census) {
++                        static bool logged = false;
++                        if (!logged) { logged = true; GGML_LOG_INFO("concat_cont vec: dim=0 elem=%zu\n", sizeof(T)); }
++                    }
++                    ggml_cuda_kernel_launch(concat_cont_vec_dim0<T>, launch_params, x, y, dst_d,
++                                            ne00, ne0, rows, ne3, stride_x, stride_y, stride_dst);
++                    return;
++                }
++            } else if (dim == 1) {
++                const int64_t p0 = ne0 * ne01;
++                const int64_t p1 = ne0 * (ne1 - ne01);
++                if (p0 % VN == 0 && p1 % VN == 0 &&
++                        (ne2 == 1 || (stride_x % VN == 0 && stride_y % VN == 0 && stride_dst % VN == 0)) &&
++                        (ne3 == 1 || (stride_x % VN == 0 && stride_y % VN == 0 && stride_dst % VN == 0))) {
++                    const int64_t n0 = p0 / VN, n1 = p1 / VN;
++                    const int64_t nvec = std::max(n0, n1);
++                    const dim3 vg(static_cast<unsigned int>(std::min<int64_t>((nvec + CUDA_CONCAT_BLOCK_SIZE - 1) / CUDA_CONCAT_BLOCK_SIZE, 65535)),
++                                  static_cast<unsigned int>(std::min<int64_t>(ne2, 65535)),
++                                  static_cast<unsigned int>(std::min<int64_t>(ne3, 65535)));
++                    if (census) {
++                        static bool logged = false;
++                        if (!logged) { logged = true; GGML_LOG_INFO("concat_cont vec: dim=1 elem=%zu\n", sizeof(T)); }
++                    }
++                    concat_cont_vec_dim1<T><<<vg, CUDA_CONCAT_BLOCK_SIZE, 0, stream>>>(x, y, dst_d, n0, n1, ne2, ne3,
++                                                                                      stride_x, stride_y, stride_dst);
++                    return;
++                }
++            }
++        }
++    }
++
+     if (dim == 0) {
+         const ggml_cuda_kernel_launch_params launch_params(grid, CUDA_CONCAT_BLOCK_SIZE, 0, stream);
+         ggml_cuda_kernel_launch(concat_cont<T, 0>, launch_params, x, y, dst_d, ne00, ne01, ne02, ne0, ne1, ne2, ne3,
+@@ -104,6 +231,57 @@ static void concat_cont_cuda(const ggml_tensor * src0, const ggml_tensor * src1,
      concat_cont<T, 2><<<grid, CUDA_CONCAT_BLOCK_SIZE, 0, stream>>>(x, y, dst_d, ne00, ne01, ne02, ne0, ne1, ne2, ne3,
                                                                   stride_x, stride_y, stride_dst);
  }
@@ -1072,7 +1209,7 @@ index 747518478..c1ad6ceda 100644
  }
  
  template <typename T, int dim>
-@@ -237,13 +294,18 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE)
+@@ -237,13 +415,18 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE)
            uint64_t   nb0,
            uint64_t   nb1,
            uint64_t   nb2,
@@ -1094,7 +1231,7 @@ index 747518478..c1ad6ceda 100644
                  concat_non_cont_copy_elem<T, dim>(
                      src0, src1, dst,
                      ne00, ne01, ne02, ne03,
-@@ -258,6 +320,29 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE)
+@@ -258,6 +441,29 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE)
  
  template <typename T>
  static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst, int dim, cudaStream_t stream) {
@@ -1124,7 +1261,7 @@ index 747518478..c1ad6ceda 100644
      if (dim != 3 && ggml_is_contiguous_to_3(src0) && ggml_is_contiguous_to_3(src1)) {
          concat_cont_cuda<T>(src0, src1, dst, dim, stream);
      } else if (dim == 3 && ggml_is_contiguous(src0) && ggml_is_contiguous(src1)) {
-@@ -273,6 +358,13 @@ static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml
+@@ -273,6 +479,13 @@ static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml
          const bool use_flat = dst->ne[0] <= CUDA_CONCAT_BLOCK_SIZE / 2
              && total_elems > 0
              && total_elems <= INT32_MAX;
@@ -1138,7 +1275,7 @@ index 747518478..c1ad6ceda 100644
  
          auto launch_kernel = [&](auto dim) {
              if (use_flat) {
-@@ -289,7 +381,7 @@ static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml
+@@ -289,7 +502,7 @@ static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml
                      (uint32_t) total_elems, ne0_fd, ne1_fd, ne2_fd,
                      dst->nb[0], dst->nb[1], dst->nb[2], dst->nb[3]);
              } else {
@@ -1147,7 +1284,7 @@ index 747518478..c1ad6ceda 100644
                  concat_non_cont<T, dim><<<grid_dim, CUDA_CONCAT_BLOCK_SIZE, 0, stream>>>(
                      (const char *) src0->data, (const char *) src1->data, (char *) dst->data,
                      src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3],
-@@ -297,7 +389,7 @@ static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml
+@@ -297,7 +510,7 @@ static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml
                      src1->ne[0], src1->ne[1], src1->ne[2], src1->ne[3],
                      src1->nb[0], src1->nb[1], src1->nb[2], src1->nb[3],
                      dst->ne[0], dst->ne[1], dst->ne[2], dst->ne[3],
@@ -1440,13 +1577,40 @@ index add7adc61..78a2efc71 100644
      s.eval   = s.n_eval;
      s.mask   = mask;
 diff --git a/ggml/src/ggml-cuda/fusion-predicates.cuh b/ggml/src/ggml-cuda/fusion-predicates.cuh
-index e812822f1..441d22a44 100644
+index e812822f1..804f59e5e 100644
 --- a/ggml/src/ggml-cuda/fusion-predicates.cuh
 +++ b/ggml/src/ggml-cuda/fusion-predicates.cuh
-@@ -36,4 +36,7 @@ static inline bool ggml_cuda_sigmoid_mul_add_fusable(const ggml_tensor * sig, co
+@@ -36,4 +36,34 @@ static inline bool ggml_cuda_sigmoid_mul_add_fusable(const ggml_tensor * sig, co
          sig->ne[1] == mul->ne[1] && mul->ne[0] <= INT_MAX &&
          // each thread reads x[i], y[i] and then writes dst[i]: dst may be x or y exactly (the allocator's in-place ADD),
          // but must not overlap the gate (read by every thread of a row) or partially overlap x / y
++        ggml_cuda_sigmoid_mul_add_disjoint(add, g) &&
++        (add->data == x->data ? add->nb[1] == x->nb[1] : ggml_cuda_sigmoid_mul_add_disjoint(add, x)) &&
++        (add->data == y->data ? add->nb[1] == y->nb[1] : ggml_cuda_sigmoid_mul_add_disjoint(add, y));
++}
++
++// The same chain under --act-type bf16 on the qwen4exp shared-expert gate: the gate/sigmoid are F32
++// (an F32 weight projection), while the shared-expert output, the MUL and the residual ADD are BF16.
++// The kernel replays the chain's BF16 boundary roundings (MUL result rounded to BF16, then the ADD
++// rounded to BF16), so only the node fusion is new.
++static inline bool ggml_cuda_sigmoid_mul_add_fusable_bf16(const ggml_tensor * sig, const ggml_tensor * mul, const ggml_tensor * add) {
++    if (sig->op != GGML_OP_UNARY || ggml_get_unary_op(sig) != GGML_UNARY_OP_SIGMOID || mul->op != GGML_OP_MUL || add->op != GGML_OP_ADD) {
++        return false;
++    }
++    const ggml_tensor * g = sig->src[0];
++    const ggml_tensor * x = mul->src[0] == sig ? mul->src[1] : mul->src[0];
++    const ggml_tensor * y = add->src[0] == mul ? add->src[1] : add->src[0];
++    const auto rows_f32 = [](const ggml_tensor * t) {
++        return t->type == GGML_TYPE_F32 && t->nb[0] == sizeof(float) && t->ne[2] == 1 && t->ne[3] == 1;
++    };
++    const auto rows_bf16 = [](const ggml_tensor * t) {
++        return t->type == GGML_TYPE_BF16 && t->nb[0] == sizeof(ggml_bf16_t) && t->ne[2] == 1 && t->ne[3] == 1;
++    };
++    return (mul->src[0] == sig || mul->src[1] == sig) && x != sig && (add->src[0] == mul || add->src[1] == mul) && y != mul &&
++        rows_f32(g) && rows_f32(sig) && rows_bf16(x) && rows_bf16(mul) && rows_bf16(y) && rows_bf16(add) &&
++        g->ne[0] == 1 && sig->ne[0] == 1 && ggml_is_contiguous(sig) && ggml_are_same_shape(g, sig) &&
++        ggml_are_same_shape(x, mul) && ggml_are_same_shape(y, mul) && ggml_are_same_shape(add, mul) &&
++        sig->ne[1] == mul->ne[1] && mul->ne[0] <= INT_MAX &&
 +        ggml_cuda_sigmoid_mul_add_disjoint(add, g) &&
 +        (add->data == x->data ? add->nb[1] == x->nb[1] : ggml_cuda_sigmoid_mul_add_disjoint(add, x)) &&
 +        (add->data == y->data ? add->nb[1] == y->nb[1] : ggml_cuda_sigmoid_mul_add_disjoint(add, y));
@@ -3803,10 +3967,10 @@ index c13af5a26..fb1245082 100644
 +
  #endif // !defined(GGML_USE_MUSA)
 diff --git a/ggml/src/ggml-cuda/mmq-few.cuh b/ggml/src/ggml-cuda/mmq-few.cuh
-index c8c9a9a97..c107fee6e 100644
+index c8c9a9a97..d77e0fec1 100644
 --- a/ggml/src/ggml-cuda/mmq-few.cuh
 +++ b/ggml/src/ggml-cuda/mmq-few.cuh
-@@ -10,3 +10,8 @@ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor *
+@@ -10,3 +10,21 @@ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor *
  // fusion: only the scalar weight scale of an NVFP4 or F8_E4M3 src0 (x_scale) and the requested src1 precision of the MUL_MAT, applied in the write-back.
  void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
          const ggml_cuda_mm_fusion_args_host * fusion = nullptr);
@@ -3815,6 +3979,19 @@ index c8c9a9a97..c107fee6e 100644
 +static constexpr int GGML_CUDA_MMQ_FEW_MAX_MULTI = 3;
 +bool ggml_cuda_mul_mat_q_few_multi_supported(const ggml_tensor * first, const ggml_tensor * dst, int cc);
 +void ggml_cuda_mul_mat_q_few_multi(ggml_backend_cuda_context & ctx, ggml_tensor * const * dst, int n);
++
++
++// Layout-preserving Q4_K/Q5_K/Q6_K prefill (Q4KW): reads original block weights directly, T > 32 with the
++// narrow-width performance guard.  RDNA4 default ON (kill switch GGML_CUDA_Q4KW=0); RDNA3/RDNA3.5 Q4_K
++// opt-in default OFF (GGML_CUDA_Q4KW=1).
++struct ggml_cuda_mmq_few_multi_item {
++    const ggml_tensor * src0;
++    ggml_tensor       * dst;
++};
++bool ggml_cuda_q4kw_should_use(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc);
++void ggml_cuda_q4kw_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
++void ggml_cuda_q4kw_mul_mat_glu(ggml_backend_cuda_context & ctx, const ggml_tensor * src0_up, const ggml_tensor * src0_gate, const ggml_tensor * src1, ggml_tensor * dst);
++void ggml_cuda_q4kw_mul_mat_multi(ggml_backend_cuda_context & ctx, const ggml_cuda_mmq_few_multi_item * items, int n_items, const ggml_tensor * src1);
 diff --git a/ggml/src/ggml-cuda/mmvf.cu b/ggml/src/ggml-cuda/mmvf.cu
 index f347c082b..4900a76d4 100644
 --- a/ggml/src/ggml-cuda/mmvf.cu
@@ -4318,14 +4495,14 @@ index 565192e52..be8e662d3 100644
  GGML_CUDA_MMVQ_MOE_INSTANTIATE(GGML_TYPE_Q2_0)
  GGML_CUDA_MMVQ_MOE_INSTANTIATE(GGML_TYPE_Q4_0)
 diff --git a/ggml/src/ggml-cuda/mmvq-moe.cuh b/ggml/src/ggml-cuda/mmvq-moe.cuh
-index b0ecf24c7..8a3c0bf0c 100644
+index b0ecf24c7..c2888dd63 100644
 --- a/ggml/src/ggml-cuda/mmvq-moe.cuh
 +++ b/ggml/src/ggml-cuda/mmvq-moe.cuh
 @@ -7,6 +7,7 @@
  
  template <ggml_type type>
  void mul_mat_vec_q_moe_launch(
-+        const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst,
++        const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, void * dst, const ggml_type type_dst,
          const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t nrows_x,
          const uint32_t stride_row_x, const uint32_t stride_col_y, const uint32_t stride_col_dst,
          const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
@@ -6893,6 +7070,2000 @@ index ef5b41bf2..0ba0b38ef 100644
 +void ggml_cuda_ple_conv_write_tail(ggml_backend_cuda_context & ctx, const ggml_cuda_ple_conv_match & m);
 +void ggml_cuda_ple_conv_direct(ggml_backend_cuda_context & ctx, const ggml_cuda_ple_conv_match & m);
 +int  ggml_cuda_ple_conv_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+diff --git a/ggml/src/ggml-cuda/q4kw-rdna4.cuh b/ggml/src/ggml-cuda/q4kw-rdna4.cuh
+new file mode 100644
+index 000000000..7f7168920
+--- /dev/null
++++ b/ggml/src/ggml-cuda/q4kw-rdna4.cuh
+@@ -0,0 +1,1988 @@
++#pragma once
++
++// RDNA4 (gfx1201) layout-preserving Q4_K/Q5_K/Q6_K prefill (default ON; kill switch GGML_CUDA_Q4KW=0;
++// A/B kills: GGML_CUDA_Q4KW_GLU=0, GGML_CUDA_Q4KW_MULTI=0; census GGML_CUDA_Q4KW_CENSUS=1).
++// RDNA3/RDNA3.5 (gfx11) has the Q4_K prefill-only port of the same Path B kernels, opt-in default OFF
++// (GGML_CUDA_Q4KW=1 enables it; =0 keeps it off; RDNA4 stays default ON).
++// Serves T > 32 with the narrow-width performance guard in ggml_cuda_q4kw_should_use: FP16 WMMA prefill
++// and fused SwiGLU/multi-projection prefill reading the original
++// block_q4_K / block_q5_K / block_q6_K weight layout directly, with dequantisation into WMMA fragments
++// on the fly.  On gfx11 only the Q4_K kernels are instantiated (Q5_K/Q6_K are RDNA4-only breadth).  No weight repack, no decode change: T <= 32 stays on the stock MMVQ/few-row path
++// (bit-identical decode).
++//
++// Q8_0 and IQ4_XS are deliberately NOT included on this path: on gfx1201 the stock prefill paths for
++// these types are already faster than this FP16-WMMA family -- Q8_0 exact MMB i8 and IQ4_XS MMQ both
++// measure ~98 TFLOPS at the 27B FFN prefill shape (m=17408,n=512,k=5120) where Q4KW reaches
++// 83.8 / 81.2 TFLOPS, i.e. the family loses 15-21 %.  Model-level the Q8_0-only Qwen3.8 run drops pp512
++// 1804 -> 1491 t/s (-17 %) and enabling them on UD-Q4_K_M/UD-Q4_K_XL cuts the Q4_K/Q5_K/Q6_K arm's
++// +8-11 % prefill gain down to +0.7-5.6 %.  Q8_0's stock path is also exact (prefill KLD 0.000000/100 %).
++// Do not re-add them without first measuring the stock per-type throughput; beating it would need an
++// INT8-WMMA/exact family, not this FP16-WMMA path.
++//
++// The remaining types were screened the same way (stock TFLOPS at the 27B FFN prefill shape up/down,
++// n=512): IQ4_NL 99.6/99.1, Q4_0 98.2/95.1, Q5_0 93.6/93.5, IQ3_S 89.1/86.6 -- all at or near this
++// FP16-WMMA family's ~95/90 maximum and served by existing exact default-on RDNA4 paths, so they are not
++// carried either.  Q3_K is slower (68.4/66.8) but appears on only 7/3 partial tensors in UD-Q4_K_M/
++// UD-Q4_K_XL with no pure local model, so it is not carried.  Do not add those loaders without new
++// measurements.  Records: archive/work/q4kw-rdna4-general/README.md.
++
++#include "common.cuh"
++#include "mmq-few.cuh"
++
++#include <cstdint>
++#include <cstddef>
++#include <cstring>
++#include <set>
++#include <string>
++
++#if defined(GGML_USE_HIP)
++
++struct alignas(16) f16_tile {
++    int4 h[16][32];
++};
++
++static __device__ __forceinline__ void q4kw_unpack_sc_m(const int4 hdr, uint32_t & sc0, uint32_t & sc1, uint32_t & m0, uint32_t & m1) {
++    const uint32_t u0 = (uint32_t) hdr.y;
++    const uint32_t u1 = (uint32_t) hdr.z;
++    const uint32_t u2 = (uint32_t) hdr.w;
++    sc0 = u0 & 0x3F3F3F3Fu;
++    m0  = u1 & 0x3F3F3F3Fu;
++    sc1 = (u2 & 0x0F0F0F0Fu) | ((u0 >> 2) & 0x30303030u);
++    m1  = ((u2 >> 4) & 0x0F0F0F0Fu) | ((u1 >> 2) & 0x30303030u);
++}
++
++template <int QT> struct q4kw_block_t;
++template <> struct q4kw_block_t<0> { using type = block_q4_K; };
++template <> struct q4kw_block_t<1> { using type = block_q5_K; };
++template <> struct q4kw_block_t<2> { using type = block_q6_K; };
++
++// Path B (layout-preserving prefill): read one lane's (row_in = lane & 15, half = lane >> 4) 16 bytes from
++// a 32-byte qs/qh group in the byte arrangement the WMMA fragments expect.
++static __device__ __forceinline__ int4 q4kw_load_group32(const uint8_t * __restrict__ base, int lane) {
++    const int half = lane >> 4;
++    const int2 lo = *(const int2 *) (base + half * 8);
++    const int2 hi = *(const int2 *) (base + 16 + half * 8);
++    return make_int4(lo.x, lo.y, hi.x, hi.y);
++}
++static __device__ __forceinline__ int4 q4kw_load_qs(const block_q4_K * __restrict__ b, int p, int lane) {
++    return q4kw_load_group32(b->qs + 32 * p, lane);
++}
++static __device__ __forceinline__ int4 q4kw_load_qs(const block_q5_K * __restrict__ b, int p, int lane) {
++    return q4kw_load_group32(b->qs + 32 * p, lane);
++}
++static __device__ __forceinline__ int4 q4kw_load_qh(const block_q4_K *, int) {
++    return make_int4(0, 0, 0, 0);
++}
++static __device__ __forceinline__ int4 q4kw_load_qh(const block_q5_K * __restrict__ b, int lane) {
++    return q4kw_load_group32(b->qh, lane);
++}
++
++static __global__ void k_f32_to_f16_tile(
++        const float * __restrict__ x,
++        f16_tile    * __restrict__ out,
++        int ncols, int nunits, int64_t s11) {
++    const int cg      = blockIdx.x;
++    const int iu      = blockIdx.y;
++    const int tid     = threadIdx.x;
++    const int tok     = tid >> 4;
++    const int kc      = tid & 15;
++    const int abs_tok = cg * 16 + tok;
++    f16_tile * dst = out + int64_t(cg) * nunits + iu;
++    if (abs_tok < ncols) {
++        const float * xp = x + int64_t(abs_tok) * s11 + iu * 256 + kc * 16;
++        __half2 h0[4], h1[4];
++        if (((uintptr_t) xp & 15u) == 0u) {
++            const float4 * x4 = (const float4 *) xp;
++            float4 a = x4[0], b = x4[1], c = x4[2], d = x4[3];
++            h0[0] = __floats2half2_rn(a.x, a.y); h0[1] = __floats2half2_rn(a.z, a.w);
++            h0[2] = __floats2half2_rn(b.x, b.y); h0[3] = __floats2half2_rn(b.z, b.w);
++            h1[0] = __floats2half2_rn(c.x, c.y); h1[1] = __floats2half2_rn(c.z, c.w);
++            h1[2] = __floats2half2_rn(d.x, d.y); h1[3] = __floats2half2_rn(d.z, d.w);
++        } else {
++            h0[0] = __floats2half2_rn(xp[0],  xp[1]);  h0[1] = __floats2half2_rn(xp[2],  xp[3]);
++            h0[2] = __floats2half2_rn(xp[4],  xp[5]);  h0[3] = __floats2half2_rn(xp[6],  xp[7]);
++            h1[0] = __floats2half2_rn(xp[8],  xp[9]);  h1[1] = __floats2half2_rn(xp[10], xp[11]);
++            h1[2] = __floats2half2_rn(xp[12], xp[13]); h1[3] = __floats2half2_rn(xp[14], xp[15]);
++        }
++        dst->h[kc][tok]      = *(int4 *) h0;
++        dst->h[kc][16 + tok] = *(int4 *) h1;
++    } else {
++        dst->h[kc][tok]      = make_int4(0, 0, 0, 0);
++        dst->h[kc][16 + tok] = make_int4(0, 0, 0, 0);
++    }
++}
++
++using q4kw_i32x2_t = __attribute__((__vector_size__(2 * sizeof(int)))) int;
++using q4kw_i32x4_t = __attribute__((__vector_size__(4 * sizeof(int)))) int;
++using q4kw_i32x8_t = __attribute__((__vector_size__(8 * sizeof(int)))) int;
++using q4kw_f16x8_t = __attribute__((ext_vector_type(8))) _Float16;
++using q4kw_f16x16_t = __attribute__((ext_vector_type(16))) _Float16;
++using q4kw_f32x8_t = __attribute__((ext_vector_type(8))) float;
++
++#if defined(RDNA4)
++static __device__ __forceinline__ q4kw_f16x8_t q4kw_dequant8_f16_raw(uint32_t q_lo, uint32_t q_hi, __half2 sc2, __half2 mn2) {
++    const __half2 h1024 = __float2half2_rn(-1024.0f);
++    uint32_t p0 = __builtin_amdgcn_perm(0x00000064u, q_lo, 0x04010400u);
++    uint32_t p1 = __builtin_amdgcn_perm(0x00000064u, q_lo, 0x04030402u);
++    uint32_t p2 = __builtin_amdgcn_perm(0x00000064u, q_hi, 0x04010400u);
++    uint32_t p3 = __builtin_amdgcn_perm(0x00000064u, q_hi, 0x04030402u);
++    __half2 out[4];
++    out[0] = __hfma2(__hadd2(*(__half2 *) &p0, h1024), sc2, mn2);
++    out[1] = __hfma2(__hadd2(*(__half2 *) &p1, h1024), sc2, mn2);
++    out[2] = __hfma2(__hadd2(*(__half2 *) &p2, h1024), sc2, mn2);
++    out[3] = __hfma2(__hadd2(*(__half2 *) &p3, h1024), sc2, mn2);
++    return *(q4kw_f16x8_t *) out;
++}
++
++// Dequantise 8 weight values from two 4-byte qs words (q0,q1) plus, for Q5_K (QT==1), two 4-byte qh words
++// (h0,h1) whose `bit` supplies the 5th bit.  hi_nib selects the high 4-bit nibble (Q4_K/Q5_K sub-block s1).
++template <int QT>
++static __device__ __forceinline__ q4kw_f16x8_t q4kw_dequant_qs8(
++        uint32_t q0, uint32_t q1, uint32_t h0, uint32_t h1,
++        int bit, int hi_nib, __half2 sc2, __half2 mn2) {
++    if (hi_nib) { q0 = (q0 >> 4) & 0x0F0F0F0Fu; q1 = (q1 >> 4) & 0x0F0F0F0Fu; }
++    else        { q0 &= 0x0F0F0F0Fu; q1 &= 0x0F0F0F0Fu; }
++    if (QT == 1) {
++        q0 |= (((h0 >> bit) & 0x01010101u) << 4);
++        q1 |= (((h1 >> bit) & 0x01010101u) << 4);
++    }
++    return q4kw_dequant8_f16_raw(q0, q1, sc2, mn2);
++}
++
++#endif // defined(RDNA4)
++
++#if defined(RDNA3)
++// gfx11 (RDNA3 / RDNA3.5) prefill-only Q4_K arm: the same layout-preserving Path B arithmetic, using
++// the first-generation WMMA fragment layout (16 halfs per lane; the two lane halves mirror the row).
++#define Q4KW_TOK(v, half) (2 * (v) + (half))
++static __device__ __forceinline__ q4kw_f16x8_t q4kw_dequant8_f16(uint32_t q_lo, uint32_t q_hi, __half2 sc2, __half2 mn2) {
++    const __half2 h1024 = __float2half2_rn(-1024.0f);
++    const uint32_t m_lo = q_lo & 0x0F0F0F0Fu;
++    const uint32_t m_hi = q_hi & 0x0F0F0F0Fu;
++    uint32_t p0 = __builtin_amdgcn_perm(0x00000064u, m_lo, 0x04010400u);
++    uint32_t p1 = __builtin_amdgcn_perm(0x00000064u, m_lo, 0x04030402u);
++    uint32_t p2 = __builtin_amdgcn_perm(0x00000064u, m_hi, 0x04010400u);
++    uint32_t p3 = __builtin_amdgcn_perm(0x00000064u, m_hi, 0x04030402u);
++    __half2 out[4];
++    out[0] = __hfma2(__hadd2(*(__half2 *) &p0, h1024), sc2, mn2);
++    out[1] = __hfma2(__hadd2(*(__half2 *) &p1, h1024), sc2, mn2);
++    out[2] = __hfma2(__hadd2(*(__half2 *) &p2, h1024), sc2, mn2);
++    out[3] = __hfma2(__hadd2(*(__half2 *) &p3, h1024), sc2, mn2);
++    return *(q4kw_f16x8_t *) out;
++}
++static __device__ __forceinline__ q4kw_f16x16_t q4kw_dequant16_f16(const int4 w, const bool high, __half2 sc2, __half2 mn2) {
++    uint32_t q0 = (uint32_t) w.x, q1 = (uint32_t) w.y, q2 = (uint32_t) w.z, q3 = (uint32_t) w.w;
++    if (high) { q0 >>= 4; q1 >>= 4; q2 >>= 4; q3 >>= 4; }
++    const q4kw_f16x8_t lo = q4kw_dequant8_f16(q0, q1, sc2, mn2);
++    const q4kw_f16x8_t hi = q4kw_dequant8_f16(q2, q3, sc2, mn2);
++    union { q4kw_f16x8_t h[2]; q4kw_f16x16_t v; } u;
++    u.h[0] = lo; u.h[1] = hi;
++    return u.v;
++}
++static __device__ __forceinline__ q4kw_f16x16_t q4kw_pair_i4_f16(const int4 a, const int4 b) {
++    union { int4 i[2]; q4kw_f16x16_t v; } u;
++    u.i[0] = a; u.i[1] = b;
++    return u.v;
++}
++typedef q4kw_f16x16_t q4kw_f16_frag_t;
++static __device__ __forceinline__ q4kw_f32x8_t q4kw_wmma_f16(q4kw_f16_frag_t a, q4kw_f16_frag_t b, q4kw_f32x8_t c) {
++    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
++}
++static __device__ __forceinline__ q4kw_f16_frag_t q4kw_load_frag8(const int4 * base, int lane, int row_in) {
++    (void) lane;
++    return q4kw_pair_i4_f16(base[row_in], base[16 + row_in]);
++}
++static __device__ __forceinline__ q4kw_f16_frag_t q4kw_dequant_lo(const int4 * row, int lane, int row_in, __half2 sc2, __half2 mn2) {
++    (void) lane;
++    return q4kw_dequant16_f16(row[row_in], false, sc2, mn2);
++}
++static __device__ __forceinline__ q4kw_f16_frag_t q4kw_dequant_l1(const int4 * row, int lane, int row_in, __half2 sc2, __half2 mn2) {
++    (void) lane;
++    return q4kw_dequant16_f16(row[16 + row_in], false, sc2, mn2);
++}
++static __device__ __forceinline__ q4kw_f16_frag_t q4kw_dequant_h0(const int4 * row, int lane, int row_in, __half2 sc2, __half2 mn2) {
++    (void) lane;
++    return q4kw_dequant16_f16(row[row_in], true, sc2, mn2);
++}
++static __device__ __forceinline__ q4kw_f16_frag_t q4kw_dequant_h1(const int4 * row, int lane, int row_in, __half2 sc2, __half2 mn2) {
++    (void) lane;
++    return q4kw_dequant16_f16(row[16 + row_in], true, sc2, mn2);
++}
++// Read the original block_q4_K layout directly (no repack on gfx11): 16-row tile header and the lane's
++// 16-byte half of one 32-byte qs group.
++static __device__ __forceinline__ int4 q4kw_rdna3_w_hdr(const void * W, int64_t tile_n, int iu, int nunits, int row_in) {
++    const block_q4_K * b = (const block_q4_K *) W + (tile_n * 16 + row_in) * nunits + iu;
++    return *reinterpret_cast<const int4 *>(b);
++}
++static __device__ __forceinline__ int4 q4kw_rdna3_w_qs_half(const void * W, int64_t tile_n, int iu, int nunits, int p, int ln) {
++    const int row  = (int) (tile_n * 16 + (ln & 15));
++    const int half = ln >> 4;
++    const block_q4_K * b = (const block_q4_K *) W + int64_t(row) * nunits + iu;
++    return *reinterpret_cast<const int4 *>(b->qs + 32 * p + 16 * half);
++}
++#endif // defined(RDNA3)
++
++// Kernel 4: MALL-Swizzled FP16 WMMA Prefill (T >= 33)
++// <4, 2, 2, 4> -> 128x128 tile (8 warps, 20 KB LDS, 117.7+ TFLOPS @ 210W)
++// <8, 1, 1, 3> -> 128x48  tile (8 warps, 10 KB LDS, for T=33..48)
++// <8, 1, 1, 4> -> 128x64  tile (8 warps, 12 KB LDS, for T=49..64)
++template <int QT, int WM, int WN, int NT_M, int NT_N>
++__launch_bounds__(WM * WN * 32, 2)
++static __global__ void k_q4kw_prefill_f16(
++        const typename q4kw_block_t<QT>::type * __restrict__ W,
++        const f16_tile   * __restrict__ Y,
++        float            * __restrict__ dst,
++        int nunits, int nrows, int ncols) {
++#if defined(RDNA4)
++    constexpr int NWARPS  = WM * WN;
++    constexpr int TILES_M = WM * NT_M;
++    constexpr int TILES_N = WN * NT_N;
++
++    const int grid_m = (nrows + TILES_M * 16 - 1) / (TILES_M * 16);
++    const int grid_n = (ncols + TILES_N * 16 - 1) / (TILES_N * 16);
++    const int lin = blockIdx.x;
++    constexpr int GROUP_N = 8;
++    const int group_id = lin / (grid_m * GROUP_N);
++    const int first_n  = group_id * GROUP_N;
++    const int group_w  = min(GROUP_N, grid_n - first_n);
++    const int in_grp   = lin - group_id * (grid_m * GROUP_N);
++    const int bm       = in_grp / group_w;
++    const int bn       = first_n + (in_grp % group_w);
++
++    const int lane   = threadIdx.x;
++    const int wid    = threadIdx.y;
++    const int wm     = wid / WN;
++    const int wn     = wid % WN;
++    const int tid    = wid * 32 + lane;
++    const int row_in = lane & 15;
++    const int half   = lane >> 4;
++
++    __shared__ int4 sY[TILES_N][4][32];
++    __shared__ int4 sW[TILES_M][32];
++
++    q4kw_f32x8_t acc[NT_M][NT_N];
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm)
++#pragma unroll
++        for (int tn = 0; tn < NT_N; ++tn) acc[tm][tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++
++    const int m_tile0      = bm * TILES_M;
++    const int n_tile0      = bn * TILES_N;
++    const int ntiles_m_tot = nrows / 16;
++    const int ntiles_n_tot = (ncols + 15) / 16;
++
++    for (int iu = 0; iu < nunits; ++iu) {
++        float2 dm[NT_M];
++        uint32_t sc0[NT_M], sc1[NT_M], m0[NT_M], m1[NT_M];
++        int4 qh[NT_M];
++#pragma unroll
++        for (int tm = 0; tm < NT_M; ++tm) {
++            const int gt = min(m_tile0 + wm * NT_M + tm, ntiles_m_tot - 1);
++            const typename q4kw_block_t<QT>::type * b = W + (int64_t) (gt * 16 + row_in) * nunits + iu;
++            const int4 hdr = *(const int4 *) b;
++            dm[tm] = __half22float2(*(const __half2 *) &hdr.x);
++            q4kw_unpack_sc_m(hdr, sc0[tm], sc1[tm], m0[tm], m1[tm]);
++            qh[tm] = q4kw_load_qh(b, lane);
++        }
++
++#pragma unroll 1
++        for (int p = 0; p < 4; ++p) {
++            const int kc0 = p * 4;
++            constexpr int TOT_Y = TILES_N * 4 * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                const int tn = idx >> 7;
++                const int kc = (idx >> 5) & 3;
++                const int ln = idx & 31;
++                const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++            }
++            constexpr int TOT_W = TILES_M * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_W; idx += NWARPS * 32) {
++                const int tm = idx >> 5;
++                const int ln = idx & 31;
++                const int gt = min(m_tile0 + tm, ntiles_m_tot - 1);
++                const typename q4kw_block_t<QT>::type * b = W + (int64_t) (gt * 16 + (ln & 15)) * nunits + iu;
++                sW[tm][ln] = q4kw_load_qs(b, p, ln);
++            }
++            __syncthreads();
++
++            const int s0 = 2 * p;
++            const int s1 = 2 * p + 1;
++#pragma unroll
++            for (int tm = 0; tm < NT_M; ++tm) {
++                const int4 w = sW[wm * NT_M + tm][lane];
++                const __half2 sc2_a = __float2half2_rn(dm[tm].x * (float) ((p < 2 ? (sc0[tm] >> (8 * s0)) : (sc1[tm] >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 mn2_a = __float2half2_rn(-dm[tm].y * (float) ((p < 2 ? (m0[tm]  >> (8 * s0)) : (m1[tm]  >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 sc2_b = __float2half2_rn(dm[tm].x * (float) ((p < 2 ? (sc0[tm] >> (8 * s1)) : (sc1[tm] >> (8 * (s1 - 4)))) & 0xFFu));
++                const __half2 mn2_b = __float2half2_rn(-dm[tm].y * (float) ((p < 2 ? (m0[tm]  >> (8 * s1)) : (m1[tm]  >> (8 * (s1 - 4)))) & 0xFFu));
++
++                const q4kw_f16x8_t b0 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) qh[tm].x, (uint32_t) qh[tm].y, 2 * p, 0, sc2_a, mn2_a);
++                const q4kw_f16x8_t b1 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) qh[tm].z, (uint32_t) qh[tm].w, 2 * p, 0, sc2_a, mn2_a);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc[tm][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][0][lane], b0, acc[tm][tn]);
++                    acc[tm][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][1][lane], b1, acc[tm][tn]);
++                }
++                const q4kw_f16x8_t b2 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) qh[tm].x, (uint32_t) qh[tm].y, 2 * p + 1, 1, sc2_b, mn2_b);
++                const q4kw_f16x8_t b3 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) qh[tm].z, (uint32_t) qh[tm].w, 2 * p + 1, 1, sc2_b, mn2_b);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc[tm][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][2][lane], b2, acc[tm][tn]);
++                    acc[tm][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][3][lane], b3, acc[tm][tn]);
++                }
++            }
++            __syncthreads();
++        }
++    }
++
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm) {
++        const int i = (m_tile0 + wm * NT_M + tm) * 16 + row_in;
++        if (i < nrows) {
++#pragma unroll
++            for (int tn = 0; tn < NT_N; ++tn)
++#pragma unroll
++                for (int v = 0; v < 8; ++v) {
++                    const int j = (n_tile0 + wn * NT_N + tn) * 16 + 8 * half + v;
++                    if (j < ncols) dst[int64_t(j) * nrows + i] = acc[tm][tn][v];
++                }
++        }
++    }
++#elif defined(RDNA3)
++    if constexpr (QT == 0) {
++    constexpr int NWARPS  = WM * WN;
++    constexpr int TILES_M = WM * NT_M;
++    constexpr int TILES_N = WN * NT_N;
++
++    const int grid_m = (nrows + TILES_M * 16 - 1) / (TILES_M * 16);
++    const int grid_n = (ncols + TILES_N * 16 - 1) / (TILES_N * 16);
++    const int lin = blockIdx.x;
++    constexpr int GROUP_N = 8;
++    const int group_id = lin / (grid_m * GROUP_N);
++    const int first_n  = group_id * GROUP_N;
++    const int group_w  = min(GROUP_N, grid_n - first_n);
++    const int in_grp   = lin - group_id * (grid_m * GROUP_N);
++    const int bm       = in_grp / group_w;
++    const int bn       = first_n + (in_grp % group_w);
++
++    const int lane   = threadIdx.x;
++    const int wid    = threadIdx.y;
++    const int wm     = wid / WN;
++    const int wn     = wid % WN;
++    const int tid    = wid * 32 + lane;
++    const int row_in = lane & 15;
++    const int half   = lane >> 4;
++
++    __shared__ int4 sY[TILES_N][4][32];
++    __shared__ int4 sW[TILES_M][32];
++
++    q4kw_f32x8_t acc[NT_M][NT_N];
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm)
++#pragma unroll
++        for (int tn = 0; tn < NT_N; ++tn) acc[tm][tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++
++    const int m_tile0      = bm * TILES_M;
++    const int n_tile0      = bn * TILES_N;
++    const int ntiles_m_tot = nrows / 16;
++    const int ntiles_n_tot = (ncols + 15) / 16;
++
++    for (int iu = 0; iu < nunits; ++iu) {
++        float2 dm[NT_M];
++        uint32_t sc0[NT_M], sc1[NT_M], m0[NT_M], m1[NT_M];
++#pragma unroll
++        for (int tm = 0; tm < NT_M; ++tm) {
++            const int gt = min(m_tile0 + wm * NT_M + tm, ntiles_m_tot - 1);
++            const int4 hdr = q4kw_rdna3_w_hdr((const void *) W, gt, iu, nunits, row_in);
++            dm[tm] = __half22float2(*(const __half2 *) &hdr.x);
++            q4kw_unpack_sc_m(hdr, sc0[tm], sc1[tm], m0[tm], m1[tm]);
++        }
++
++#pragma unroll 1
++        for (int p = 0; p < 4; ++p) {
++            const int kc0 = p * 4;
++            constexpr int TOT_Y = TILES_N * 4 * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                const int tn = idx >> 7;
++                const int kc = (idx >> 5) & 3;
++                const int ln = idx & 31;
++                const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++            }
++            constexpr int TOT_W = TILES_M * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_W; idx += NWARPS * 32) {
++                const int tm = idx >> 5;
++                const int ln = idx & 31;
++                const int gt = min(m_tile0 + tm, ntiles_m_tot - 1);
++                sW[tm][ln] = q4kw_rdna3_w_qs_half((const void *) W, gt, iu, nunits, p, ln);
++            }
++            __syncthreads();
++
++            const int s0 = 2 * p;
++            const int s1 = 2 * p + 1;
++#pragma unroll
++            for (int tm = 0; tm < NT_M; ++tm) {
++                const int4 * wrow = sW[wm * NT_M + tm];
++                const __half2 sc2_a = __float2half2_rn(dm[tm].x * (float) ((p < 2 ? (sc0[tm] >> (8 * s0)) : (sc1[tm] >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 mn2_a = __float2half2_rn(-dm[tm].y * (float) ((p < 2 ? (m0[tm]  >> (8 * s0)) : (m1[tm]  >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 sc2_b = __float2half2_rn(dm[tm].x * (float) ((p < 2 ? (sc0[tm] >> (8 * s1)) : (sc1[tm] >> (8 * (s1 - 4)))) & 0xFFu));
++                const __half2 mn2_b = __float2half2_rn(-dm[tm].y * (float) ((p < 2 ? (m0[tm]  >> (8 * s1)) : (m1[tm]  >> (8 * (s1 - 4)))) & 0xFFu));
++
++                const q4kw_f16_frag_t b0 = q4kw_dequant_lo(wrow, lane, row_in, sc2_a, mn2_a);
++                const q4kw_f16_frag_t b1 = q4kw_dequant_l1(wrow, lane, row_in, sc2_a, mn2_a);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc[tm][tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][0], lane, row_in), b0, acc[tm][tn]);
++                    acc[tm][tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][1], lane, row_in), b1, acc[tm][tn]);
++                }
++                const q4kw_f16_frag_t b2 = q4kw_dequant_h0(wrow, lane, row_in, sc2_b, mn2_b);
++                const q4kw_f16_frag_t b3 = q4kw_dequant_h1(wrow, lane, row_in, sc2_b, mn2_b);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc[tm][tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][2], lane, row_in), b2, acc[tm][tn]);
++                    acc[tm][tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][3], lane, row_in), b3, acc[tm][tn]);
++                }
++            }
++            __syncthreads();
++        }
++    }
++
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm) {
++        const int i = (m_tile0 + wm * NT_M + tm) * 16 + row_in;
++        if (i < nrows) {
++#pragma unroll
++            for (int tn = 0; tn < NT_N; ++tn)
++#pragma unroll
++                for (int v = 0; v < 8; ++v) {
++                    const int j = (n_tile0 + wn * NT_N + tn) * 16 + Q4KW_TOK(v, half);
++                    if (j < ncols) dst[int64_t(j) * nrows + i] = acc[tm][tn][v];
++                }
++        }
++    }
++    } else {
++        GGML_UNUSED_VARS(W, Y, dst, nunits, nrows, ncols);
++    }
++#else
++    GGML_UNUSED_VARS(W, Y, dst, nunits, nrows, ncols);
++#endif
++}
++
++// Kernel 5: Fused SwiGLU Prefill (gate + up -> silu(gate)*up, shares sY across gate & up -> 2x Y reuse, 0 intermediate DRAM!)
++// Uses WM=4, WN=2, NT_N=4 -> 64 output rows x 128 cols (128 weight rows = 64 up + 64 gate, EXACT same 20 KB LDS & 64 acc VGPRs!)
++template <int QT, int WM, int WN, int NT_N>
++__launch_bounds__(WM * WN * 32, 2)
++static __global__ void k_q4kw_prefill_f16_swiglu(
++        const typename q4kw_block_t<QT>::type * __restrict__ W_up,
++        const typename q4kw_block_t<QT>::type * __restrict__ W_gate,
++        const f16_tile   * __restrict__ Y,
++        float            * __restrict__ dst,
++        int nunits, int nrows, int ncols) {
++#if defined(RDNA4)
++    constexpr int NWARPS  = WM * WN;
++    constexpr int TILES_M = WM;
++    constexpr int TILES_N = WN * NT_N;
++
++    const int grid_m = (nrows + TILES_M * 16 - 1) / (TILES_M * 16);
++    const int grid_n = (ncols + TILES_N * 16 - 1) / (TILES_N * 16);
++    const int lin = blockIdx.x;
++    constexpr int GROUP_N = 8;
++    const int group_id = lin / (grid_m * GROUP_N);
++    const int first_n  = group_id * GROUP_N;
++    const int group_w  = min(GROUP_N, grid_n - first_n);
++    const int in_grp   = lin - group_id * (grid_m * GROUP_N);
++    const int bm       = in_grp / group_w;
++    const int bn       = first_n + (in_grp % group_w);
++
++    const int lane   = threadIdx.x;
++    const int wid    = threadIdx.y;
++    const int wm     = wid / WN;
++    const int wn     = wid % WN;
++    const int tid    = wid * 32 + lane;
++    const int row_in = lane & 15;
++    const int half   = lane >> 4;
++
++    __shared__ int4 sY[TILES_N][4][32];
++    __shared__ int4 sWu[TILES_M][32];
++    __shared__ int4 sWg[TILES_M][32];
++
++    q4kw_f32x8_t acc_u[NT_N];
++    q4kw_f32x8_t acc_g[NT_N];
++#pragma unroll
++    for (int tn = 0; tn < NT_N; ++tn) {
++        acc_u[tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++        acc_g[tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++    }
++
++    const int m_tile0      = bm * TILES_M;
++    const int n_tile0      = bn * TILES_N;
++    const int ntiles_m_tot = nrows / 16;
++    const int ntiles_n_tot = (ncols + 15) / 16;
++    const int my_gt_m      = min(m_tile0 + wm, ntiles_m_tot - 1);
++
++    for (int iu = 0; iu < nunits; ++iu) {
++        const int64_t row_off = (int64_t) (my_gt_m * 16 + row_in) * nunits + iu;
++        const typename q4kw_block_t<QT>::type * bu = W_up + row_off;
++        const int4 hdr_u = *(const int4 *) bu;
++        const float2 dm_u = __half22float2(*(const __half2 *) &hdr_u.x);
++        uint32_t scu0, scu1, mu0, mu1;
++        q4kw_unpack_sc_m(hdr_u, scu0, scu1, mu0, mu1);
++        const int4 qh_u = q4kw_load_qh(bu, lane);
++
++        const typename q4kw_block_t<QT>::type * bg = W_gate + row_off;
++        const int4 hdr_g = *(const int4 *) bg;
++        const float2 dm_g = __half22float2(*(const __half2 *) &hdr_g.x);
++        uint32_t scg0, scg1, mg0, mg1;
++        q4kw_unpack_sc_m(hdr_g, scg0, scg1, mg0, mg1);
++        const int4 qh_g = q4kw_load_qh(bg, lane);
++
++#pragma unroll 1
++        for (int p = 0; p < 4; ++p) {
++            const int kc0 = p * 4;
++            constexpr int TOT_Y = TILES_N * 4 * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                const int tn = idx >> 7;
++                const int kc = (idx >> 5) & 3;
++                const int ln = idx & 31;
++                const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++            }
++            constexpr int TOT_W = TILES_M * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_W; idx += NWARPS * 32) {
++                const int tm = idx >> 5;
++                const int ln = idx & 31;
++                const int gt = min(m_tile0 + tm, ntiles_m_tot - 1);
++                const int64_t rowoff = (int64_t) (gt * 16 + (ln & 15)) * nunits + iu;
++                sWu[tm][ln] = q4kw_load_qs(W_up + rowoff, p, ln);
++                sWg[tm][ln] = q4kw_load_qs(W_gate + rowoff, p, ln);
++            }
++            __syncthreads();
++
++            const int s0 = 2 * p;
++            const int s1 = 2 * p + 1;
++
++            // UP tile
++            {
++                const int4 w = sWu[wm][lane];
++                const __half2 sc2_a = __float2half2_rn(dm_u.x * (float) ((p < 2 ? (scu0 >> (8 * s0)) : (scu1 >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 mn2_a = __float2half2_rn(-dm_u.y * (float) ((p < 2 ? (mu0  >> (8 * s0)) : (mu1  >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 sc2_b = __float2half2_rn(dm_u.x * (float) ((p < 2 ? (scu0 >> (8 * s1)) : (scu1 >> (8 * (s1 - 4)))) & 0xFFu));
++                const __half2 mn2_b = __float2half2_rn(-dm_u.y * (float) ((p < 2 ? (mu0  >> (8 * s1)) : (mu1  >> (8 * (s1 - 4)))) & 0xFFu));
++
++                const q4kw_f16x8_t b0 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) qh_u.x, (uint32_t) qh_u.y, 2 * p, 0, sc2_a, mn2_a);
++                const q4kw_f16x8_t b1 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) qh_u.z, (uint32_t) qh_u.w, 2 * p, 0, sc2_a, mn2_a);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc_u[tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][0][lane], b0, acc_u[tn]);
++                    acc_u[tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][1][lane], b1, acc_u[tn]);
++                }
++                const q4kw_f16x8_t b2 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) qh_u.x, (uint32_t) qh_u.y, 2 * p + 1, 1, sc2_b, mn2_b);
++                const q4kw_f16x8_t b3 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) qh_u.z, (uint32_t) qh_u.w, 2 * p + 1, 1, sc2_b, mn2_b);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc_u[tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][2][lane], b2, acc_u[tn]);
++                    acc_u[tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][3][lane], b3, acc_u[tn]);
++                }
++            }
++            // GATE tile (reuses sY!)
++            {
++                const int4 w = sWg[wm][lane];
++                const __half2 sc2_a = __float2half2_rn(dm_g.x * (float) ((p < 2 ? (scg0 >> (8 * s0)) : (scg1 >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 mn2_a = __float2half2_rn(-dm_g.y * (float) ((p < 2 ? (mg0  >> (8 * s0)) : (mg1  >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 sc2_b = __float2half2_rn(dm_g.x * (float) ((p < 2 ? (scg0 >> (8 * s1)) : (scg1 >> (8 * (s1 - 4)))) & 0xFFu));
++                const __half2 mn2_b = __float2half2_rn(-dm_g.y * (float) ((p < 2 ? (mg0  >> (8 * s1)) : (mg1  >> (8 * (s1 - 4)))) & 0xFFu));
++
++                const q4kw_f16x8_t b0 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) qh_g.x, (uint32_t) qh_g.y, 2 * p, 0, sc2_a, mn2_a);
++                const q4kw_f16x8_t b1 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) qh_g.z, (uint32_t) qh_g.w, 2 * p, 0, sc2_a, mn2_a);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc_g[tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][0][lane], b0, acc_g[tn]);
++                    acc_g[tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][1][lane], b1, acc_g[tn]);
++                }
++                const q4kw_f16x8_t b2 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) qh_g.x, (uint32_t) qh_g.y, 2 * p + 1, 1, sc2_b, mn2_b);
++                const q4kw_f16x8_t b3 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) qh_g.z, (uint32_t) qh_g.w, 2 * p + 1, 1, sc2_b, mn2_b);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc_g[tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][2][lane], b2, acc_g[tn]);
++                    acc_g[tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(*(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][3][lane], b3, acc_g[tn]);
++                }
++            }
++            __syncthreads();
++        }
++    }
++
++    const int i = (m_tile0 + wm) * 16 + row_in;
++    if (i < nrows) {
++#pragma unroll
++        for (int tn = 0; tn < NT_N; ++tn)
++#pragma unroll
++            for (int v = 0; v < 8; ++v) {
++                const int j = (n_tile0 + wn * NT_N + tn) * 16 + 8 * half + v;
++                if (j < ncols) {
++                    const float g = acc_g[tn][v];
++                    dst[int64_t(j) * nrows + i] = (g / (1.0f + __expf(-g))) * acc_u[tn][v];
++                }
++            }
++    }
++#elif defined(RDNA3)
++    if constexpr (QT == 0) {
++    constexpr int NWARPS  = WM * WN;
++    constexpr int TILES_M = WM;
++    constexpr int TILES_N = WN * NT_N;
++
++    const int grid_m = (nrows + TILES_M * 16 - 1) / (TILES_M * 16);
++    const int grid_n = (ncols + TILES_N * 16 - 1) / (TILES_N * 16);
++    const int lin = blockIdx.x;
++    constexpr int GROUP_N = 8;
++    const int group_id = lin / (grid_m * GROUP_N);
++    const int first_n  = group_id * GROUP_N;
++    const int group_w  = min(GROUP_N, grid_n - first_n);
++    const int in_grp   = lin - group_id * (grid_m * GROUP_N);
++    const int bm       = in_grp / group_w;
++    const int bn       = first_n + (in_grp % group_w);
++
++    const int lane   = threadIdx.x;
++    const int wid    = threadIdx.y;
++    const int wm     = wid / WN;
++    const int wn     = wid % WN;
++    const int tid    = wid * 32 + lane;
++    const int row_in = lane & 15;
++    const int half   = lane >> 4;
++
++    __shared__ int4 sY[TILES_N][4][32];
++    __shared__ int4 sWu[TILES_M][32];
++    __shared__ int4 sWg[TILES_M][32];
++
++    q4kw_f32x8_t acc_u[NT_N];
++    q4kw_f32x8_t acc_g[NT_N];
++#pragma unroll
++    for (int tn = 0; tn < NT_N; ++tn) {
++        acc_u[tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++        acc_g[tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++    }
++
++    const int m_tile0      = bm * TILES_M;
++    const int n_tile0      = bn * TILES_N;
++    const int ntiles_m_tot = nrows / 16;
++    const int ntiles_n_tot = (ncols + 15) / 16;
++    const int my_gt_m      = min(m_tile0 + wm, ntiles_m_tot - 1);
++
++    for (int iu = 0; iu < nunits; ++iu) {
++        const int4 hdr_u = q4kw_rdna3_w_hdr((const void *) W_up, my_gt_m, iu, nunits, row_in);
++        const float2 dm_u = __half22float2(*(const __half2 *) &hdr_u.x);
++        uint32_t scu0, scu1, mu0, mu1;
++        q4kw_unpack_sc_m(hdr_u, scu0, scu1, mu0, mu1);
++
++        const int4 hdr_g = q4kw_rdna3_w_hdr((const void *) W_gate, my_gt_m, iu, nunits, row_in);
++        const float2 dm_g = __half22float2(*(const __half2 *) &hdr_g.x);
++        uint32_t scg0, scg1, mg0, mg1;
++        q4kw_unpack_sc_m(hdr_g, scg0, scg1, mg0, mg1);
++
++#pragma unroll 1
++        for (int p = 0; p < 4; ++p) {
++            const int kc0 = p * 4;
++            constexpr int TOT_Y = TILES_N * 4 * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                const int tn = idx >> 7;
++                const int kc = (idx >> 5) & 3;
++                const int ln = idx & 31;
++                const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++            }
++            constexpr int TOT_W = TILES_M * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_W; idx += NWARPS * 32) {
++                const int tm = idx >> 5;
++                const int ln = idx & 31;
++                const int gt = min(m_tile0 + tm, ntiles_m_tot - 1);
++                sWu[tm][ln] = q4kw_rdna3_w_qs_half((const void *) W_up, gt, iu, nunits, p, ln);
++                sWg[tm][ln] = q4kw_rdna3_w_qs_half((const void *) W_gate, gt, iu, nunits, p, ln);
++            }
++            __syncthreads();
++
++            const int s0 = 2 * p;
++            const int s1 = 2 * p + 1;
++
++            // UP tile
++            {
++                const int4 * wrow = sWu[wm];
++                const __half2 sc2_a = __float2half2_rn(dm_u.x * (float) ((p < 2 ? (scu0 >> (8 * s0)) : (scu1 >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 mn2_a = __float2half2_rn(-dm_u.y * (float) ((p < 2 ? (mu0  >> (8 * s0)) : (mu1  >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 sc2_b = __float2half2_rn(dm_u.x * (float) ((p < 2 ? (scu0 >> (8 * s1)) : (scu1 >> (8 * (s1 - 4)))) & 0xFFu));
++                const __half2 mn2_b = __float2half2_rn(-dm_u.y * (float) ((p < 2 ? (mu0  >> (8 * s1)) : (mu1  >> (8 * (s1 - 4)))) & 0xFFu));
++
++                const q4kw_f16_frag_t b0 = q4kw_dequant_lo(wrow, lane, row_in, sc2_a, mn2_a);
++                const q4kw_f16_frag_t b1 = q4kw_dequant_l1(wrow, lane, row_in, sc2_a, mn2_a);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc_u[tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][0], lane, row_in), b0, acc_u[tn]);
++                    acc_u[tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][1], lane, row_in), b1, acc_u[tn]);
++                }
++                const q4kw_f16_frag_t b2 = q4kw_dequant_h0(wrow, lane, row_in, sc2_b, mn2_b);
++                const q4kw_f16_frag_t b3 = q4kw_dequant_h1(wrow, lane, row_in, sc2_b, mn2_b);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc_u[tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][2], lane, row_in), b2, acc_u[tn]);
++                    acc_u[tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][3], lane, row_in), b3, acc_u[tn]);
++                }
++            }
++            // GATE tile (reuses sY!)
++            {
++                const int4 * wrow = sWg[wm];
++                const __half2 sc2_a = __float2half2_rn(dm_g.x * (float) ((p < 2 ? (scg0 >> (8 * s0)) : (scg1 >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 mn2_a = __float2half2_rn(-dm_g.y * (float) ((p < 2 ? (mg0  >> (8 * s0)) : (mg1  >> (8 * (s0 - 4)))) & 0xFFu));
++                const __half2 sc2_b = __float2half2_rn(dm_g.x * (float) ((p < 2 ? (scg0 >> (8 * s1)) : (scg1 >> (8 * (s1 - 4)))) & 0xFFu));
++                const __half2 mn2_b = __float2half2_rn(-dm_g.y * (float) ((p < 2 ? (mg0  >> (8 * s1)) : (mg1  >> (8 * (s1 - 4)))) & 0xFFu));
++
++                const q4kw_f16_frag_t b0 = q4kw_dequant_lo(wrow, lane, row_in, sc2_a, mn2_a);
++                const q4kw_f16_frag_t b1 = q4kw_dequant_l1(wrow, lane, row_in, sc2_a, mn2_a);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc_g[tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][0], lane, row_in), b0, acc_g[tn]);
++                    acc_g[tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][1], lane, row_in), b1, acc_g[tn]);
++                }
++                const q4kw_f16_frag_t b2 = q4kw_dequant_h0(wrow, lane, row_in, sc2_b, mn2_b);
++                const q4kw_f16_frag_t b3 = q4kw_dequant_h1(wrow, lane, row_in, sc2_b, mn2_b);
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    acc_g[tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][2], lane, row_in), b2, acc_g[tn]);
++                    acc_g[tn] = q4kw_wmma_f16(q4kw_load_frag8(sY[wn * NT_N + tn][3], lane, row_in), b3, acc_g[tn]);
++                }
++            }
++            __syncthreads();
++        }
++    }
++
++    const int i = (m_tile0 + wm) * 16 + row_in;
++    if (i < nrows) {
++#pragma unroll
++        for (int tn = 0; tn < NT_N; ++tn)
++#pragma unroll
++            for (int v = 0; v < 8; ++v) {
++                const int j = (n_tile0 + wn * NT_N + tn) * 16 + Q4KW_TOK(v, half);
++                if (j < ncols) {
++                    const float g = acc_g[tn][v];
++                    dst[int64_t(j) * nrows + i] = (g / (1.0f + __expf(-g))) * acc_u[tn][v];
++                }
++            }
++    }
++    } else {
++        GGML_UNUSED_VARS(W_up, W_gate, Y, dst, nunits, nrows, ncols);
++    }
++#else
++    GGML_UNUSED_VARS(W_up, W_gate, Y, dst, nunits, nrows, ncols);
++#endif
++}
++
++// Kernel 4B: 16KB 1-Subblock (32K/stage) Cooperative-Dequant FP16 WMMA Prefill (2x4 warps, 4x2 tiles/warp -> 128x128 tile!)
++// 16 KB LDS (8 KB sY + 8 KB sWf) -> 4 blocks/WGP (2x occupancy), 124.7 TFLOPS @ 210W on cold DRAM!
++template <int QT, int WM, int WN, int NT_M, int NT_N>
++__launch_bounds__(WM * WN * 32, 2)
++static __global__ void k_q4kw_prefill_f16_coop(
++        const typename q4kw_block_t<QT>::type * __restrict__ W,
++        const f16_tile   * __restrict__ Y,
++        float            * __restrict__ dst,
++        int nunits, int nrows, int ncols) {
++#if defined(RDNA4)
++    constexpr int NWARPS  = WM * WN;
++    constexpr int TILES_M = WM * NT_M;
++    constexpr int TILES_N = WN * NT_N;
++    static_assert(NWARPS == TILES_M, "NWARPS must equal TILES_M");
++
++    const int grid_m = (nrows + TILES_M * 16 - 1) / (TILES_M * 16);
++    const int grid_n = (ncols + TILES_N * 16 - 1) / (TILES_N * 16);
++    const int lin = blockIdx.x;
++    constexpr int GROUP_N = 8;
++    const int group_id = lin / (grid_m * GROUP_N);
++    const int first_n  = group_id * GROUP_N;
++    const int group_w  = min(GROUP_N, grid_n - first_n);
++    const int in_grp   = lin - group_id * (grid_m * GROUP_N);
++    const int bm       = in_grp / group_w;
++    const int bn       = first_n + (in_grp % group_w);
++
++    const int lane   = threadIdx.x;
++    const int wid    = threadIdx.y;
++    const int wm     = wid / WN;
++    const int wn     = wid % WN;
++    const int tid    = wid * 32 + lane;
++    const int row_in = lane & 15;
++    const int half   = lane >> 4;
++
++    __shared__ int4 sY[TILES_N][2][32];  // 8 KB
++    __shared__ int4 sWf[TILES_M][2][32]; // 8 KB -> 16 KB total!
++
++    q4kw_f32x8_t acc[NT_M][NT_N];
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm)
++#pragma unroll
++        for (int tn = 0; tn < NT_N; ++tn) acc[tm][tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++
++    const int m_tile0      = bm * TILES_M;
++    const int n_tile0      = bn * TILES_N;
++    const int ntiles_m_tot = nrows / 16;
++    const int ntiles_n_tot = (ncols + 15) / 16;
++    const int my_w_gt      = min(m_tile0 + wid, ntiles_m_tot - 1);
++
++    for (int iu = 0; iu < nunits; ++iu) {
++        const typename q4kw_block_t<QT>::type * my_wt = W + (int64_t) (my_w_gt * 16 + row_in) * nunits + iu;
++        const int4 hdr = *(const int4 *) my_wt;
++        const float2 dm = __half22float2(*(const __half2 *) &hdr.x);
++        uint32_t sc0, sc1, m0, m1;
++        q4kw_unpack_sc_m(hdr, sc0, sc1, m0, m1);
++        const int4 my_qh = q4kw_load_qh(my_wt, lane);
++
++#pragma unroll 1
++        for (int p = 0; p < 4; ++p) {
++            const int4 w = q4kw_load_qs(my_wt, p, lane);
++            const int s0 = 2 * p, s1 = 2 * p + 1;
++            const __half2 sc2_a = __float2half2_rn(dm.x * (float) ((p < 2 ? (sc0 >> (8 * s0)) : (sc1 >> (8 * (s0 - 4)))) & 0xFFu));
++            const __half2 mn2_a = __float2half2_rn(-dm.y * (float) ((p < 2 ? (m0  >> (8 * s0)) : (m1  >> (8 * (s0 - 4)))) & 0xFFu));
++            const __half2 sc2_b = __float2half2_rn(dm.x * (float) ((p < 2 ? (sc0 >> (8 * s1)) : (sc1 >> (8 * (s1 - 4)))) & 0xFFu));
++            const __half2 mn2_b = __float2half2_rn(-dm.y * (float) ((p < 2 ? (m0  >> (8 * s1)) : (m1  >> (8 * (s1 - 4)))) & 0xFFu));
++
++            // Sub-block s0 (kc = 4*p + 0..1)
++            {
++                const int kc0 = p * 4;
++                constexpr int TOT_Y = TILES_N * 2 * 32;
++#pragma unroll
++                for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                    const int tn = idx >> 6, kc = (idx >> 5) & 1, ln = idx & 31;
++                    const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                    sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++                }
++                const q4kw_f16x8_t b0 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) my_qh.x, (uint32_t) my_qh.y, 2 * p, 0, sc2_a, mn2_a);
++                const q4kw_f16x8_t b1 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) my_qh.z, (uint32_t) my_qh.w, 2 * p, 0, sc2_a, mn2_a);
++                sWf[wid][0][lane] = *(const int4 *) &b0;
++                sWf[wid][1][lane] = *(const int4 *) &b1;
++                __syncthreads();
++#pragma unroll
++                for (int k = 0; k < 2; ++k) {
++                    q4kw_f16x8_t bw[NT_M];
++#pragma unroll
++                    for (int tm = 0; tm < NT_M; ++tm) bw[tm] = *(const q4kw_f16x8_t *) &sWf[wm * NT_M + tm][k][lane];
++#pragma unroll
++                    for (int tn = 0; tn < NT_N; ++tn) {
++                        const q4kw_f16x8_t ay = *(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][k][lane];
++#pragma unroll
++                        for (int tm = 0; tm < NT_M; ++tm) {
++                            acc[tm][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bw[tm], acc[tm][tn]);
++                        }
++                    }
++                }
++                __syncthreads();
++            }
++            // Sub-block s1 (kc = 4*p + 2..3)
++            {
++                const int kc0 = p * 4 + 2;
++                constexpr int TOT_Y = TILES_N * 2 * 32;
++#pragma unroll
++                for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                    const int tn = idx >> 6, kc = (idx >> 5) & 1, ln = idx & 31;
++                    const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                    sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++                }
++                const q4kw_f16x8_t b2 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) my_qh.x, (uint32_t) my_qh.y, 2 * p + 1, 1, sc2_b, mn2_b);
++                const q4kw_f16x8_t b3 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) my_qh.z, (uint32_t) my_qh.w, 2 * p + 1, 1, sc2_b, mn2_b);
++                sWf[wid][0][lane] = *(const int4 *) &b2;
++                sWf[wid][1][lane] = *(const int4 *) &b3;
++                __syncthreads();
++#pragma unroll
++                for (int k = 0; k < 2; ++k) {
++                    q4kw_f16x8_t bw[NT_M];
++#pragma unroll
++                    for (int tm = 0; tm < NT_M; ++tm) bw[tm] = *(const q4kw_f16x8_t *) &sWf[wm * NT_M + tm][k][lane];
++#pragma unroll
++                    for (int tn = 0; tn < NT_N; ++tn) {
++                        const q4kw_f16x8_t ay = *(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][k][lane];
++#pragma unroll
++                        for (int tm = 0; tm < NT_M; ++tm) {
++                            acc[tm][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bw[tm], acc[tm][tn]);
++                        }
++                    }
++                }
++                __syncthreads();
++            }
++        }
++    }
++
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm) {
++        const int i = (m_tile0 + wm * NT_M + tm) * 16 + row_in;
++        if (i < nrows) {
++#pragma unroll
++            for (int tn = 0; tn < NT_N; ++tn)
++#pragma unroll
++                for (int v = 0; v < 8; ++v) {
++                    const int j = (n_tile0 + wn * NT_N + tn) * 16 + 8 * half + v;
++                    if (j < ncols) dst[int64_t(j) * nrows + i] = acc[tm][tn][v];
++                }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(W, Y, dst, nunits, nrows, ncols);
++#endif
++}
++
++// Kernel 4C: Fused Multi-Projection 16KB Cooperative-Dequant FP16 Prefill (Q+K+V+gate in 1 grid -> 100% CU occupancy on K/V!)
++template <int QT> struct q4kw_pf_multi_args {
++    const typename q4kw_block_t<QT>::type * W[4];
++    float            * dst[4];
++    int                nrows[4];
++    int                bm_off[5];
++    int                n_items;
++    int                tot_bm;
++};
++
++template <int QT>
++__launch_bounds__(256, 2)
++static __global__ void k_q4kw_prefill_f16_coop_multi(
++        const q4kw_pf_multi_args<QT> args,
++        const f16_tile * __restrict__ Y,
++        int nunits, int ncols) {
++#if defined(RDNA4)
++    constexpr int WM = 2, WN = 4, NT_M = 4, NT_N = 2;
++    constexpr int NWARPS  = 8;
++    constexpr int TILES_M = 8;
++    constexpr int TILES_N = 8;
++
++    const int grid_m = args.tot_bm;
++    const int grid_n = (ncols + TILES_N * 16 - 1) / (TILES_N * 16);
++    const int lin = blockIdx.x;
++    constexpr int GROUP_N = 8;
++    const int group_id = lin / (grid_m * GROUP_N);
++    const int first_n  = group_id * GROUP_N;
++    const int group_w  = min(GROUP_N, grid_n - first_n);
++    const int in_grp   = lin - group_id * (grid_m * GROUP_N);
++    const int bm_glob  = in_grp / group_w;
++    const int bn       = first_n + (in_grp % group_w);
++
++    int item = 0;
++#pragma unroll
++    for (int k = 1; k < 4; ++k) {
++        if (k < args.n_items && bm_glob >= args.bm_off[k]) item = k;
++    }
++    const int bm    = bm_glob - args.bm_off[item];
++    const int nrows = args.nrows[item];
++    const typename q4kw_block_t<QT>::type * W = args.W[item];
++    float * dst          = args.dst[item];
++
++    const int lane   = threadIdx.x;
++    const int wid    = threadIdx.y;
++    const int wm     = wid / WN;
++    const int wn     = wid % WN;
++    const int tid    = wid * 32 + lane;
++    const int row_in = lane & 15;
++    const int half   = lane >> 4;
++
++    __shared__ int4 sY[TILES_N][2][32];
++    __shared__ int4 sWf[TILES_M][2][32];
++
++    q4kw_f32x8_t acc[NT_M][NT_N];
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm)
++#pragma unroll
++        for (int tn = 0; tn < NT_N; ++tn) acc[tm][tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++
++    const int m_tile0      = bm * TILES_M;
++    const int n_tile0      = bn * TILES_N;
++    const int ntiles_m_tot = nrows / 16;
++    const int ntiles_n_tot = (ncols + 15) / 16;
++    const int my_w_gt      = min(m_tile0 + wid, ntiles_m_tot - 1);
++
++    for (int iu = 0; iu < nunits; ++iu) {
++        const typename q4kw_block_t<QT>::type * my_wt = W + (int64_t) (my_w_gt * 16 + row_in) * nunits + iu;
++        const int4 hdr = *(const int4 *) my_wt;
++        const float2 dm = __half22float2(*(const __half2 *) &hdr.x);
++        uint32_t sc0, sc1, m0, m1;
++        q4kw_unpack_sc_m(hdr, sc0, sc1, m0, m1);
++        const int4 my_qh = q4kw_load_qh(my_wt, lane);
++
++#pragma unroll 1
++        for (int p = 0; p < 4; ++p) {
++            const int4 w = q4kw_load_qs(my_wt, p, lane);
++            const int s0 = 2 * p, s1 = 2 * p + 1;
++            const __half2 sc2_a = __float2half2_rn(dm.x * (float) ((p < 2 ? (sc0 >> (8 * s0)) : (sc1 >> (8 * (s0 - 4)))) & 0xFFu));
++            const __half2 mn2_a = __float2half2_rn(-dm.y * (float) ((p < 2 ? (m0  >> (8 * s0)) : (m1  >> (8 * (s0 - 4)))) & 0xFFu));
++            const __half2 sc2_b = __float2half2_rn(dm.x * (float) ((p < 2 ? (sc0 >> (8 * s1)) : (sc1 >> (8 * (s1 - 4)))) & 0xFFu));
++            const __half2 mn2_b = __float2half2_rn(-dm.y * (float) ((p < 2 ? (m0  >> (8 * s1)) : (m1  >> (8 * (s1 - 4)))) & 0xFFu));
++
++            {
++                const int kc0 = p * 4;
++                constexpr int TOT_Y = TILES_N * 2 * 32;
++#pragma unroll
++                for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                    const int tn = idx >> 6, kc = (idx >> 5) & 1, ln = idx & 31;
++                    const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                    sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++                }
++                const q4kw_f16x8_t b0 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) my_qh.x, (uint32_t) my_qh.y, 2 * p, 0, sc2_a, mn2_a);
++                const q4kw_f16x8_t b1 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) my_qh.z, (uint32_t) my_qh.w, 2 * p, 0, sc2_a, mn2_a);
++                sWf[wid][0][lane] = *(const int4 *) &b0;
++                sWf[wid][1][lane] = *(const int4 *) &b1;
++                __syncthreads();
++#pragma unroll
++                for (int k = 0; k < 2; ++k) {
++                    q4kw_f16x8_t bw[NT_M];
++#pragma unroll
++                    for (int tm = 0; tm < NT_M; ++tm) bw[tm] = *(const q4kw_f16x8_t *) &sWf[wm * NT_M + tm][k][lane];
++#pragma unroll
++                    for (int tn = 0; tn < NT_N; ++tn) {
++                        const q4kw_f16x8_t ay = *(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][k][lane];
++#pragma unroll
++                        for (int tm = 0; tm < NT_M; ++tm)
++                            acc[tm][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bw[tm], acc[tm][tn]);
++                    }
++                }
++                __syncthreads();
++            }
++            {
++                const int kc0 = p * 4 + 2;
++                constexpr int TOT_Y = TILES_N * 2 * 32;
++#pragma unroll
++                for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                    const int tn = idx >> 6, kc = (idx >> 5) & 1, ln = idx & 31;
++                    const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                    sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++                }
++                const q4kw_f16x8_t b2 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) my_qh.x, (uint32_t) my_qh.y, 2 * p + 1, 1, sc2_b, mn2_b);
++                const q4kw_f16x8_t b3 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) my_qh.z, (uint32_t) my_qh.w, 2 * p + 1, 1, sc2_b, mn2_b);
++                sWf[wid][0][lane] = *(const int4 *) &b2;
++                sWf[wid][1][lane] = *(const int4 *) &b3;
++                __syncthreads();
++#pragma unroll
++                for (int k = 0; k < 2; ++k) {
++                    q4kw_f16x8_t bw[NT_M];
++#pragma unroll
++                    for (int tm = 0; tm < NT_M; ++tm) bw[tm] = *(const q4kw_f16x8_t *) &sWf[wm * NT_M + tm][k][lane];
++#pragma unroll
++                    for (int tn = 0; tn < NT_N; ++tn) {
++                        const q4kw_f16x8_t ay = *(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][k][lane];
++#pragma unroll
++                        for (int tm = 0; tm < NT_M; ++tm)
++                            acc[tm][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bw[tm], acc[tm][tn]);
++                    }
++                }
++                __syncthreads();
++            }
++        }
++    }
++
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm) {
++        const int i = (m_tile0 + wm * NT_M + tm) * 16 + row_in;
++        if (i < nrows) {
++#pragma unroll
++            for (int tn = 0; tn < NT_N; ++tn)
++#pragma unroll
++                for (int v = 0; v < 8; ++v) {
++                    const int j = (n_tile0 + wn * NT_N + tn) * 16 + 8 * half + v;
++                    if (j < ncols) dst[int64_t(j) * nrows + i] = acc[tm][tn][v];
++                }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(args, Y, nunits, ncols);
++#endif
++}
++
++// Kernel 5B: 16KB 1-Subblock Cooperative-Dequant Fused SwiGLU Prefill (2x4 warps -> 64 output rows x 128 tokens)
++template <int QT>
++__launch_bounds__(256, 2)
++static __global__ void k_q4kw_prefill_f16_coop_swiglu(
++        const typename q4kw_block_t<QT>::type * __restrict__ W_up,
++        const typename q4kw_block_t<QT>::type * __restrict__ W_gate,
++        const f16_tile   * __restrict__ Y,
++        float            * __restrict__ dst,
++        int nunits, int nrows, int ncols) {
++#if defined(RDNA4)
++    constexpr int WM = 2, WN = 4, NT_M = 2, NT_N = 2;
++    constexpr int NWARPS  = 8;
++    constexpr int TILES_M = 4;
++    constexpr int TILES_N = 8;
++
++    const int grid_m = (nrows + TILES_M * 16 - 1) / (TILES_M * 16);
++    const int grid_n = (ncols + TILES_N * 16 - 1) / (TILES_N * 16);
++    const int lin = blockIdx.x;
++    constexpr int GROUP_N = 8;
++    const int group_id = lin / (grid_m * GROUP_N);
++    const int first_n  = group_id * GROUP_N;
++    const int group_w  = min(GROUP_N, grid_n - first_n);
++    const int in_grp   = lin - group_id * (grid_m * GROUP_N);
++    const int bm       = in_grp / group_w;
++    const int bn       = first_n + (in_grp % group_w);
++
++    const int lane   = threadIdx.x;
++    const int wid    = threadIdx.y;
++    const int wm     = wid / WN;
++    const int wn     = wid % WN;
++    const int tid    = wid * 32 + lane;
++    const int row_in = lane & 15;
++    const int half   = lane >> 4;
++
++    __shared__ int4 sY[TILES_N][2][32];  // 8 KB
++    __shared__ int4 sWf[8][2][32];       // 8 KB ([0..3]=up, [4..7]=gate) -> 16 KB total!
++
++    q4kw_f32x8_t acc_u[NT_M][NT_N];
++    q4kw_f32x8_t acc_g[NT_M][NT_N];
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm)
++#pragma unroll
++        for (int tn = 0; tn < NT_N; ++tn) {
++            acc_u[tm][tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++            acc_g[tm][tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++        }
++
++    const int m_tile0      = bm * TILES_M;
++    const int n_tile0      = bn * TILES_N;
++    const int ntiles_m_tot = nrows / 16;
++    const int ntiles_n_tot = (ncols + 15) / 16;
++    const typename q4kw_block_t<QT>::type * my_W_base = (wid < 4) ? W_up : W_gate;
++    const int my_w_gt = min(m_tile0 + (wid & 3), ntiles_m_tot - 1);
++
++    for (int iu = 0; iu < nunits; ++iu) {
++        const typename q4kw_block_t<QT>::type * my_wt = my_W_base + (int64_t) (my_w_gt * 16 + row_in) * nunits + iu;
++        const int4 hdr = *(const int4 *) my_wt;
++        const float2 dm = __half22float2(*(const __half2 *) &hdr.x);
++        uint32_t sc0, sc1, m0, m1;
++        q4kw_unpack_sc_m(hdr, sc0, sc1, m0, m1);
++        const int4 my_qh = q4kw_load_qh(my_wt, lane);
++
++#pragma unroll 1
++        for (int p = 0; p < 4; ++p) {
++            const int4 w = q4kw_load_qs(my_wt, p, lane);
++            const int s0 = 2 * p, s1 = 2 * p + 1;
++            const __half2 sc2_a = __float2half2_rn(dm.x * (float) ((p < 2 ? (sc0 >> (8 * s0)) : (sc1 >> (8 * (s0 - 4)))) & 0xFFu));
++            const __half2 mn2_a = __float2half2_rn(-dm.y * (float) ((p < 2 ? (m0  >> (8 * s0)) : (m1  >> (8 * (s0 - 4)))) & 0xFFu));
++            const __half2 sc2_b = __float2half2_rn(dm.x * (float) ((p < 2 ? (sc0 >> (8 * s1)) : (sc1 >> (8 * (s1 - 4)))) & 0xFFu));
++            const __half2 mn2_b = __float2half2_rn(-dm.y * (float) ((p < 2 ? (m0  >> (8 * s1)) : (m1  >> (8 * (s1 - 4)))) & 0xFFu));
++
++            {
++                const int kc0 = p * 4;
++                constexpr int TOT_Y = TILES_N * 2 * 32;
++#pragma unroll
++                for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                    const int tn = idx >> 6, kc = (idx >> 5) & 1, ln = idx & 31;
++                    const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                    sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++                }
++                const q4kw_f16x8_t b0 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) my_qh.x, (uint32_t) my_qh.y, 2 * p, 0, sc2_a, mn2_a);
++                const q4kw_f16x8_t b1 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) my_qh.z, (uint32_t) my_qh.w, 2 * p, 0, sc2_a, mn2_a);
++                sWf[wid][0][lane] = *(const int4 *) &b0;
++                sWf[wid][1][lane] = *(const int4 *) &b1;
++                __syncthreads();
++#pragma unroll
++                for (int k = 0; k < 2; ++k) {
++                    const q4kw_f16x8_t bu0 = *(const q4kw_f16x8_t *) &sWf[wm * 2 + 0][k][lane];
++                    const q4kw_f16x8_t bu1 = *(const q4kw_f16x8_t *) &sWf[wm * 2 + 1][k][lane];
++                    const q4kw_f16x8_t bg0 = *(const q4kw_f16x8_t *) &sWf[4 + wm * 2 + 0][k][lane];
++                    const q4kw_f16x8_t bg1 = *(const q4kw_f16x8_t *) &sWf[4 + wm * 2 + 1][k][lane];
++#pragma unroll
++                    for (int tn = 0; tn < NT_N; ++tn) {
++                        const q4kw_f16x8_t ay = *(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][k][lane];
++                        acc_u[0][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bu0, acc_u[0][tn]);
++                        acc_u[1][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bu1, acc_u[1][tn]);
++                        acc_g[0][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bg0, acc_g[0][tn]);
++                        acc_g[1][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bg1, acc_g[1][tn]);
++                    }
++                }
++                __syncthreads();
++            }
++            {
++                const int kc0 = p * 4 + 2;
++                constexpr int TOT_Y = TILES_N * 2 * 32;
++#pragma unroll
++                for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                    const int tn = idx >> 6, kc = (idx >> 5) & 1, ln = idx & 31;
++                    const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                    sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++                }
++                const q4kw_f16x8_t b2 = q4kw_dequant_qs8<QT>((uint32_t) w.x, (uint32_t) w.y, (uint32_t) my_qh.x, (uint32_t) my_qh.y, 2 * p + 1, 1, sc2_b, mn2_b);
++                const q4kw_f16x8_t b3 = q4kw_dequant_qs8<QT>((uint32_t) w.z, (uint32_t) w.w, (uint32_t) my_qh.z, (uint32_t) my_qh.w, 2 * p + 1, 1, sc2_b, mn2_b);
++                sWf[wid][0][lane] = *(const int4 *) &b2;
++                sWf[wid][1][lane] = *(const int4 *) &b3;
++                __syncthreads();
++#pragma unroll
++                for (int k = 0; k < 2; ++k) {
++                    const q4kw_f16x8_t bu0 = *(const q4kw_f16x8_t *) &sWf[wm * 2 + 0][k][lane];
++                    const q4kw_f16x8_t bu1 = *(const q4kw_f16x8_t *) &sWf[wm * 2 + 1][k][lane];
++                    const q4kw_f16x8_t bg0 = *(const q4kw_f16x8_t *) &sWf[4 + wm * 2 + 0][k][lane];
++                    const q4kw_f16x8_t bg1 = *(const q4kw_f16x8_t *) &sWf[4 + wm * 2 + 1][k][lane];
++#pragma unroll
++                    for (int tn = 0; tn < NT_N; ++tn) {
++                        const q4kw_f16x8_t ay = *(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][k][lane];
++                        acc_u[0][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bu0, acc_u[0][tn]);
++                        acc_u[1][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bu1, acc_u[1][tn]);
++                        acc_g[0][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bg0, acc_g[0][tn]);
++                        acc_g[1][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bg1, acc_g[1][tn]);
++                    }
++                }
++                __syncthreads();
++            }
++        }
++    }
++
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm) {
++        const int i = (m_tile0 + wm * NT_M + tm) * 16 + row_in;
++        if (i < nrows) {
++#pragma unroll
++            for (int tn = 0; tn < NT_N; ++tn)
++#pragma unroll
++                for (int v = 0; v < 8; ++v) {
++                    const int j = (n_tile0 + wn * NT_N + tn) * 16 + 8 * half + v;
++                    if (j < ncols) {
++                        const float g = acc_g[tm][tn][v];
++                        dst[int64_t(j) * nrows + i] = (g / (1.0f + __expf(-g))) * acc_u[tm][tn][v];
++                    }
++                }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(W_up, W_gate, Y, dst, nunits, nrows, ncols);
++#endif
++}
++
++
++// =========================================================================
++// K-family layout-preserving prefill (Q6_K)
++// The cooperative kernels below group 256 values of a weight row into 16-value chunks (kc = 0..15)
++// and run a phase loop over 8 pairs (ph = 0..7, kc0 = 2*ph), with the per-phase block pointer,
++// scale and 16-value fragment loader supplied by qkw_traits<QT>.  Q8_0 and IQ4_XS loaders were
++// tried and dropped (measurements above) -- Q6_K is the only K-family type carried here.
++// =========================================================================
++#if defined(RDNA4)
++static __device__ __forceinline__ uint32_t q6kw_ld_u32(const uint8_t * p) {
++    uint32_t v;
++    __builtin_memcpy(&v, p, sizeof(v));
++    return v;
++}
++static __device__ __forceinline__ float qkw_d(const block_q6_K * __restrict__ b) {
++    return __half2float(*(const __half *)((const char *) b + offsetof(block_q6_K, d)));
++}
++
++static __device__ __forceinline__ q4kw_f16x8_t q6kw_load_frag(
++        const block_q6_K * __restrict__ b, int kc, int lane, float d) {
++    const int ip   = kc >> 3;
++    const int kk0  = (kc & 7) * 16;
++    const int half = lane >> 4;
++    const uint8_t * qlp = b->ql + 64 * ip + (kk0 & 63) + half * 8;
++    const uint8_t * qhp = b->qh + 32 * ip + (kk0 & 31) + half * 8;
++    const uint32_t ql0 = q6kw_ld_u32(qlp);
++    const uint32_t ql1 = q6kw_ld_u32(qlp + 4);
++    const uint32_t qh0 = q6kw_ld_u32(qhp);
++    const uint32_t qh1 = q6kw_ld_u32(qhp + 4);
++    const bool hi_nib = (kk0 & 64) != 0;
++    const int shift   = ((kk0 >> 5) & 3) * 2;
++    uint32_t q0, q1;
++    if (hi_nib) { q0 = (ql0 >> 4) & 0x0F0F0F0Fu; q1 = (ql1 >> 4) & 0x0F0F0F0Fu; }
++    else        { q0 =  ql0       & 0x0F0F0F0Fu; q1 =  ql1       & 0x0F0F0F0Fu; }
++    q0 |= (((qh0 >> shift) & 0x03030303u) << 4);
++    q1 |= (((qh1 >> shift) & 0x03030303u) << 4);
++    const float sc = d * (float) b->scales[kc];
++    const __half2 sc2 = __float2half2_rn(sc);
++    const __half2 mn2 = __float2half2_rn(-32.0f * sc);
++    return q4kw_dequant8_f16_raw(q0, q1, sc2, mn2);
++}
++
++template <int QT> struct qkw_traits;
++
++// Q6_K: one 256-value block per unit; scales are per 16-value chunk (inside load_frag), d per unit.
++template <> struct qkw_traits<2> {
++    using BLK = block_q6_K;
++    static __device__ __forceinline__ const BLK * unit_ptr(const BLK * W, int64_t row, int nunits, int iu) {
++        return W + row * nunits + iu;
++    }
++    static __device__ __forceinline__ float unit_scale(const BLK * unit) { return qkw_d(unit); }
++    static __device__ __forceinline__ const BLK * phase_ptr(const BLK * unit, int) { return unit; }
++    static __device__ __forceinline__ float phase_scale(const BLK *, int, float unit_d) { return unit_d; }
++    static __device__ __forceinline__ q4kw_f16x8_t load_frag(const BLK * pb, int ph, int sub, int lane, float d) {
++        return q6kw_load_frag(pb, 2 * ph + sub, lane, d);
++    }
++};
++
++#endif // defined(RDNA4)
++
++template <int QT, int WM, int WN, int NT_M, int NT_N>
++__launch_bounds__(WM * WN * 32, 2)
++static __global__ void k_qkw_prefill_f16_coop(
++        const typename q4kw_block_t<QT>::type * __restrict__ W,
++        const f16_tile    * __restrict__ Y,
++        float             * __restrict__ dst,
++        int nunits, int nrows, int ncols) {
++#if defined(RDNA4)
++    using BLK = typename q4kw_block_t<QT>::type;
++    using TR  = qkw_traits<QT>;
++    constexpr int NWARPS  = WM * WN;
++    constexpr int TILES_M = WM * NT_M;
++    constexpr int TILES_N = WN * NT_N;
++    static_assert(NWARPS == TILES_M, "QK coop requires NWARPS == TILES_M");
++
++    const int grid_m = (nrows + TILES_M * 16 - 1) / (TILES_M * 16);
++    const int grid_n = (ncols + TILES_N * 16 - 1) / (TILES_N * 16);
++    const int lin = blockIdx.x;
++    constexpr int GROUP_N = 8;
++    const int group_id = lin / (grid_m * GROUP_N);
++    const int first_n  = group_id * GROUP_N;
++    const int group_w  = min(GROUP_N, grid_n - first_n);
++    const int in_grp   = lin - group_id * (grid_m * GROUP_N);
++    const int bm       = in_grp / group_w;
++    const int bn       = first_n + (in_grp % group_w);
++
++    const int lane   = threadIdx.x;
++    const int wid    = threadIdx.y;
++    const int wm     = wid / WN;
++    const int wn     = wid % WN;
++    const int tid    = wid * 32 + lane;
++    const int row_in = lane & 15;
++    const int half   = lane >> 4;
++
++    __shared__ int4 sY[TILES_N][2][32];
++    __shared__ int4 sWf[TILES_M][2][32];
++
++    q4kw_f32x8_t acc[NT_M][NT_N];
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm)
++#pragma unroll
++        for (int tn = 0; tn < NT_N; ++tn) acc[tm][tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++
++    const int m_tile0      = bm * TILES_M;
++    const int n_tile0      = bn * TILES_N;
++    const int ntiles_m_tot = nrows / 16;
++    const int ntiles_n_tot = (ncols + 15) / 16;
++    const int my_w_gt      = min(m_tile0 + wid, ntiles_m_tot - 1);
++
++    for (int iu = 0; iu < nunits; ++iu) {
++        const BLK * my_unit = TR::unit_ptr(W, (int64_t) (my_w_gt * 16 + row_in), nunits, iu);
++        const float unit_d = TR::unit_scale(my_unit);
++#pragma unroll 1
++        for (int ph = 0; ph < 8; ++ph) {
++            const int kc0 = 2 * ph;
++            constexpr int TOT_Y = TILES_N * 2 * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                const int tn = idx >> 6, kc = (idx >> 5) & 1, ln = idx & 31;
++                const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++            }
++            const BLK * pb = TR::phase_ptr(my_unit, ph);
++            const float ph_scale = TR::phase_scale(pb, ph, unit_d);
++            const q4kw_f16x8_t b0 = TR::load_frag(pb, ph, 0, lane, ph_scale);
++            const q4kw_f16x8_t b1 = TR::load_frag(pb, ph, 1, lane, ph_scale);
++            sWf[wid][0][lane] = *(const int4 *) &b0;
++            sWf[wid][1][lane] = *(const int4 *) &b1;
++            __syncthreads();
++#pragma unroll
++            for (int k = 0; k < 2; ++k) {
++                q4kw_f16x8_t bw[NT_M];
++#pragma unroll
++                for (int tm = 0; tm < NT_M; ++tm) bw[tm] = *(const q4kw_f16x8_t *) &sWf[wm * NT_M + tm][k][lane];
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    const q4kw_f16x8_t ay = *(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][k][lane];
++#pragma unroll
++                    for (int tm = 0; tm < NT_M; ++tm) {
++                        acc[tm][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bw[tm], acc[tm][tn]);
++                    }
++                }
++            }
++            __syncthreads();
++        }
++    }
++
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm) {
++        const int i = (m_tile0 + wm * NT_M + tm) * 16 + row_in;
++        if (i < nrows) {
++#pragma unroll
++            for (int tn = 0; tn < NT_N; ++tn)
++#pragma unroll
++                for (int v = 0; v < 8; ++v) {
++                    const int j = (n_tile0 + wn * NT_N + tn) * 16 + 8 * half + v;
++                    if (j < ncols) dst[int64_t(j) * nrows + i] = acc[tm][tn][v];
++                }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(W, Y, dst, nunits, nrows, ncols);
++#endif
++}
++
++template <int QT>
++__launch_bounds__(256, 2)
++static __global__ void k_qkw_prefill_f16_coop_swiglu(
++        const typename q4kw_block_t<QT>::type * __restrict__ W_up,
++        const typename q4kw_block_t<QT>::type * __restrict__ W_gate,
++        const f16_tile    * __restrict__ Y,
++        float             * __restrict__ dst,
++        int nunits, int nrows, int ncols) {
++#if defined(RDNA4)
++    using BLK = typename q4kw_block_t<QT>::type;
++    using TR  = qkw_traits<QT>;
++    constexpr int WM = 2, WN = 4, NT_M = 2, NT_N = 2;
++    constexpr int NWARPS  = 8;
++    constexpr int TILES_M = 4;
++    constexpr int TILES_N = 8;
++
++    const int grid_m = (nrows + TILES_M * 16 - 1) / (TILES_M * 16);
++    const int grid_n = (ncols + TILES_N * 16 - 1) / (TILES_N * 16);
++    const int lin = blockIdx.x;
++    constexpr int GROUP_N = 8;
++    const int group_id = lin / (grid_m * GROUP_N);
++    const int first_n  = group_id * GROUP_N;
++    const int group_w  = min(GROUP_N, grid_n - first_n);
++    const int in_grp   = lin - group_id * (grid_m * GROUP_N);
++    const int bm       = in_grp / group_w;
++    const int bn       = first_n + (in_grp % group_w);
++
++    const int lane   = threadIdx.x;
++    const int wid    = threadIdx.y;
++    const int wm     = wid / WN;
++    const int wn     = wid % WN;
++    const int tid    = wid * 32 + lane;
++    const int row_in = lane & 15;
++    const int half   = lane >> 4;
++
++    __shared__ int4 sY[TILES_N][2][32];
++    __shared__ int4 sWf[8][2][32];
++
++    q4kw_f32x8_t acc_u[NT_M][NT_N];
++    q4kw_f32x8_t acc_g[NT_M][NT_N];
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm)
++#pragma unroll
++        for (int tn = 0; tn < NT_N; ++tn) {
++            acc_u[tm][tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++            acc_g[tm][tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++        }
++
++    const int m_tile0      = bm * TILES_M;
++    const int n_tile0      = bn * TILES_N;
++    const int ntiles_m_tot = nrows / 16;
++    const int ntiles_n_tot = (ncols + 15) / 16;
++    const BLK * my_W_base = (wid < 4) ? W_up : W_gate;
++    const int my_w_gt = min(m_tile0 + (wid & 3), ntiles_m_tot - 1);
++
++    for (int iu = 0; iu < nunits; ++iu) {
++        const BLK * my_unit = TR::unit_ptr(my_W_base, (int64_t) (my_w_gt * 16 + row_in), nunits, iu);
++        const float unit_d = TR::unit_scale(my_unit);
++#pragma unroll 1
++        for (int ph = 0; ph < 8; ++ph) {
++            const int kc0 = 2 * ph;
++            constexpr int TOT_Y = TILES_N * 2 * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                const int tn = idx >> 6, kc = (idx >> 5) & 1, ln = idx & 31;
++                const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++            }
++            const BLK * pb = TR::phase_ptr(my_unit, ph);
++            const float ph_scale = TR::phase_scale(pb, ph, unit_d);
++            const q4kw_f16x8_t b0 = TR::load_frag(pb, ph, 0, lane, ph_scale);
++            const q4kw_f16x8_t b1 = TR::load_frag(pb, ph, 1, lane, ph_scale);
++            sWf[wid][0][lane] = *(const int4 *) &b0;
++            sWf[wid][1][lane] = *(const int4 *) &b1;
++            __syncthreads();
++#pragma unroll
++            for (int k = 0; k < 2; ++k) {
++                const q4kw_f16x8_t bu0 = *(const q4kw_f16x8_t *) &sWf[wm * 2 + 0][k][lane];
++                const q4kw_f16x8_t bu1 = *(const q4kw_f16x8_t *) &sWf[wm * 2 + 1][k][lane];
++                const q4kw_f16x8_t bg0 = *(const q4kw_f16x8_t *) &sWf[4 + wm * 2 + 0][k][lane];
++                const q4kw_f16x8_t bg1 = *(const q4kw_f16x8_t *) &sWf[4 + wm * 2 + 1][k][lane];
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    const q4kw_f16x8_t ay = *(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][k][lane];
++                    acc_u[0][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bu0, acc_u[0][tn]);
++                    acc_u[1][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bu1, acc_u[1][tn]);
++                    acc_g[0][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bg0, acc_g[0][tn]);
++                    acc_g[1][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bg1, acc_g[1][tn]);
++                }
++            }
++            __syncthreads();
++        }
++    }
++
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm) {
++        const int i = (m_tile0 + wm * NT_M + tm) * 16 + row_in;
++        if (i < nrows) {
++#pragma unroll
++            for (int tn = 0; tn < NT_N; ++tn)
++#pragma unroll
++                for (int v = 0; v < 8; ++v) {
++                    const int j = (n_tile0 + wn * NT_N + tn) * 16 + 8 * half + v;
++                    if (j < ncols) {
++                        const float g = acc_g[tm][tn][v];
++                        dst[int64_t(j) * nrows + i] = (g / (1.0f + __expf(-g))) * acc_u[tm][tn][v];
++                    }
++                }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(W_up, W_gate, Y, dst, nunits, nrows, ncols);
++#endif
++}
++
++template <int QT>
++__launch_bounds__(256, 2)
++static __global__ void k_qkw_prefill_f16_coop_multi(
++        const q4kw_pf_multi_args<QT> args,
++        const f16_tile * __restrict__ Y,
++        int nunits, int ncols) {
++#if defined(RDNA4)
++    using BLK = typename q4kw_block_t<QT>::type;
++    using TR  = qkw_traits<QT>;
++    constexpr int WM = 2, WN = 4, NT_M = 4, NT_N = 2;
++    constexpr int NWARPS  = 8;
++    constexpr int TILES_M = 8;
++    constexpr int TILES_N = 8;
++
++    const int grid_m = args.tot_bm;
++    const int grid_n = (ncols + TILES_N * 16 - 1) / (TILES_N * 16);
++    const int lin = blockIdx.x;
++    constexpr int GROUP_N = 8;
++    const int group_id = lin / (grid_m * GROUP_N);
++    const int first_n  = group_id * GROUP_N;
++    const int group_w  = min(GROUP_N, grid_n - first_n);
++    const int in_grp   = lin - group_id * (grid_m * GROUP_N);
++    const int bm_glob  = in_grp / group_w;
++    const int bn       = first_n + (in_grp % group_w);
++
++    int item = 0;
++#pragma unroll
++    for (int k = 1; k < 4; ++k) {
++        if (k < args.n_items && bm_glob >= args.bm_off[k]) item = k;
++    }
++    const int bm    = bm_glob - args.bm_off[item];
++    const int nrows = args.nrows[item];
++    const BLK * W = args.W[item];
++    float * dst          = args.dst[item];
++
++    const int lane   = threadIdx.x;
++    const int wid    = threadIdx.y;
++    const int wm     = wid / WN;
++    const int wn     = wid % WN;
++    const int tid    = wid * 32 + lane;
++    const int row_in = lane & 15;
++    const int half   = lane >> 4;
++
++    __shared__ int4 sY[TILES_N][2][32];
++    __shared__ int4 sWf[TILES_M][2][32];
++
++    q4kw_f32x8_t acc[NT_M][NT_N];
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm)
++#pragma unroll
++        for (int tn = 0; tn < NT_N; ++tn) acc[tm][tn] = {0, 0, 0, 0, 0, 0, 0, 0};
++
++    const int m_tile0      = bm * TILES_M;
++    const int n_tile0      = bn * TILES_N;
++    const int ntiles_m_tot = nrows / 16;
++    const int ntiles_n_tot = (ncols + 15) / 16;
++    const int my_w_gt      = min(m_tile0 + wid, ntiles_m_tot - 1);
++
++    for (int iu = 0; iu < nunits; ++iu) {
++        const BLK * my_unit = TR::unit_ptr(W, (int64_t) (my_w_gt * 16 + row_in), nunits, iu);
++        const float unit_d = TR::unit_scale(my_unit);
++#pragma unroll 1
++        for (int ph = 0; ph < 8; ++ph) {
++            const int kc0 = 2 * ph;
++            constexpr int TOT_Y = TILES_N * 2 * 32;
++#pragma unroll
++            for (int idx = tid; idx < TOT_Y; idx += NWARPS * 32) {
++                const int tn = idx >> 6, kc = (idx >> 5) & 1, ln = idx & 31;
++                const int gt = min(n_tile0 + tn, ntiles_n_tot - 1);
++                sY[tn][kc][ln] = Y[int64_t(gt) * nunits + iu].h[kc0 + kc][ln];
++            }
++            const BLK * pb = TR::phase_ptr(my_unit, ph);
++            const float ph_scale = TR::phase_scale(pb, ph, unit_d);
++            const q4kw_f16x8_t b0 = TR::load_frag(pb, ph, 0, lane, ph_scale);
++            const q4kw_f16x8_t b1 = TR::load_frag(pb, ph, 1, lane, ph_scale);
++            sWf[wid][0][lane] = *(const int4 *) &b0;
++            sWf[wid][1][lane] = *(const int4 *) &b1;
++            __syncthreads();
++#pragma unroll
++            for (int k = 0; k < 2; ++k) {
++                q4kw_f16x8_t bw[NT_M];
++#pragma unroll
++                for (int tm = 0; tm < NT_M; ++tm) bw[tm] = *(const q4kw_f16x8_t *) &sWf[wm * NT_M + tm][k][lane];
++#pragma unroll
++                for (int tn = 0; tn < NT_N; ++tn) {
++                    const q4kw_f16x8_t ay = *(const q4kw_f16x8_t *) &sY[wn * NT_N + tn][k][lane];
++#pragma unroll
++                    for (int tm = 0; tm < NT_M; ++tm)
++                        acc[tm][tn] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(ay, bw[tm], acc[tm][tn]);
++                }
++            }
++            __syncthreads();
++        }
++    }
++
++#pragma unroll
++    for (int tm = 0; tm < NT_M; ++tm) {
++        const int i = (m_tile0 + wm * NT_M + tm) * 16 + row_in;
++        if (i < nrows) {
++#pragma unroll
++            for (int tn = 0; tn < NT_N; ++tn)
++#pragma unroll
++                for (int v = 0; v < 8; ++v) {
++                    const int j = (n_tile0 + wn * NT_N + tn) * 16 + 8 * half + v;
++                    if (j < ncols) dst[int64_t(j) * nrows + i] = acc[tm][tn][v];
++                }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(args, Y, nunits, ncols);
++#endif
++}
++
++// =========================================================================
++// Host dispatch (Path B: layout-preserving prefill only)
++// =========================================================================
++
++static inline int q4kw_env_value() {
++    static const int v = []() {
++        const char * e = getenv("GGML_CUDA_Q4KW");
++        return e == nullptr ? -1 : atoi(e);
++    }();
++    return v;
++}
++// RDNA4: default ON (GGML_CUDA_Q4KW=0 is the kill switch).  RDNA3/RDNA3.5: opt-in default OFF
++// (GGML_CUDA_Q4KW=1 enables the gfx11 Q4_K prefill-only arm).  Absent/other arches: off.
++static inline bool q4kw_enabled_rdna4() { return q4kw_env_value() != 0; }
++static inline bool q4kw_enabled_rdna3() { return q4kw_env_value() == 1; }
++
++// Opt-in mechanism census (GGML_CUDA_Q4KW_CENSUS=1): one INFO line per (op, weight type, shape class).
++static inline bool q4kw_census_on() {
++    static const bool on = []() {
++        const char * e = getenv("GGML_CUDA_Q4KW_CENSUS");
++        return e != nullptr && atoi(e) != 0;
++    }();
++    return on;
++}
++static inline void q4kw_census_note(const char * op, ggml_type t, int nrows, int ncols, int nunits) {
++    if (!q4kw_census_on()) {
++        return;
++    }
++    static std::set<std::string> seen;
++    const std::string key = std::string(op) + ":" + ggml_type_name(t);
++    if (seen.emplace(key).second) {
++        GGML_LOG_INFO("Q4KW CENSUS %s type=%s nrows=%d ncols=%d nunits=%d\n", op, ggml_type_name(t), nrows, ncols, nunits);
++    }
++}
++
++static const f16_tile * q4kw_get_y_f16(
++        ggml_backend_cuda_context & ctx,
++        const ggml_tensor * src1,
++        ggml_cuda_pool_alloc<f16_tile> & alloc) {
++    const int ne10    = (int) src1->ne[0];
++    const int ne11    = (int) src1->ne[1];
++    const int nunits  = ne10 / QK_K;
++    const int ncg     = (ne11 + 15) / 16;
++    const int64_t s11 = src1->nb[1] / src1->nb[0];
++    alloc.alloc((size_t) ncg * nunits);
++    k_f32_to_f16_tile<<<dim3(ncg, nunits), 256, 0, ctx.stream()>>>(
++        (const float *) src1->data, alloc.get(), ne11, nunits, s11);
++    return alloc.get();
++}
++
++bool ggml_cuda_q4kw_should_use(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc) {
++    const bool rdna4 = GGML_CUDA_CC_IS_RDNA4(cc);
++    const bool rdna3 = GGML_CUDA_CC_IS_RDNA3(cc);
++    if (!rdna4 && !rdna3) return false;
++    if (rdna4 ? !q4kw_enabled_rdna4() : !q4kw_enabled_rdna3()) return false;
++    if (!src0 || !src1 || !dst) return false;
++    // The gfx11 arm is Q4_K only (Q5_K/Q6_K are RDNA4-only breadth); it reads the original block_q4_K layout.
++    if (rdna3 ? src0->type != GGML_TYPE_Q4_K
++              : (src0->type != GGML_TYPE_Q4_K && src0->type != GGML_TYPE_Q5_K && src0->type != GGML_TYPE_Q6_K) ||
++         src0->view_src != nullptr || !src0->data) return false;
++    if (src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) return false;
++    // Path B: stock decode/verify path for T <= 32; Q4KW prefill only above it.
++    if (src1->ne[1] <= 32) return false;
++    if (src1->ne[2] != 1 || src1->ne[3] != 1 || !ggml_is_contiguous(src1) || !ggml_is_contiguous(dst)) return false;
++    if (!ggml_is_contiguous(src0)) return false;
++    if (src0->ne[0] % QK_K != 0 || src0->ne[1] % 16 != 0 || src0->ne[2] != 1 || src0->ne[3] != 1) return false;
++    if (!src0->buffer || ggml_backend_buffer_get_usage(src0->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) return false;
++    if (strncmp(src0->name, "token_embd", 10) == 0) return false;
++    if (ggml_get_src_scale(dst, 0) != nullptr) return false;
++
++    // Narrow-width performance guard (gfx1201 measurements; shared by the gfx11 opt-in arm):
++    // the 128x128 cooperative tile pads the token width up to a multiple of 128, and a 128-row
++    // tile needs enough 128-row blocks to fill the card.  At narrow widths the padded work and/or
++    // the low block count made Q4KW slower than stock on the 27B FFN down shape (and Q6_K on
++    // both shapes): e.g. n=48 Q4_K down 29.5 vs 48.8 TFLOPS; n=160 Q4_K up 61.3 vs 70.6;
++    // n=320 Q6_K up 54.3 vs 57.3.  Keep Q4KW only where the selected tile is efficient (>=85 %
++    // useful columns), there are at least 64 blocks (2 per WGP on gfx1201), and for Q6_K only at
++    // 128-column-multiple widths >= 256 where it wins.  Tiny op-matrix fixtures (<4096 weight
++    // blocks) bypass the guard so the weighted census probe still exercises the kernels.
++    const int64_t nrows = src0->ne[1];
++    const int64_t ncols = src1->ne[1];
++    const int64_t nunits = src0->ne[0] / QK_K;
++    if (nrows * nunits >= 4096) {
++        if (src0->type == GGML_TYPE_Q6_K) {
++            if (ncols < 256 || (ncols % 128) != 0) return false;
++        }
++        int tile_tokens = 128;
++        int grid_n = (int) ((ncols + 127) / 128);
++        if (ncols <= 48) {
++            tile_tokens = 48;
++            grid_n = 1;
++        } else if (ncols <= 64) {
++            tile_tokens = 64;
++            grid_n = 1;
++        } else if (ncols * 100 < (int64_t) grid_n * tile_tokens * 85) {
++            return false;
++        }
++        const int64_t grid_m = (nrows + 127) / 128;
++        if (grid_m * grid_n < 64) return false;
++    }
++    return true;
++}
++
++template <int QT>
++static void q4kw_launch_prefill_f16(
++        const typename q4kw_block_t<QT>::type * W, const f16_tile * Y, float * dst,
++        int nunits, int nrows, int ncols, cudaStream_t stream) {
++    if (ncols <= 48) {
++        const int grid = ((nrows + 127) / 128) * ((ncols + 47) / 48);
++        k_q4kw_prefill_f16<QT, 8, 1, 1, 3><<<grid, dim3(32, 8), 0, stream>>>(W, Y, dst, nunits, nrows, ncols);
++    } else if (ncols <= 64) {
++        const int grid = ((nrows + 127) / 128) * ((ncols + 63) / 64);
++        k_q4kw_prefill_f16<QT, 8, 1, 1, 4><<<grid, dim3(32, 8), 0, stream>>>(W, Y, dst, nunits, nrows, ncols);
++    } else {
++        const int grid = ((nrows + 127) / 128) * ((ncols + 127) / 128);
++        k_q4kw_prefill_f16_coop<QT, 2, 4, 4, 2><<<grid, dim3(32, 8), 0, stream>>>(W, Y, dst, nunits, nrows, ncols);
++    }
++}
++
++template <int QT>
++static void q4kw_launch_prefill_f16_rdna3(
++        const typename q4kw_block_t<QT>::type * W, const f16_tile * Y, float * dst,
++        int nunits, int nrows, int ncols, cudaStream_t stream) {
++    if (ncols <= 48) {
++        const int grid = ((nrows + 127) / 128) * ((ncols + 47) / 48);
++        k_q4kw_prefill_f16<QT, 8, 1, 1, 3><<<grid, dim3(32, 8), 0, stream>>>(W, Y, dst, nunits, nrows, ncols);
++    } else if (ncols <= 64) {
++        const int grid = ((nrows + 127) / 128) * ((ncols + 63) / 64);
++        k_q4kw_prefill_f16<QT, 8, 1, 1, 4><<<grid, dim3(32, 8), 0, stream>>>(W, Y, dst, nunits, nrows, ncols);
++    } else {
++        const int grid = ((nrows + 127) / 128) * ((ncols + 127) / 128);
++        k_q4kw_prefill_f16<QT, 8, 1, 1, 8><<<grid, dim3(32, 8), 0, stream>>>(W, Y, dst, nunits, nrows, ncols);
++    }
++}
++
++template <int QT>
++static void qkw_launch_prefill_f16(
++        const typename q4kw_block_t<QT>::type * W, const f16_tile * Y, float * dst,
++        int nunits, int nrows, int ncols, cudaStream_t stream) {
++    if (ncols <= 48) {
++        const int grid = ((nrows + 127) / 128) * ((ncols + 47) / 48);
++        k_qkw_prefill_f16_coop<QT, 8, 1, 1, 3><<<grid, dim3(32, 8), 0, stream>>>(W, Y, dst, nunits, nrows, ncols);
++    } else if (ncols <= 64) {
++        const int grid = ((nrows + 127) / 128) * ((ncols + 63) / 64);
++        k_qkw_prefill_f16_coop<QT, 8, 1, 1, 4><<<grid, dim3(32, 8), 0, stream>>>(W, Y, dst, nunits, nrows, ncols);
++    } else {
++        const int grid = ((nrows + 127) / 128) * ((ncols + 127) / 128);
++        k_qkw_prefill_f16_coop<QT, 2, 4, 4, 2><<<grid, dim3(32, 8), 0, stream>>>(W, Y, dst, nunits, nrows, ncols);
++    }
++}
++
++template <int QT>
++static void qkw_launch_multi_f16(
++        const ggml_cuda_mmq_few_multi_item * items, int n_items,
++        const f16_tile * Y, int nunits, int ncols, cudaStream_t stream) {
++    using BLK = typename q4kw_block_t<QT>::type;
++    q4kw_pf_multi_args<QT> args{};
++    args.n_items = n_items;
++    int tot_bm = 0;
++    for (int k = 0; k < n_items; ++k) {
++        args.W[k]      = (const BLK *) items[k].src0->data;
++        args.dst[k]    = (float *) items[k].dst->data;
++        args.nrows[k]  = (int) items[k].src0->ne[1];
++        args.bm_off[k] = tot_bm;
++        tot_bm        += (args.nrows[k] + 127) / 128;
++    }
++    args.bm_off[n_items] = tot_bm;
++    args.tot_bm = tot_bm;
++    const int grid = tot_bm * ((ncols + 127) / 128);
++    k_qkw_prefill_f16_coop_multi<QT><<<grid, dim3(32, 8), 0, stream>>>(args, Y, nunits, ncols);
++}
++
++template <int QT>
++static void qkw_launch_swiglu_f16(
++        const ggml_tensor * up, const ggml_tensor * gate,
++        const f16_tile * Y, float * dst, int nunits, int nrows, int ncols, cudaStream_t stream) {
++    using BLK = typename q4kw_block_t<QT>::type;
++    const int grid = ((nrows + 63) / 64) * ((ncols + 127) / 128);
++    k_qkw_prefill_f16_coop_swiglu<QT><<<grid, dim3(32, 8), 0, stream>>>(
++        (const BLK *) up->data, (const BLK *) gate->data, Y, dst, nunits, nrows, ncols);
++}
++
++void ggml_cuda_q4kw_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    const int nunits = (int) (src0->ne[0] / QK_K);
++    const int nrows  = (int) src0->ne[1];
++    const int ncols  = (int) src1->ne[1];
++    cudaStream_t stream = ctx.stream();
++    GGML_ASSERT(ncols > 32);
++    q4kw_census_note("mul_mat", src0->type, nrows, ncols, nunits);
++    ggml_cuda_pool_alloc<f16_tile> y_alloc(ctx.pool());
++    const f16_tile * Y = q4kw_get_y_f16(ctx, src1, y_alloc);
++    if (GGML_CUDA_CC_IS_RDNA3(ggml_cuda_info().devices[ctx.device].cc)) {
++        GGML_ASSERT(src0->type == GGML_TYPE_Q4_K);
++        q4kw_launch_prefill_f16_rdna3<0>((const block_q4_K *) src0->data, Y, (float *) dst->data, nunits, nrows, ncols, stream);
++        return;
++    }
++    if (src0->type == GGML_TYPE_Q6_K) {
++        qkw_launch_prefill_f16<2>((const block_q6_K *) src0->data, Y, (float *) dst->data, nunits, nrows, ncols, stream);
++    } else if (src0->type == GGML_TYPE_Q5_K) {
++        q4kw_launch_prefill_f16<1>((const block_q5_K *) src0->data, Y, (float *) dst->data, nunits, nrows, ncols, stream);
++    } else {
++        q4kw_launch_prefill_f16<0>((const block_q4_K *) src0->data, Y, (float *) dst->data, nunits, nrows, ncols, stream);
++    }
++}
++
++void ggml_cuda_q4kw_mul_mat_glu(
++        ggml_backend_cuda_context & ctx,
++        const ggml_tensor * src0_up,
++        const ggml_tensor * src0_gate,
++        const ggml_tensor * src1,
++        ggml_tensor * dst) {
++    const int nunits = (int) (src0_up->ne[0] / QK_K);
++    const int nrows  = (int) src0_up->ne[1];
++    const int ncols  = (int) src1->ne[1];
++    cudaStream_t stream = ctx.stream();
++    GGML_ASSERT(ncols > 32);
++    GGML_ASSERT(src0_up->type == src0_gate->type);
++    q4kw_census_note("swiglu", src0_up->type, nrows, ncols, nunits);
++    ggml_cuda_pool_alloc<f16_tile> y_alloc(ctx.pool());
++    const f16_tile * Y = q4kw_get_y_f16(ctx, src1, y_alloc);
++    if (GGML_CUDA_CC_IS_RDNA3(ggml_cuda_info().devices[ctx.device].cc)) {
++        GGML_ASSERT(src0_up->type == GGML_TYPE_Q4_K);
++        const block_q4_K * Wu = (const block_q4_K *) src0_up->data;
++        const block_q4_K * Wg = (const block_q4_K *) src0_gate->data;
++        if (ncols <= 48) {
++            const int grid = ((nrows + 63) / 64) * ((ncols + 47) / 48);
++            k_q4kw_prefill_f16_swiglu<0, 4, 1, 3><<<grid, dim3(32, 4), 0, stream>>>(Wu, Wg, Y, (float *) dst->data, nunits, nrows, ncols);
++        } else if (ncols <= 64) {
++            const int grid = ((nrows + 63) / 64) * ((ncols + 63) / 64);
++            k_q4kw_prefill_f16_swiglu<0, 4, 1, 4><<<grid, dim3(32, 4), 0, stream>>>(Wu, Wg, Y, (float *) dst->data, nunits, nrows, ncols);
++        } else {
++            const int grid = ((nrows + 63) / 64) * ((ncols + 127) / 128);
++            k_q4kw_prefill_f16_swiglu<0, 4, 2, 4><<<grid, dim3(32, 8), 0, stream>>>(Wu, Wg, Y, (float *) dst->data, nunits, nrows, ncols);
++        }
++        return;
++    }
++    if (src0_up->type == GGML_TYPE_Q6_K) {
++        qkw_launch_swiglu_f16<2>(src0_up, src0_gate, Y, (float *) dst->data, nunits, nrows, ncols, stream);
++    } else if (src0_up->type == GGML_TYPE_Q5_K) {
++        const block_q5_K * Wu = (const block_q5_K *) src0_up->data;
++        const block_q5_K * Wg = (const block_q5_K *) src0_gate->data;
++        if (ncols <= 48) {
++            const int grid = ((nrows + 63) / 64) * ((ncols + 47) / 48);
++            k_q4kw_prefill_f16_swiglu<1, 4, 1, 3><<<grid, dim3(32, 4), 0, stream>>>(Wu, Wg, Y, (float *) dst->data, nunits, nrows, ncols);
++        } else if (ncols <= 64) {
++            const int grid = ((nrows + 63) / 64) * ((ncols + 63) / 64);
++            k_q4kw_prefill_f16_swiglu<1, 4, 1, 4><<<grid, dim3(32, 4), 0, stream>>>(Wu, Wg, Y, (float *) dst->data, nunits, nrows, ncols);
++        } else {
++            const int grid = ((nrows + 63) / 64) * ((ncols + 127) / 128);
++            k_q4kw_prefill_f16_coop_swiglu<1><<<grid, dim3(32, 8), 0, stream>>>(Wu, Wg, Y, (float *) dst->data, nunits, nrows, ncols);
++        }
++    } else {
++        const block_q4_K * Wu = (const block_q4_K *) src0_up->data;
++        const block_q4_K * Wg = (const block_q4_K *) src0_gate->data;
++        if (ncols <= 48) {
++            const int grid = ((nrows + 63) / 64) * ((ncols + 47) / 48);
++            k_q4kw_prefill_f16_swiglu<0, 4, 1, 3><<<grid, dim3(32, 4), 0, stream>>>(Wu, Wg, Y, (float *) dst->data, nunits, nrows, ncols);
++        } else if (ncols <= 64) {
++            const int grid = ((nrows + 63) / 64) * ((ncols + 63) / 64);
++            k_q4kw_prefill_f16_swiglu<0, 4, 1, 4><<<grid, dim3(32, 4), 0, stream>>>(Wu, Wg, Y, (float *) dst->data, nunits, nrows, ncols);
++        } else {
++            const int grid = ((nrows + 63) / 64) * ((ncols + 127) / 128);
++            k_q4kw_prefill_f16_coop_swiglu<0><<<grid, dim3(32, 8), 0, stream>>>(Wu, Wg, Y, (float *) dst->data, nunits, nrows, ncols);
++        }
++    }
++}
++
++void ggml_cuda_q4kw_mul_mat_multi(
++        ggml_backend_cuda_context & ctx,
++        const ggml_cuda_mmq_few_multi_item * items,
++        int n_items,
++        const ggml_tensor * src1) {
++    const int nunits = (int) (items[0].src0->ne[0] / QK_K);
++    const int ncols  = (int) src1->ne[1];
++    cudaStream_t stream = ctx.stream();
++    GGML_ASSERT(ncols > 32);
++    ggml_cuda_pool_alloc<f16_tile> y_alloc(ctx.pool());
++    const f16_tile * Y = q4kw_get_y_f16(ctx, src1, y_alloc);
++    const ggml_type qtype = items[0].src0->type;
++    q4kw_census_note("multi", qtype, (int) items[0].src0->ne[1], ncols, nunits);
++    for (int k = 1; k < n_items; ++k) GGML_ASSERT(items[k].src0->type == qtype);
++    if (GGML_CUDA_CC_IS_RDNA3(ggml_cuda_info().devices[ctx.device].cc)) {
++        GGML_ASSERT(qtype == GGML_TYPE_Q4_K);
++        for (int k = 0; k < n_items; ++k) {
++            q4kw_launch_prefill_f16_rdna3<0>((const block_q4_K *) items[k].src0->data, Y, (float *) items[k].dst->data,
++                nunits, (int) items[k].src0->ne[1], ncols, stream);
++        }
++        return;
++    }
++    if (qtype == GGML_TYPE_Q6_K) {
++        qkw_launch_multi_f16<2>(items, n_items, Y, nunits, ncols, stream);
++    } else if (qtype == GGML_TYPE_Q5_K) {
++        if (ncols > 64) {
++            q4kw_pf_multi_args<1> args{};
++            args.n_items = n_items;
++            int tot_bm = 0;
++            for (int k = 0; k < n_items; ++k) {
++                args.W[k]      = (const block_q5_K *) items[k].src0->data;
++                args.dst[k]    = (float *) items[k].dst->data;
++                args.nrows[k]  = (int) items[k].src0->ne[1];
++                args.bm_off[k] = tot_bm;
++                tot_bm        += (args.nrows[k] + 127) / 128;
++            }
++            args.bm_off[n_items] = tot_bm;
++            args.tot_bm = tot_bm;
++            const int grid = tot_bm * ((ncols + 127) / 128);
++            k_q4kw_prefill_f16_coop_multi<1><<<grid, dim3(32, 8), 0, stream>>>(args, Y, nunits, ncols);
++        } else {
++            for (int k = 0; k < n_items; ++k) {
++                q4kw_launch_prefill_f16<1>((const block_q5_K *) items[k].src0->data, Y, (float *) items[k].dst->data, nunits, (int) items[k].src0->ne[1], ncols, stream);
++            }
++        }
++    } else {
++        if (ncols > 64) {
++            q4kw_pf_multi_args<0> args{};
++            args.n_items = n_items;
++            int tot_bm = 0;
++            for (int k = 0; k < n_items; ++k) {
++                args.W[k]      = (const block_q4_K *) items[k].src0->data;
++                args.dst[k]    = (float *) items[k].dst->data;
++                args.nrows[k]  = (int) items[k].src0->ne[1];
++                args.bm_off[k] = tot_bm;
++                tot_bm        += (args.nrows[k] + 127) / 128;
++            }
++            args.bm_off[n_items] = tot_bm;
++            args.tot_bm = tot_bm;
++            const int grid = tot_bm * ((ncols + 127) / 128);
++            k_q4kw_prefill_f16_coop_multi<0><<<grid, dim3(32, 8), 0, stream>>>(args, Y, nunits, ncols);
++        } else {
++            for (int k = 0; k < n_items; ++k) {
++                q4kw_launch_prefill_f16<0>((const block_q4_K *) items[k].src0->data, Y, (float *) items[k].dst->data, nunits, (int) items[k].src0->ne[1], ncols, stream);
++            }
++        }
++    }
++}
++
++#else // !GGML_USE_HIP
++
++bool ggml_cuda_q4kw_should_use(const ggml_tensor *, const ggml_tensor *, const ggml_tensor *, int) { return false; }
++void ggml_cuda_q4kw_mul_mat(ggml_backend_cuda_context &, const ggml_tensor *, const ggml_tensor *, ggml_tensor *) {}
++void ggml_cuda_q4kw_mul_mat_glu(ggml_backend_cuda_context &, const ggml_tensor *, const ggml_tensor *, const ggml_tensor *, ggml_tensor *) {}
++void ggml_cuda_q4kw_mul_mat_multi(ggml_backend_cuda_context &, const ggml_cuda_mmq_few_multi_item *, int, const ggml_tensor *) {}
++
++#endif // GGML_USE_HIP
 diff --git a/ggml/src/ggml-cuda/quantize.cu b/ggml/src/ggml-cuda/quantize.cu
 index bc6e07740..ad48bb11c 100644
 --- a/ggml/src/ggml-cuda/quantize.cu
@@ -8268,10 +10439,10 @@ index b46da3474..5e0b5d46c 100644
  void ggml_cuda_op_set_rows(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 diff --git a/ggml/src/ggml-cuda/ssm-gate-beta-q8.cuh b/ggml/src/ggml-cuda/ssm-gate-beta-q8.cuh
 new file mode 100644
-index 000000000..c52e8b837
+index 000000000..65756d08c
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/ssm-gate-beta-q8.cuh
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,90 @@
 +#pragma once
 +#include "common-reduce.cuh"
 +// The Q8_0 merged GDN gate / beta row (ssm_gate_beta_fused_q8_0): one row of both projections for all ncols tokens, shared by
@@ -8315,21 +10486,26 @@ index 000000000..c52e8b837
 +
 +    float sum_alpha[ncols] = { 0.0f };
 +    float sum_beta[ncols]  = { 0.0f };
++    // a block wider than nwarps warps (the conv-front kernel's 256-thread block) has inactive warps that only
++    // supply __syncthreads; they must not touch the nwarps-sized shared buffer
++    const bool active = wid < nwarps;
 +    const int blocks_per_iter = vdr * nwarps*warp_size / qi;
-+    for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
-+        const int kby = kbx; // qk == QK8_1
-+        const int kqs = vdr * (tid % (qi/vdr));
++    if (active) {
++        for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
++            const int kby = kbx; // qk == QK8_1
++            const int kqs = vdr * (tid % (qi/vdr));
 +#pragma unroll
-+        for (int j = 0; j < ncols; ++j) {
-+            sum_alpha[j] += vec_dot_q8_0_q8_1(w_alpha, &y[j*stride_col_y + kby], kbx, kqs);
-+            sum_beta[j]  += vec_dot_q8_0_q8_1(w_beta,  &y[j*stride_col_y + kby], kbx, kqs);
++            for (int j = 0; j < ncols; ++j) {
++                sum_alpha[j] += vec_dot_q8_0_q8_1(w_alpha, &y[j*stride_col_y + kby], kbx, kqs);
++                sum_beta[j]  += vec_dot_q8_0_q8_1(w_beta,  &y[j*stride_col_y + kby], kbx, kqs);
++            }
 +        }
 +    }
 +
 +    // cross-warp reduction, same order as mul_mat_vec_q
 +    __shared__ float sh_alpha[nwarps > 1 ? nwarps-1 : 1][ncols][warp_size];
 +    __shared__ float sh_beta[nwarps > 1 ? nwarps-1 : 1][ncols][warp_size];
-+    if (wid > 0) {
++    if (active && wid > 0) {
 +#pragma unroll
 +        for (int j = 0; j < ncols; ++j) {
 +            sh_alpha[wid-1][j][lid] = sum_alpha[j];
@@ -8337,7 +10513,7 @@ index 000000000..c52e8b837
 +        }
 +    }
 +    __syncthreads();
-+    if (wid > 0) {
++    if (wid != 0) {
 +        return;
 +    }
 +#pragma unroll
@@ -8629,10 +10805,16 @@ index 974477bbb..7c2a01d8c 100644
  DECL_MMQ_CASE(GGML_TYPE_Q8_0);
 +DECL_MMQ_CASE_GATE(GGML_TYPE_Q8_0);
 diff --git a/ggml/src/ggml-cuda/top-k.cu b/ggml/src/ggml-cuda/top-k.cu
-index 6b2f8e410..4fd1f8972 100644
+index 6b2f8e410..5215b34ea 100644
 --- a/ggml/src/ggml-cuda/top-k.cu
 +++ b/ggml/src/ggml-cuda/top-k.cu
-@@ -250,9 +250,313 @@ static __global__ void top_k_radix_gather(
+@@ -1,4 +1,5 @@
+ #include "common-context.cuh"
++#include <cstdint>
+ #include "common-reduce.cuh"
+ #include "argsort.cuh"
+ #include "top-k.cuh"
+@@ -250,9 +251,428 @@ static __global__ void top_k_radix_gather(
      }
  }
  
@@ -8646,7 +10828,8 @@ index 6b2f8e410..4fd1f8972 100644
 +//      decides the speed.
 +static constexpr int TOP_K_FILTER_SAMPLES = 4096;
 +static constexpr int TOP_K_FILTER_CAP     = 8192;
-+static constexpr int TOP_K_FILTER_BLOCKS  = 64;
++static constexpr int TOP_K_FILTER_BLOCKS  = 8;      // WIP W2 tuned: 64 -> 8 (fewer, longer blocks)
++static constexpr int TOP_K_FILTER_BLOCKS_OLD = 64; // GGML_CUDA_TOP_K_FILTER_BLOCKS=64 restores the old grid
 +
 +struct alignas(128) top_k_filter_state {
 +    uint32_t threshold;
@@ -8707,8 +10890,10 @@ index 6b2f8e410..4fd1f8972 100644
 +
 +template<int BLOCK_SIZE>
 +static __global__ void top_k_filter_sample(
-+        const float * __restrict__ src, top_k_filter_state * __restrict__ states, int ncols, int nrows, int sample_rank) {
++        const float * __restrict__ src, top_k_filter_state * __restrict__ states, int ncols, int nrows, int sample_rank,
++        const bool coalesced) {
 +    constexpr int PER_THREAD = TOP_K_FILTER_SAMPLES / BLOCK_SIZE;
++    const int warp_size = ggml_cuda_get_physical_warp_size();
 +    __shared__ int histogram[256];
 +    __shared__ int warp_sums[BLOCK_SIZE / ggml_cuda_get_physical_warp_size()];
 +    __shared__ int shared_state[3];
@@ -8718,11 +10903,32 @@ index 6b2f8e410..4fd1f8972 100644
 +    }
 +    const float * row_src = src + (size_t) blockIdx.x * ncols;
 +    uint32_t keys[PER_THREAD];
-+    // pairs of neighbours, evenly spaced over the row
-+    for (int i = 0; i < PER_THREAD; ++i) {
-+        const int s = i * BLOCK_SIZE + threadIdx.x;
-+        const int64_t col = (int64_t) (s / 2) * ncols / (TOP_K_FILTER_SAMPLES / 2) + (s & 1);
-+        keys[i] = top_k_float_to_ordered(row_src[col]);
++    if (coalesced) {
++        // Whole warp_size-wide contiguous sample blocks spread over the row: one fully coalesced
++        // read per block instead of 2-float pairs 256 B apart (16x the cache-line traffic).  Only
++        // the threshold estimate moves; top_k_filter_select still returns the exact set.
++        const int nwarps  = BLOCK_SIZE / warp_size;
++        const int nblocks = TOP_K_FILTER_SAMPLES / warp_size;
++        const int lane    = threadIdx.x % warp_size;
++        const int warp    = threadIdx.x / warp_size;
++        const int64_t span = (int64_t) (ncols > warp_size ? ncols - warp_size : 0);
++        for (int i = 0; i < PER_THREAD; ++i) {
++            const int b = i * nwarps + warp;
++            int64_t col0 = (int64_t) b * span / (nblocks - 1);
++            col0 -= col0 % warp_size;
++            if (col0 + warp_size > ncols) {
++                col0 = ncols - warp_size;
++            }
++            const int64_t col = col0 + lane;
++            keys[i] = (col >= 0 && col < ncols) ? top_k_float_to_ordered(row_src[col]) : 0u;
++        }
++    } else {
++        // pairs of neighbours, evenly spaced over the row
++        for (int i = 0; i < PER_THREAD; ++i) {
++            const int s = i * BLOCK_SIZE + threadIdx.x;
++            const int64_t col = (int64_t) (s / 2) * ncols / (TOP_K_FILTER_SAMPLES / 2) + (s & 1);
++            keys[i] = top_k_float_to_ordered(row_src[col]);
++        }
 +    }
 +    int rank = sample_rank;
 +    int nequal;
@@ -8736,12 +10942,12 @@ index 6b2f8e410..4fd1f8972 100644
 +    }
 +}
 +
-+template<int BLOCK_SIZE>
++template<int BLOCK_SIZE, int BLOCKS>
 +static __global__ void top_k_filter_gather(
 +        const float * __restrict__ src, top_k_filter_state * __restrict__ states, uint2 * __restrict__ candidates,
-+        int ncols, int nrows, int block_cols) {
++        int ncols, int nrows, int block_cols, const bool vec4) {
 +    constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-+    const int row  = blockIdx.x / TOP_K_FILTER_BLOCKS;
++    const int row  = blockIdx.x / BLOCKS;
 +    const int lane = threadIdx.x % warp_size;
 +    if (row >= nrows) {
 +        return; // the padding block of ggml_cuda_grid_stall_pad
@@ -8751,9 +10957,58 @@ index 6b2f8e410..4fd1f8972 100644
 +    uint2 * row_candidates = candidates + (size_t) row * TOP_K_FILTER_CAP;
 +    const uint32_t threshold = state->threshold;
 +
-+    const int64_t col_begin = (int64_t) (blockIdx.x % TOP_K_FILTER_BLOCKS) * block_cols;
++    const int64_t col_begin = (int64_t) (blockIdx.x % BLOCKS) * block_cols;
 +    const int64_t col_end   = min(col_begin + block_cols, (int64_t) ncols);
 +    int nequal = 0;
++    // WIP W2: float4 path: one 16-byte coalesced load and one atomicAdd per 128 keys instead of 32.
++    // The collected candidate set is identical; only its order within the buffer changes.
++    if (vec4) {
++        const ggml_cuda_thread_mask_t lmask = ((ggml_cuda_thread_mask_t) 1 << lane) - 1;
++        for (int64_t tile = col_begin; tile < col_end; tile += (int64_t) 4 * BLOCK_SIZE) {
++            const int64_t col_base = tile + (int64_t) 4 * threadIdx.x;
++            const bool in = col_base < col_end;
++            const float4 fv = in ? *reinterpret_cast<const float4 *>(row_src + col_base) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++            uint32_t key[4];
++            bool take[4];
++            key[0] = top_k_float_to_ordered(fv.x);
++            key[1] = top_k_float_to_ordered(fv.y);
++            key[2] = top_k_float_to_ordered(fv.z);
++            key[3] = top_k_float_to_ordered(fv.w);
++#pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                nequal += in && key[j] == threshold;
++                take[j] = in && key[j] > threshold;
++            }
++            ggml_cuda_thread_mask_t taken[4];
++            int ntaken[4];
++            int total = 0;
++#pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                taken[j] = ggml_cuda_ballot(take[j]);
++                ntaken[j] = ggml_cuda_popc(taken[j]);
++                total += ntaken[j];
++            }
++            if (total == 0) {
++                continue;
++            }
++            int base = 0;
++            if (lane == 0) {
++                base = atomicAdd(&state->n_greater, total);
++            }
++            base = warp_reduce_sum<warp_size>(base);
++            int off = 0;
++#pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                if (take[j]) {
++                    const int pos = base + off + ggml_cuda_popc(taken[j] & lmask);
++                    if (pos < TOP_K_FILTER_CAP) {
++                        row_candidates[pos] = make_uint2(key[j], (uint32_t) (col_base + j));
++                    }
++                }
++                off += ntaken[j];
++            }
++        }
++    } else {
 +    // the lanes of a warp leave the loop together
 +    for (int64_t tile = col_begin; tile < col_end; tile += BLOCK_SIZE) {
 +        const int64_t  col = tile + threadIdx.x;
@@ -8778,6 +11033,7 @@ index 6b2f8e410..4fd1f8972 100644
 +                row_candidates[pos] = make_uint2(key, (uint32_t) col);
 +            }
 +        }
++    }
 +    }
 +    nequal = warp_reduce_sum<warp_size>(nequal);
 +    if (lane == 0 && nequal > 0) {
@@ -8895,8 +11151,16 @@ index 6b2f8e410..4fd1f8972 100644
 +    }
 +    // k columns are `mean` samples on average; the margin keeps the threshold below the k-th key (the pairs are correlated,
 +    // so the variance is up to twice that of single samples)
++    static const bool coalesced = [] {
++        const char * e = getenv("GGML_CUDA_TOP_K_FILTER_COALESCED");
++        return e == nullptr || atoi(e) != 0;
++    }();
 +    const double mean = (double) k * TOP_K_FILTER_SAMPLES / ncols;
-+    const double rank = mean + 4.5 * sqrt(2.0 * mean) + 2.0;
++    // Coalesced warp blocks hold 32 neighbouring columns, so they are fewer independent regions
++    // (higher variance) than the strided pairs: widen the margin (4x vs 2x the pair variance) to
++    // keep the candidate fallback rate ~0.06 % at 131K.
++    const double corr = coalesced ? 4.0 : 2.0;
++    const double rank = mean + 4.5 * sqrt(corr * mean) + 2.0;
 +    return rank * ncols / TOP_K_FILTER_SAMPLES <= 0.7 * TOP_K_FILTER_CAP ? (int) rank : 0;
 +}
 +
@@ -8904,7 +11168,34 @@ index 6b2f8e410..4fd1f8972 100644
 +        ggml_cuda_pool & pool,
 +        const float * src, int * dst, int ncols, int64_t nrows, int k, int sample_rank, cudaStream_t stream) {
 +    constexpr int BLOCK_SIZE = 256;
-+    const int block_cols = (int) (((int64_t) ncols + TOP_K_FILTER_BLOCKS * BLOCK_SIZE - 1) / (TOP_K_FILTER_BLOCKS * BLOCK_SIZE) * BLOCK_SIZE);
++    static const bool old_blocks = [] {
++        const char * e = getenv("GGML_CUDA_TOP_K_FILTER_BLOCKS");
++        return e != nullptr && atoi(e) == TOP_K_FILTER_BLOCKS_OLD;
++    }();
++    const int blocks = old_blocks ? TOP_K_FILTER_BLOCKS_OLD : TOP_K_FILTER_BLOCKS;
++    const int block_cols = (int) (((int64_t) ncols + (int64_t) blocks * BLOCK_SIZE - 1) / ((int64_t) blocks * BLOCK_SIZE) * BLOCK_SIZE);
++    // WIP W2: coalesced whole-warp sample blocks in top_k_filter_sample.  The sample only picks the
++    // threshold, so the result is unchanged (the select pass is exact); =0 restores the strided pairs.
++    static const bool coalesced = [] {
++        const char * e = getenv("GGML_CUDA_TOP_K_FILTER_COALESCED");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    static const bool census = [] {
++        const char * e = getenv("GGML_CUDA_TOP_K_FILTER_CENSUS");
++        return e != nullptr && e[0] != '\0' && atoi(e) != 0;
++    }();
++    static const bool gather_vec_on = [] {
++        const char * e = getenv("GGML_CUDA_TOP_K_FILTER_GATHER_VEC");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    if (census) {
++        static bool logged = false;
++        if (!logged) {
++            logged = true;
++            GGML_LOG_INFO("top_k_filter sample: coalesced=%d samples=%d cap=%d blocks=%d gather_vec=%d\n",
++                    coalesced ? 1 : 0, TOP_K_FILTER_SAMPLES, TOP_K_FILTER_CAP, blocks, gather_vec_on ? 1 : 0);
++        }
++    }
 +
 +    const int64_t chunk_nrows = ggml_cuda_chunk_nrows((size_t) TOP_K_FILTER_CAP * sizeof(uint2), nrows);
 +
@@ -8918,13 +11209,19 @@ index 6b2f8e410..4fd1f8972 100644
 +
 +        const dim3 block(BLOCK_SIZE);
 +        dim3 row_grid(iter_nrows);
-+        dim3 gather_grid(iter_nrows * TOP_K_FILTER_BLOCKS);
++        dim3 gather_grid(iter_nrows * blocks);
 +        row_grid.x    += ggml_cuda_grid_stall_pad(row_grid, block, "top_k_filter") ? 1 : 0;
 +        gather_grid.x += ggml_cuda_grid_stall_pad(gather_grid, block, "top_k_filter_gather") ? 1 : 0;
 +
-+        top_k_filter_sample<BLOCK_SIZE><<<row_grid, block, 0, stream>>>(src, states, ncols, iter_nrows, sample_rank);
-+        top_k_filter_gather<BLOCK_SIZE><<<gather_grid, block, 0, stream>>>(
-+            src, states, candidates, ncols, iter_nrows, block_cols);
++        const bool vec4 = gather_vec_on && ((ncols & 3) == 0) && (((uintptr_t) src & 15) == 0);
++        top_k_filter_sample<BLOCK_SIZE><<<row_grid, block, 0, stream>>>(src, states, ncols, iter_nrows, sample_rank, coalesced);
++        if (old_blocks) {
++            top_k_filter_gather<BLOCK_SIZE, TOP_K_FILTER_BLOCKS_OLD><<<gather_grid, block, 0, stream>>>(
++                src, states, candidates, ncols, iter_nrows, block_cols, vec4);
++        } else {
++            top_k_filter_gather<BLOCK_SIZE, TOP_K_FILTER_BLOCKS><<<gather_grid, block, 0, stream>>>(
++                src, states, candidates, ncols, iter_nrows, block_cols, vec4);
++        }
 +        top_k_filter_select<BLOCK_SIZE><<<row_grid, block, 0, stream>>>(
 +            src, dst, states, candidates, ncols, iter_nrows, k);
 +
@@ -8946,7 +11243,7 @@ index 6b2f8e410..4fd1f8972 100644
      constexpr int BLOCK_SIZE = 256;
      constexpr int RADIX_BITS = 8;
      constexpr int NBINS = 1 << RADIX_BITS;
-@@ -291,6 +595,42 @@ static void top_k_radix_cuda(
+@@ -291,6 +711,42 @@ static void top_k_radix_cuda(
      }
  }
  
@@ -8989,7 +11286,7 @@ index 6b2f8e410..4fd1f8972 100644
  static void top_k_argsort_cuda(
          ggml_cuda_pool & pool,
          const float * src, int * dst, int ncols, int64_t nrows, int k, bool use_cub, cudaStream_t stream) {
-@@ -311,14 +651,27 @@ static void top_k_argsort_cuda(
+@@ -311,14 +767,27 @@ static void top_k_argsort_cuda(
          } else {
              argsort_f32_i32_cuda_bitonic(src, tmp, ncols, iter_nrows, GGML_SORT_ORDER_DESC, stream);
          }
@@ -9038,7 +11335,7 @@ index ee31d9099..ac1f50dac 100644
 +                                  cudaStream_t    stream);
 diff --git a/ggml/src/ggml-cuda/topk-moe-body.inc b/ggml/src/ggml-cuda/topk-moe-body.inc
 new file mode 100644
-index 000000000..2125d84a2
+index 000000000..4bb809094
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/topk-moe-body.inc
 @@ -0,0 +1,295 @@
@@ -9062,12 +11359,12 @@ index 000000000..2125d84a2
 +        __syncthreads();
 +        float sumf[r_ncols] = {0.0f};
 +        // y column stride = the row length (contiguous y), as mul_mat_vec_f's stride_col_y2
-+        ggml_cuda_mmvf_dot<r_T, r_ncols, block_size>(r_x + (int64_t) blockIdx.x * r_stride_row, r_y, r_ncols2, r_ncols2,
-+                                                     tid, sumf);
++        ggml_cuda_mmvf_dot<r_T, r_ncols, block_size, r_Ty>(r_x + (int64_t) blockIdx.x * r_stride_row, r_y, r_ncols2, r_ncols2,
++                                                            tid, sumf);
 +        ggml_cuda_mmvf_reduce<r_ncols, block_size>(sumf, buf_iw, tid);
 +        // lanes 0..r_ncols-1 of warp 0 store their column's logit (mul_mat_vec_f's dst[tid*stride_col_dst + row]).
 +        // For r_ncols > 1 the other lanes' stores and fences precede lane 0's atomicAdd only because the wave runs in
-+        // lockstep (AMD; the gate admits r_ncols > 1 on RDNA4 and RDNA3_0 only) -- an independent-thread-scheduling arch would need
++        // lockstep (AMD; the gate admits r_ncols > 1 on RDNA3_0/RDNA3_5/RDNA4 only) -- an independent-thread-scheduling arch would need
 +        // a __syncwarp / __syncthreads before the atomic.
 +        if (tid < r_ncols) {
 +            ((float *) logits)[tid * n_experts + blockIdx.x] = sumf[tid];
@@ -9339,7 +11636,7 @@ index 000000000..2125d84a2
 +    }
 diff --git a/ggml/src/ggml-cuda/topk-moe-dev.cuh b/ggml/src/ggml-cuda/topk-moe-dev.cuh
 new file mode 100644
-index 000000000..3dc9d330a
+index 000000000..8372ae0d2
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/topk-moe-dev.cuh
 @@ -0,0 +1,292 @@
@@ -9597,7 +11894,7 @@ index 000000000..3dc9d330a
 +// weights r_x, F32 input r_y, contiguous) exactly as mul_mat_vec_f<r_T, float, r_ncols, 256> does (the same dot and
 +// reduction helpers, mmvf.cuh), and the block that finishes last (r_cnt, a self-resetting counter) runs the selection
 +// below on the full rows (row = threadIdx.y < n_rows = r_ncols), so the separate topk launch goes away.
-+template <int n_experts, bool has_bias, bool router = false, typename r_T = float, int r_ncols = 1>
++template <int n_experts, bool has_bias, bool router = false, typename r_T = float, int r_ncols = 1, typename r_Ty = float>
 +__launch_bounds__(TOPK_MOE_ROWS_PER_BLOCK * ggml_cuda_get_physical_warp_size(), 1)
 +__global__ void topk_moe_cuda(const float *         logits,
 +                              float *               weights,
@@ -9609,7 +11906,7 @@ index 000000000..3dc9d330a
 +                              const float           scale_val,
 +                              const topk_moe_config config,
 +                              const r_T *           r_x,
-+                              const float *         r_y,
++                              const r_Ty *          r_y,
 +                              const int             r_ncols2,
 +                              const int64_t         r_stride_row,
 +                              int *                 r_cnt) {
@@ -9618,7 +11915,7 @@ index 000000000..3dc9d330a
 +
 +// The kernel body as a device function: the router + topk blocks of the shexp-down co-launch
 +// (mul_mat_vec_q_ksplit_router_topk, mmvq.cu) run it; topk_moe_cuda includes the same body text.
-+template <int n_experts, bool has_bias, bool router, typename r_T, int r_ncols>
++template <int n_experts, bool has_bias, bool router, typename r_T, int r_ncols, typename r_Ty = float>
 +static __device__ __forceinline__ void topk_moe_cuda_body(const float *         logits,
 +                              float *               weights,
 +                              int32_t *             ids,
@@ -9629,7 +11926,7 @@ index 000000000..3dc9d330a
 +                              const float           scale_val,
 +                              const topk_moe_config config,
 +                              const r_T *           r_x,
-+                              const float *         r_y,
++                              const r_Ty *          r_y,
 +                              const int             r_ncols2,
 +                              const int64_t         r_stride_row,
 +                              int *                 r_cnt) {
@@ -10186,7 +12483,7 @@ index 7895a442b..52fd82f13 100644
 +    ggml_cuda_router_topk_moe_launch(ctx, L);
 +}
 diff --git a/ggml/src/ggml-cuda/topk-moe.cuh b/ggml/src/ggml-cuda/topk-moe.cuh
-index eef84670f..f65d1a944 100644
+index eef84670f..04ec7477b 100644
 --- a/ggml/src/ggml-cuda/topk-moe.cuh
 +++ b/ggml/src/ggml-cuda/topk-moe.cuh
 @@ -1,3 +1,4 @@
@@ -10226,7 +12523,12 @@ index eef84670f..f65d1a944 100644
  bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const ggml_tensor * router, const ggml_tensor * logits,
                                    const ggml_tensor * bias, const ggml_cuda_topk_moe_args & args);
  
-@@ -48,3 +64,32 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
+@@ -44,7 +60,40 @@ void ggml_cuda_op_router_topk_moe(ggml_backend_cuda_context &     ctx,
+                                   ggml_tensor *                   ids,
+                                   const ggml_tensor *             denom,   // CLAMP, or SCALE(sum + bias)
+                                   const ggml_tensor *             scale,
++                                  const ggml_tensor *             bias,    // selection bias (exp_probs_b), or nullptr
+                                   const ggml_cuda_topk_moe_args & args);
  
  // The router + topk launch's arguments (ggml_cuda_router_topk_moe_prepare), so the shexp-down co-launch (mmvq.cu) can
  // run them as the leading blocks of its own launch.
@@ -10242,7 +12544,9 @@ index eef84670f..f65d1a944 100644
 +    topk_moe_config config;
 +    const void *    x;
 +    ggml_type       x_type;
-+    const float *   y;
++    const void *    y;
++    ggml_type       y_type;
++    const float *   bias;    // selection bias (exp_probs_b), or nullptr
 +    int             ncols2;
 +    int64_t         stride_row;
 +    int *           cnt;
@@ -10255,15 +12559,223 @@ index eef84670f..f65d1a944 100644
 +                                       ggml_tensor *                   ids,
 +                                       const ggml_tensor *             denom,
 +                                       const ggml_tensor *             scale,
++                                       const ggml_tensor *             bias,
 +                                       const ggml_cuda_topk_moe_args & args,
 +                                       ggml_cuda_router_topk_launch &  L);
 +
 +void ggml_cuda_router_topk_moe_launch(ggml_backend_cuda_context & ctx, const ggml_cuda_router_topk_launch & L);
 diff --git a/ggml/src/ggml-cuda/unary.cu b/ggml/src/ggml-cuda/unary.cu
-index 7dc653200..d2fcea7fe 100644
+index 7dc653200..7967fb23d 100644
 --- a/ggml/src/ggml-cuda/unary.cu
 +++ b/ggml/src/ggml-cuda/unary.cu
-@@ -1344,6 +1344,58 @@ int ggml_cuda_scale_unary_try_fuse(ggml_backend_cuda_context & ctx, const ggml_c
+@@ -398,6 +398,21 @@ static __global__ void sigmoid_mul_add_f32(const float * g, const float * x, con
+     }
+ }
+ 
++// BF16-stream form: sigmoid stays F32 (the gate is an F32 projection), while the MUL and ADD are BF16.
++// The chain rounds the MUL result to BF16 before the ADD, then rounds the ADD result to BF16.
++static __global__ void sigmoid_mul_add_bf16(const float * g, const nv_bfloat16 * x, const nv_bfloat16 * y, nv_bfloat16 * dst,
++        const int ne0, const int64_t g_s1, const int64_t x_s1, const int64_t y_s1, const int64_t dst_s1) {
++    const int64_t t = blockIdx.y;
++    const int     i = blockIdx.x*blockDim.x + threadIdx.x;
++    if (i >= ne0) {
++        return;
++    }
++    const float s = op_sigmoid(g[t*g_s1]);
++    const float prod = ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(ggml_cuda_cast<float>(x[t*x_s1 + i]) * s));
++    const float sum = ggml_cuda_cast<float>(y[t*y_s1 + i]) + prod;
++    dst[t*dst_s1 + i] = ggml_cuda_cast<nv_bfloat16>(sum);
++}
++
+ void ggml_cuda_op_sigmoid_mul_add(ggml_backend_cuda_context & ctx, ggml_tensor * sig, ggml_tensor * mul, ggml_tensor * add) {
+     const ggml_tensor * g = sig->src[0];
+     const ggml_tensor * x = mul->src[0] == sig ? mul->src[1] : mul->src[0];
+@@ -405,9 +420,16 @@ void ggml_cuda_op_sigmoid_mul_add(ggml_backend_cuda_context & ctx, ggml_tensor *
+     const int     ne0  = (int) add->ne[0];
+     const int64_t nrow = add->ne[1];
+     const dim3 grid((ne0 + 255) / 256, nrow);
+-    sigmoid_mul_add_f32<<<grid, 256, 0, ctx.stream()>>>((const float *) g->data, (const float *) x->data, (const float *) y->data,
+-            (float *) add->data, ne0, g->nb[1] / sizeof(float), x->nb[1] / sizeof(float), y->nb[1] / sizeof(float),
+-            add->nb[1] / sizeof(float));
++    if (x->type == GGML_TYPE_BF16) {
++        sigmoid_mul_add_bf16<<<grid, 256, 0, ctx.stream()>>>((const float *) g->data,
++                (const nv_bfloat16 *) x->data, (const nv_bfloat16 *) y->data, (nv_bfloat16 *) add->data,
++                ne0, g->nb[1] / sizeof(float),
++                x->nb[1] / sizeof(nv_bfloat16), y->nb[1] / sizeof(nv_bfloat16), add->nb[1] / sizeof(nv_bfloat16));
++    } else {
++        sigmoid_mul_add_f32<<<grid, 256, 0, ctx.stream()>>>((const float *) g->data, (const float *) x->data, (const float *) y->data,
++                (float *) add->data, ne0, g->nb[1] / sizeof(float), x->nb[1] / sizeof(float), y->nb[1] / sizeof(float),
++                add->nb[1] / sizeof(float));
++    }
+ }
+ 
+ // UNARY(sigmoid) -> MUL -> ADD with a per-row gate (GGML_CUDA_FUSE_SIGMOID_MUL_ADD=0: off): one
+@@ -416,7 +438,8 @@ int ggml_cuda_sigmoid_mul_add_try_fuse(ggml_backend_cuda_context & ctx, const gg
+     static const bool fuse_sig_mul_add = [] { const char * e = getenv("GGML_CUDA_FUSE_SIGMOID_MUL_ADD"); return e == nullptr || atoi(e) != 0; }();
+     ggml_tensor * node = cgraph->nodes[i];
+     if (!fuse_sig_mul_add || node->op != GGML_OP_UNARY || i + 2 >= cgraph->n_nodes ||
+-            !ggml_cuda_sigmoid_mul_add_fusable(node, cgraph->nodes[i + 1], cgraph->nodes[i + 2]) ||
++            !(ggml_cuda_sigmoid_mul_add_fusable(node, cgraph->nodes[i + 1], cgraph->nodes[i + 2]) ||
++              ggml_cuda_sigmoid_mul_add_fusable_bf16(node, cgraph->nodes[i + 1], cgraph->nodes[i + 2])) ||
+             !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_UNARY, GGML_OP_MUL, GGML_OP_ADD }, { i + 2 })) {
+         return 0;
+     }
+@@ -597,6 +620,36 @@ static __global__ void unary_gated_q8_1_op_kernel(const T * x, const T * g, bloc
+     }
+ }
+ 
++// Gating MUL (unary BF16 result * F32 other -> BF16) feeding a single MMVQ matmul: writes the Q8_1 rows of the BF16
++// product for the per-graph arena.  The unary result was computed by its own node (the gate buffer can be reused by the
++// attention output before the MUL), so this reads the already-gated BF16 tensor and the F32 operand, rounds the product
++// to BF16 as the unfused MUL stores it, then quantizes the BF16-rounded value exactly as quantize_q8_1<bf16> does.
++static __global__ void unary_mul_bf16_f32_q8_1_kernel(const nv_bfloat16 * x, const float * g, block_q8_1 * y,
++        const int64_t k, const int64_t row_len) {
++    ggml_cuda_pdl_lc();
++    const int64_t i = int64_t(blockDim.x)*blockIdx.x + threadIdx.x;
++    if (i >= k) {
++        return;
++    }
++    const float v = ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(ggml_cuda_cast<float>(x[i]) * g[i]));
++
++    const int64_t blocks_per_row = (GGML_PAD(row_len, MATRIX_ROW_PADDING)) / QK8_1;
++    const int64_t ib = (i / row_len) * blocks_per_row + (i % row_len) / QK8_1;
++    const int lane = threadIdx.x % 32;
++
++    float amax = fabsf(v);
++    amax = warp_reduce_max<32>(amax);
++
++    const float  d = amax / 127.0f;
++    const int8_t q = amax == 0.0f ? 0 : roundf(v / d);
++    const int sum = warp_reduce_sum<32, true>((int) q);
++
++    y[ib].qs[lane] = q;
++    if (lane == 0) {
++        y[ib].ds = make_half2(d, d * sum);
++    }
++}
++
+ // unary_gated_q8_1_op_kernel whose `other` operand is the GDN output norm, RMS_NORM(xn) * w over 128-wide rows, computed
+ // here instead of by rms_norm_f32<256, true>: a 256-thread block holds rows 2b and 2b+1 (warps 0-3, 4-7).  rms_norm_f32
+ // puts 0 + x*x on threads 0..127 and 0 on 128..255, butterflies each warp, then butterflies the 8 warp sums (lanes 8..31
+@@ -624,6 +677,52 @@ static __global__ void unary_gated_q8_1_norm_kernel(const float * x, const int64
+     GGML_UNUSED(k);
+ }
+ 
++// unary_gated_q8_1_norm_kernel for a BF16 gate stream (qwen4exp/qwen35 GDN output gate with BF16 activations): the
++// norm input/formals are the F32 ones (rms_norm of the F32 GDN output, weight F32), the gate operand and the gated MUL
++// result are BF16, so the sigmoid and the product are rounded to BF16 at the chain's boundaries before the Q8_1 block is
++// built from the BF16-rounded value -- bit-identical to the separate rms_norm_f32 + unary + k_bin_bcast + quantize_q8_1
++// launches it replaces.
++template <float (*op)(float)>
++static __global__ void unary_gated_q8_1_norm_bf16_kernel(const nv_bfloat16 * x, const int64_t o0, const float * xn, const int nh,
++        const int64_t sn1, const int64_t sn2, const float * w, const float eps, block_q8_1 * y,
++        const int64_t k, const int64_t row_len) {
++    // one 128-wide row per 256-thread block, as unary_gated_q8_1_norm_kernel (the F32 gate) runs it
++    ggml_cuda_pdl_lc();
++    const int64_t r   = blockIdx.x;
++    const int     tid = threadIdx.x;
++    extern __shared__ float s_sum[];
++    const float * xc = xn + (r / nh)*sn2 + (r % nh)*sn1;
++    float tmp = tid < 128 ? gdn_ng_sq(xc[tid]) : 0.0f;
++    tmp = block_reduce<block_reduce_method::SUM, 256>(tmp, s_sum);
++    const float scale = gdn_ng_scale(tmp, eps);
++    if (tid >= 128) {
++        return;
++    }
++    const float xv  = xc[tid];
++    const float zv  = ggml_cuda_cast<float>(x[(r / nh)*o0 + (r % nh)*128 + tid]);
++    const float gb  = ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(op(zv)));
++    const float g   = scale * xv * w[tid];
++    const float v   = ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(gb * g));
++
++    const int64_t blocks_per_row = (GGML_PAD(row_len, MATRIX_ROW_PADDING)) / QK8_1;
++    const int64_t i  = r*128 + tid;
++    const int64_t ib = (i / row_len) * blocks_per_row + (i % row_len) / QK8_1;
++
++    float amax = fabsf(v);
++    amax = warp_reduce_max<32>(amax);
++
++    const float  d = amax / 127.0f;
++    const int8_t q = amax == 0.0f ? 0 : roundf(v / d);
++    const int sum = warp_reduce_sum<32, true>((int) q);
++
++    const int lane = tid % 32;
++    y[ib].qs[lane] = q;
++    if (lane == 0) {
++        y[ib].ds = make_half2(d, d * sum);
++    }
++    GGML_UNUSED(k);
++}
++
+ // Elementwise gating MUL (unary * other) feeding a single mmvq matmul: write
+ // the Q8_1 quantized product into the per-graph arena; the matmul launcher
+ // finds it via the cache and skips its own quantize.
+@@ -671,9 +770,15 @@ static void ggml_cuda_op_unary_mul_q8_1_impl(ggml_backend_cuda_context & ctx,
+     const ggml_tensor * unary_src = unary_view ? unary_view : unary_node->src[0];
+     const ggml_tensor * other_src = (mul_node->src[0] == unary_node) ? mul_node->src[1] : mul_node->src[0];
+ 
+-    GGML_ASSERT(unary_src->type == GGML_TYPE_F32 && other_src->type == GGML_TYPE_F32 && mul_node->type == GGML_TYPE_F32);
+-    // the norm form reads its gate operand per (token, head) row: a token stride is fine there (see below)
+-    GGML_ASSERT((norm != nullptr || ggml_is_contiguous_1(unary_src)) && ggml_is_contiguous_1(other_src));
++    const bool norm_bf16 = norm != nullptr && unary_src->type == GGML_TYPE_BF16 && other_src->type == GGML_TYPE_F32 &&
++                           mul_node->type == GGML_TYPE_BF16;
++    const bool mixed_bf16 = norm == nullptr && unary_src->type == GGML_TYPE_BF16 && other_src->type == GGML_TYPE_F32 &&
++                            mul_node->type == GGML_TYPE_BF16;
++    GGML_ASSERT(norm_bf16 || mixed_bf16 ||
++                (unary_src->type == GGML_TYPE_F32 && other_src->type == GGML_TYPE_F32 && mul_node->type == GGML_TYPE_F32));
++    // the norm form reads its gate operand per (token, head) row: a token stride is fine there (see below);
++    // the mixed BF16 form reads the already-gated BF16 tensor (the gate view buffer may alias the attention output)
++    GGML_ASSERT((norm != nullptr || mixed_bf16 || ggml_is_contiguous_1(unary_src)) && ggml_is_contiguous_1(other_src));
+ 
+     const int64_t k  = ggml_nelements(mul_node);
+     const int64_t nc = unary_src->ne[0];
+@@ -690,7 +795,7 @@ static void ggml_cuda_op_unary_mul_q8_1_impl(ggml_backend_cuda_context & ctx,
+         const ggml_tensor * w  = other_src->src[1];
+         float eps;
+         memcpy(&eps, norm->op_params, sizeof(float));
+-        GGML_ASSERT(nc == 128 && k % 128 == 0 && unary_stride == 128*(int64_t) sizeof(float) && unary_src->ne[3] == 1 &&
++        GGML_ASSERT(nc == 128 && k % 128 == 0 && unary_src->ne[3] == 1 &&
+                     unary_src->ne[1] == xn->ne[1] &&
+                     (unary_src->ne[2] == 1 || unary_src->nb[2] >= (size_t) unary_src->ne[1]*unary_src->nb[1]));
+         // Stale-source guard (see q8_1_src_range_ok): abort loudly instead of faulting on a
+@@ -700,6 +805,15 @@ static void ggml_cuda_op_unary_mul_q8_1_impl(ggml_backend_cuda_context & ctx,
+             GGML_ABORT("fatal error");
+         }
+         const ggml_cuda_kernel_launch_params lpn = ggml_cuda_kernel_launch_params((dim3) (k/128), 256, 32*sizeof(float), stream);
++        if (norm_bf16) {
++            GGML_ASSERT(unary_stride == 128*(int64_t) sizeof(nv_bfloat16) && xn->type == GGML_TYPE_F32 && w->type == GGML_TYPE_F32);
++            ggml_cuda_kernel_launch(unary_gated_q8_1_norm_bf16_kernel<op>, lpn,
++                    (const nv_bfloat16 *) unary_src->data, (int64_t) (unary_src->nb[2] / sizeof(nv_bfloat16)), (const float *) xn->data, (int) xn->ne[1],
++                    (int64_t) (xn->nb[1] / sizeof(float)), (int64_t) (xn->nb[2] / sizeof(float)), (const float *) w->data, eps,
++                    (block_q8_1 *) y, k, row_len);
++            return;
++        }
++        GGML_ASSERT(unary_stride == 128*(int64_t) sizeof(float));
+         ggml_cuda_kernel_launch(unary_gated_q8_1_norm_kernel<op>, lpn,
+                 (const float *) unary_src->data, (int64_t) (unary_src->nb[2] / sizeof(float)), (const float *) xn->data, (int) xn->ne[1],
+                 (int64_t) (xn->nb[1] / sizeof(float)), (int64_t) (xn->nb[2] / sizeof(float)), (const float *) w->data, eps,
+@@ -708,9 +822,19 @@ static void ggml_cuda_op_unary_mul_q8_1_impl(ggml_backend_cuda_context & ctx,
+     }
+     // Stale-source guard (see q8_1_src_range_ok): abort loudly instead of faulting on a reallocated
+     // compute buffer.
+-    if (!ctx.q8_1_src_range_ok(unary_src, unary_src->data) || !ctx.q8_1_src_range_ok(other_src, other_src->data)) {
++    if (!ctx.q8_1_src_range_ok(mixed_bf16 ? unary_node : unary_src, mixed_bf16 ? unary_node->data : unary_src->data) ||
++        !ctx.q8_1_src_range_ok(other_src, other_src->data)) {
+         GGML_ABORT("fatal error");
+     }
++    if (mixed_bf16) {
++        GGML_ASSERT(unary_node->nb[0] == sizeof(nv_bfloat16) && ggml_is_contiguous(unary_node) &&
++                    ggml_is_contiguous(other_src) && ggml_are_same_shape(unary_node, other_src) &&
++                    k % QK8_1 == 0 && row_len % QK8_1 == 0);
++        ggml_cuda_kernel_launch(unary_mul_bf16_f32_q8_1_kernel, lp,
++                (const nv_bfloat16 *) unary_node->data, (const float *) other_src->data, (block_q8_1 *) y,
++                k, row_len);
++        return;
++    }
+     ggml_cuda_kernel_launch(unary_gated_q8_1_op_kernel<op, float>, lp,
+             (const float *) unary_src->data, (const float *) other_src->data, (block_q8_1 *) y,
+             k, nc, unary_stride / sizeof(float), other_stride / sizeof(float), row_len, (float *) nullptr);
+@@ -1344,6 +1468,58 @@ int ggml_cuda_scale_unary_try_fuse(ggml_backend_cuda_context & ctx, const ggml_c
  // zero padding blocks (quantize_q8_1 quantizes those from 0).  y == nullptr: the Q8_1 copy was already written.
  // Verify width (T tokens): blockIdx.y = token t; o's token stride o_s2, z / dst rows of row_len = nh*ncols, the norm
  // weight one row, and Q8_1 row t starting at block t*(nblk_data + npad) as quantize_q8_1 lays a T-column activation out.
@@ -10322,12 +12834,12 @@ index 7dc653200..d2fcea7fe 100644
  static __global__ void ffn_act_q8_1_kernel(const float * x, const float scale, const float softcap, float * dst,
          block_q8_1 * y, const int64_t k) {
      ggml_cuda_pdl_lc();
-@@ -1397,3 +1449,163 @@ void ggml_cuda_ffn_act_q8_1(ggml_backend_cuda_context & ctx, const ggml_tensor *
+@@ -1397,3 +1573,165 @@ void ggml_cuda_ffn_act_q8_1(ggml_backend_cuda_context & ctx, const ggml_tensor *
  }
  
  // F32-only variant of the chain above (no Q8_1 side output).
 +static __global__ void ffn_act_f32_kernel(const float * x, const float scale, const float softcap, float * dst, const int64_t k,
-+        uint16_t * dst16) {
++        uint16_t * dst16, const bool write_dst) {
 +    ggml_cuda_pdl_lc();
 +    const int64_t i = (int64_t) blockDim.x*blockIdx.x + threadIdx.x;
 +    if (i >= k) {
@@ -10337,17 +12849,19 @@ index 7dc653200..d2fcea7fe 100644
 +    const float v = tanhf(scale * x[i]) * softcap;
 +    const float r = fmaxf(v, 0.0f);
 +    const float xi = r * r;
-+    dst[i] = xi;
++    if (write_dst) {
++        dst[i] = xi;
++    }
 +    if (dst16 != nullptr) {
 +        dst16[i] = unary_f2bf(xi);
 +    }
 +}
 +
 +void ggml_cuda_ffn_act_f32(ggml_backend_cuda_context & ctx, const ggml_tensor * x, const float scale, const float softcap,
-+        ggml_tensor * dst, uint16_t * dst16) {
++        ggml_tensor * dst, uint16_t * dst16, bool write_dst) {
 +    const int64_t k = ggml_nelements(dst);
 +    const ggml_cuda_kernel_launch_params lp((dim3) ((k + 255) / 256), (dim3) 256, 0, ctx.stream());
-+    ggml_cuda_kernel_launch(ffn_act_f32_kernel, lp, (const float *) x->data, scale, softcap, (float *) dst->data, k, dst16);
++    ggml_cuda_kernel_launch(ffn_act_f32_kernel, lp, (const float *) x->data, scale, softcap, (float *) dst->data, k, dst16, write_dst);
 +}
 +
 +void ggml_cuda_nc_gdn_tail_q8_1(ggml_backend_cuda_context & ctx, const ggml_tensor * o, const ggml_tensor * z,
@@ -10487,7 +13001,7 @@ index 7dc653200..d2fcea7fe 100644
 +    }
 +}
 diff --git a/ggml/src/ggml-cuda/unary.cuh b/ggml/src/ggml-cuda/unary.cuh
-index 693539dca..0ce86631b 100644
+index 693539dca..b3e6bca8b 100644
 --- a/ggml/src/ggml-cuda/unary.cuh
 +++ b/ggml/src/ggml-cuda/unary.cuh
 @@ -43,6 +43,8 @@ void ggml_cuda_op_relu(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
@@ -10534,7 +13048,7 @@ index 693539dca..0ce86631b 100644
 +// SCALE -> TANH -> SCALE -> RELU -> SQR (x -> dst) as one F32-only kernel
 +// (ggml_cuda_ffn_act_f32_try_fuse)
 +void ggml_cuda_ffn_act_f32(ggml_backend_cuda_context & ctx, const ggml_tensor * x, float scale, float softcap,
-+        ggml_tensor * dst, uint16_t * dst16 = nullptr);
++        ggml_tensor * dst, uint16_t * dst16 = nullptr, bool write_dst = true);
 +
 +void ggml_cuda_op_unary_mul_q8_1(ggml_backend_cuda_context & ctx,
 +                                 ggml_tensor * unary_node, ggml_tensor * mul_node,
@@ -10553,10 +13067,34 @@ index 693539dca..0ce86631b 100644
 +void ggml_cuda_op_sigmoid_mul_add(ggml_backend_cuda_context & ctx, ggml_tensor * sig, ggml_tensor * mul, ggml_tensor * add);
 +int  ggml_cuda_sigmoid_mul_add_try_fuse(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
 diff --git a/ggml/src/ggml-cuda/vecdotq.cuh b/ggml/src/ggml-cuda/vecdotq.cuh
-index b7e749898..5778e8e2f 100644
+index b7e749898..4aeb61950 100644
 --- a/ggml/src/ggml-cuda/vecdotq.cuh
 +++ b/ggml/src/ggml-cuda/vecdotq.cuh
-@@ -1133,6 +1133,71 @@ static __device__ __forceinline__ float vec_dot_q4_K_q8_1_vdr4_dense(
+@@ -767,6 +767,23 @@ static __device__ __forceinline__ float vec_dot_q4_0_q8_1(
+     return vec_dot_q4_0_q8_1_impl<VDR_Q4_0_Q8_1_MMVQ>(v, u, bq4_0->d, bq8_1->ds);
+ }
+ 
++// Dense RDNA4 Q4_0: one lane per block (VDR 4), four ints / eight q8_1 halves per lane.  The
++// arithmetic is the same partial sums over the four chunks; only the thread mapping changes.
++#define VDR_Q4_0_Q8_1_MMVQ_DENSE 4
++static __device__ __forceinline__ float vec_dot_q4_0_q8_1_dense(
++    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
++    const block_q4_0 * bq4_0 = (const block_q4_0 *) vbq + kbx;
++    int v[VDR_Q4_0_Q8_1_MMVQ_DENSE];
++    int u[2*VDR_Q4_0_Q8_1_MMVQ_DENSE];
++#pragma unroll
++    for (int i = 0; i < VDR_Q4_0_Q8_1_MMVQ_DENSE; ++i) {
++        v[i]     = get_int_b2(bq4_0->qs, iqs + i);
++        u[2*i+0] = get_int_b4(bq8_1->qs, iqs + i);
++        u[2*i+1] = get_int_b4(bq8_1->qs, iqs + i + QI4_0);
++    }
++    return vec_dot_q4_0_q8_1_impl<VDR_Q4_0_Q8_1_MMVQ_DENSE>(v, u, bq4_0->d, bq8_1->ds);
++}
++
+ 
+ static __device__ __forceinline__ float vec_dot_q4_1_q8_1(
+     const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+@@ -1133,6 +1150,71 @@ static __device__ __forceinline__ float vec_dot_q4_K_q8_1_vdr4_dense(
  }
  #endif // defined(GGML_CUDA_Q4K_DENSE_VDR4) || defined(GGML_CUDA_Q4K_MOE_VDR4)
  

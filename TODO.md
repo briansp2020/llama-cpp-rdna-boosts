@@ -31,7 +31,7 @@ still means the same subject after that item is closed and removed from this fil
 
 ## The open list
 
-**Next free handle: `#507`** — take this number for a new row and increment this line.  It is a bookmark, not an
+**Next free handle: `#513`** — take this number for a new row and increment this line.  It is a bookmark, not an
 item: it has no row and no detail section, and the number is a real handle the moment a row takes it.
 
 | # | subject | kind | status |
@@ -39,6 +39,11 @@ item: it has no row and no detail section, and the number is a real handle the m
 | **378** | the two-arm server corrupts output under heavy concurrent load | beta candidate / correctness | **OPEN** — suspect 1 (the attendance pool's stale pages) is fixed at r363; suspect 2 (the pair itself) still needs a reproducer — §378 |
 | **441** | a `promote-patch.py` tool that executes a promotion re-cut's mechanics from a hand-written placement table | tooling / parked | **PARKED** — the placement judgement stays manual; two automation attempts failed on it — §441 |
 | **472** | native FP8 E4M3 for RDNA4: an FP8 weight type (`GGML_TYPE_F8_E4M3`) plus its WMMA GEMM, the activation staging, `GET_ROWS` and the HF conversion path | parked project (feature) (`wip/fp8-support/`) | **PARKED** — builds and is RDNA4-gated, gate 2 fails (0.69x Q8_0); nothing in `patches/` — §472 |
+| **507** | cross-arch builds/tests for the released BF16 activation changes on `fingon` (gfx1100/RDNA3) and `halo` (gfx1151/RDNA3.5) | validation / owed gate | **OPEN** — series applied/tree matched on both remotes in the campaign session, but the cold rebuild/tests were not completed and the remote checkouts were restored clean — §507 |
+| **508** | BF16 server-MTP short-arm regression vs F32: prefill -3.6 %, MTP decode -11.4 % on Qwen4 Q4_K_M + external MTP head despite identical output/acceptance | investigation / perf finding | **OPEN** — reproducing on r685 and deciding/fixing is owed before BF16 server-MTP can be called at parity — §508 |
+| **509** | BF16-weight (`wtype 2`) HC gates stay on cuBLAS/`DSV4_HC_PRE` rather than the fused `hc_gate_mix` path | accepted optimization gap (by design) | **OPEN** — a BF16-WMMA gate was deliberately not added because it is not chain-exact; revisit only with a chain-exact design — §509 |
+| **511** | Q4KW Path B prefill gap (~3-4 % relative to the old repacked Path A on Q4_K; still +16-22 % vs stock) | performance follow-up / deferred optimization (`archive/work/q4kw-rdna4-general/`) | **OPEN** — maintainer decision 2026-12-29: defer the repacked-layout prefill gap; Path B (stock decode parity + quant freedom) is the selected design and the gap is only relative to Path A, not stock — §511 |
+| **512** | `-sm layer` multi-device alloc-sync deferral (`GGML_SCHED_DEFER_ALLOC_SYNC`) regresses Flash-Next decode on 3 GPUs (-17..-20 %) | performance follow-up / opt-in default off (`archive/work/pr-696-defer-alloc-sync-r701/`) | **OPEN** — shipped opt-in default OFF at r705; 2-GPU prefill +21..+32 % validated, 3-GPU Flash-Next tg128 48.3 -> 38.4/40.1 t/s; fix for 3+ devices or gate to 2 devices — §512 |
 
 **Two allocation mistakes are on the record, and both are left in place because renumbering would break the dated
 records** (the commit messages that cite them are immutable).  The r187-r189 sessions allocated `#190`-`#196` (and
@@ -159,6 +164,112 @@ supersede it.
 at the maintainer's instruction 2026-12-13 (`WORKLOG.md` 261213.002) — the subject is parked, not dead.  The
 campaign record lives in the `wip/fp8-support/` directory, which `AGENTS.md`'s WIP rules keep out of the delivery.
 
+
+### 507. Cross-arch builds/tests for the released BF16 activation changes on `fingon` (gfx1100) and `halo` (gfx1151)
+
+**What is owed.**  The r685 campaign changes (native BF16 result stores/fusions, BF16 GDN/HC/MoE paths, the
+`MUL_MAT_ID` sync gate fix) are validated on gfx1201 only.  In the campaign session the 13-patch series applied
+strictly on both remotes to the campaign tree `68f5d36a941e9de31a7c35dd5c8220807ea049e1`, but the cold rebuilds
+were still running at checkpoint and were stopped; both remote `~/llama.cpp` checkouts were restored clean to
+`rdna-boosts` at `dc4e2bfc4`.  The released r685 tree is `0ac6a157766c866bd56583ba288fa3faea4924d6` (code-identical
+to the campaign tree except one whitespace line).
+
+**Next action.**  On each of `fingon` (gfx1100) and `halo` (gfx1151): checkout the r685 patch set/tag on a
+branch or clean worktree, strict-apply the 21 default blocks at `96585a55b` (tree must match
+`0ac6a157...`), build the whole set (`UI=0` `all`), run the coherence hashes (9B `0fcee4c7c9cb` on gfx1100; 4B
+`7e6229b260f6` / 9B `0fcee4c7c9cb` on gfx1151), the BF16 forced-mode arms and `llama-bench -p 512 -n 32 -r 2
+-at f32,bf16` (and `test-backend-ops -o MUL_MAT` / `MUL_MAT_ID` if time allows), check `scripts/check-gpu-faults.sh`,
+then restore both checkouts clean to `rdna-boosts` and leave no builds running.
+
+**Re-entry.**  Any failure of the BF16 changes on gfx1100/gfx1151, or a release gate that requires cross-arch
+coherence on the r685 tree.  Records: `WORKLOG.md` 261228.030/031; campaign `MEASUREMENTS.md` §18
+(`archive/work/bf16-activation-perf/`).
+
+### 508. BF16 server-MTP short-arm regression vs F32 on Qwen4 Q4_K_M + external MTP head
+
+**Finding.**  On the r685 campaign build (gfx1201, Qwen4 Q4_K_M + `mtp-Qwen4-35B-A3B-Q4_0.gguf`, server shape
+`--spec-type draft-mtp --spec-draft-n-max 2`, ctx 8192, q8_0 KV, port 18038), the BF16 run (`act_type = bf16`,
+0 declines) was **prefill -3.6 %** (4125.05 vs 4279.10 t/s) and **MTP decode -11.4 %** (149.16 vs 168.39 t/s)
+against the F32 control on the short prompt, despite identical output and identical draft acceptance (0.86022).
+Plain `llama-bench` was not regressed (Qwen4 Q4_K_M F32 pp512 4155.87 / tg32 96.46 vs BF16 4196.89 / 97.86;
++1.0 % / +1.45 %).  The local `/llm/models/Qwen4` has no GSQ-RCO-IQ3_S directory, so Q4_K_M + the external MTP
+head was used.  Details: `archive/work/bf16-activation-perf/MEASUREMENTS.md` §18, `WORKLOG.md` 261228.030.
+
+**Next action.**  Reproduce the short-arm server+MTP shape on the r685 tree (fresh server per arm, no concurrent
+GPU jobs), confirm whether the -11.4 % decode / -3.6 % prefill is the external MTP head's path under BF16 vs the
+target; profile the MTP draft/verify short arm (kernel census + `-lv 4` `act_type` lines) against F32 and either
+fix the regression with a `gate-prefill-logits`/MTP four-axis + server parity arm, or record a measured
+accepted-limitation with the decision.  Do not mark BF16 server-MTP at parity until this closes.
+
+**Re-entry.**  Any BF16 server+MTP short-arm measurement, or a user report of BF16 MTP decode being slower than
+F32 with equal acceptance.  Record: `WORKLOG.md` 261228.030/031.
+
+### 509. BF16-weight (`wtype 2`) HC gates stay on cuBLAS/`DSV4_HC_PRE` rather than the fused `hc_gate_mix` path
+
+**Design gap.**  The r685 BF16-stream `hc_gate_mix` fusion (`LLAMA_HC_GATEMIX_BF16`, default on) admits only
+the exact `IQ4_NL`/`Q8_0` INT8-WMMA weight path (`wtype <= 1`) with BF16 `pre`/`xn`/`dst`; BF16 hc-gate weights
+(`wtype 2`) deliberately decline and keep their existing cuBLAS/`DSV4_HC_PRE` fallback.  The 600-token Qwen4
+Q4_K_M BF16 census reads `hc_gate_mix: ... calls=40 (bf16_stream=40, i8_exact=40) wtype=(iq4_nl=0, q8_0=40,
+bf16=0)`, leaving the 39-40 `hc_ffn_up` BF16-weight gates on the fallback.  A BF16-WMMA gate kernel was
+considered and deliberately not added because it does not reproduce the unfused BF16 chain bit-for-bit; BF16
+hc-gate weights also remain opt-in `LLAMA_HC_GATEMIX=2` by policy (`ENVIRONMENT.md` §10.9).
+
+**Next action.**  Only if a chain-exact BF16-weight `hc_gate_mix` design is found: implement it behind the
+existing `LLAMA_HC_GATEMIX=2` opt-in, prove chain-exactness (BF16 greedy hashes identical to the unfused chain,
+census `bf16_stream`/`wtype=bf16` non-vacuous), and add its numeric-register row.  Otherwise this remains a
+documented design limitation, not a regression.
+
+**Re-entry.**  A chain-exact BF16-WMMA gate arithmetic proposal or a measured prefill win that justifies one.
+Record: `archive/work/bf16-activation-perf/MEASUREMENTS.md` §17, `WORKLOG.md` 261228.029/031.
+
+
+### 511. Q4KW Path B prefill gap versus the old repacked layout (~3-4 %)
+
+**Status.**  Opened at the maintainer's request on 2026-12-29 for the r693 WIP campaign
+`archive/work/q4kw-rdna4-general/`.  Q4KW's selected Path B (layout-preserving prefill reading original
+`block_q4_K`/`block_q5_K`/`block_q6_K` weights directly, stock decode `T <= 32`) trades ~3-4 % of the old
+repacked Path A's Q4_K prefill gain for bit-identical stock decode and removal of the in-place
+`sizeof(q4kw_tile) == 16*sizeof(block_q4_K)` constraint: Glimmer INT4-Q4_K pp512 stock 1462.12 -> Path B
+1772.61 t/s (+21.2 %) versus Path A's 1827.90 (+25.4 %).  The gap is **only relative to the repacked Path A**, not
+to stock: Path B remains +16-22 % prefill over stock (pp2048/pp8192 included) and is the design carried for
+Q4_K/Q5_K/Q6_K breadth.  Path A still lost ~2.8 % plain `tg128` (its T=1-specialized tuning reached -0.6 %),
+so Path B's stock decode parity is the trade the campaign chose.  Not a blocker for the campaign or promotion.
+
+**Next action / re-entry.**  Optional Path B optimization: reduce non-coalesced original-layout per-lane weight
+reads (shared-staged raw block load or a layout-neutral coalescing pass / tile retune).  Re-run family-switch
+prefill KLD, width probe, greedy text, `llama-bench` pp512/2048/8192 and `tg128` parity on Glimmer/Swift/Qwen3.8;
+no numeric or decode regression is acceptable.  WIP only — nothing in `patches/` or `release.json`.
+
+**Record.**  `archive/work/q4kw-rdna4-general/README.md` (session 5 Path A-vs-B measurements), `WORKLOG.md`
+261229.026/.027/.028.
+
+### 512. `-sm layer` multi-device alloc-sync deferral regresses Flash-Next decode on 3 GPUs
+
+**Status.** Opened at the maintainer's request on 2026-12-30 when r705 shipped contributor PR #696
+(`GGML_SCHED_DEFER_ALLOC_SYNC=1`) as opt-in default OFF (`ENVIRONMENT.md`/`DIAGNOSTIC.md` §84,
+`archive/work/pr-696-defer-alloc-sync-r701/RESOLUTION.md`).  The opt-in skips the full multi-device sync in
+`ggml_backend_sched_alloc_splits()` on a non-growing graph re-point and forces the two blocking
+`ggml_backend_sched_copy_input()` fallbacks to synchronize their whole destination backend while active.
+
+**Measured (gfx1201 `soar`, ROCm 10.2, `ROCBLAS_USE_HIPBLASLT=0`, `MOE_EXPERT_HEATMAP=load`).**  The 2-GPU arms
+are a strong prefill win and bit-neutral: Flash-Next IQ3_XXS `-sm layer -b/-ub 2048 -c 131072` pp8192
+2346.75/2361.59 -> 2921.67/2932.00 t/s (+24 %), tg128 51.00/50.99 -> 49.88/49.85 (-2.2 %); dense Qwen3.8-27B
+Q8_0 pp8192 1890.40/1878.21 -> 2492.83/2503.74 (+32 %), tg128 18.98 -> 18.85; Qwen4-35B-A3B UD-Q4_K_XL
+`-ncmoe 40` pp 3141.8 -> 3789.3 (+21 %), tg flat; greedy text identical on 8K/31K/100K prompts.  On **3x R9700
+`-sm layer`** the same Flash-Next shape reads pp8192 2478.34/2495.70 -> 2560.39/2572.34 (+3 %) but tg128
+**48.27 -> 38.43/40.07 t/s (-17..-20 %)**; `llama-cli` 8K decode 46.2 -> 38.5 t/s; greedy text identical on
+8K/31K/100K and no GPU faults.  Dense 27B on 3 GPUs reads pp +8 % / tg -1 %, Qwen4 host experts pp +3 % / tg
+flat.  `-sm tensor` and 1 GPU are inert (gate 95 census absent).
+
+**Next action.** Diagnose why the deferral loses ~17-20 % decode on a 3-GPU `-sm layer` qwen4exp/PLE shape (the
+full-backend sync in the two `copy_input` fallbacks is the prime suspect), then either fix it for 3+ devices or
+gate the skip to 2 async devices and keep 3+ on the full sync; extend gate 95's 3-device arm with a
+rate/threshold check if the fix lands.
+
+**Re-entry.** Any 3-GPU `-sm layer` Flash-Next decode arm or a change to `sched_defer_alloc_sync()` /
+`ggml_backend_sched_alloc_splits()` / `ggml_backend_sched_copy_input()`.  Records: `WORKLOG.md` 261230.018,
+`INVARIANTS.md` r705, `ENVIRONMENT.md`/`DIAGNOSTIC.md` §84, `benchmarks/2026-12-30-pr696-defer-alloc-sync.md`,
+`archive/work/pr-696-defer-alloc-sync-r701/RESOLUTION.md`.
 
 ---
 

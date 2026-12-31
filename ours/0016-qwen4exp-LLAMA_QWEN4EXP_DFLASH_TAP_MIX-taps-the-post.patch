@@ -21,10 +21,10 @@ MTP-3 232 t/s. The tensor of layer i + 1 instead measured worse (0.15).
  1 file changed, 14 insertions(+), 2 deletions(-)
 
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index d3fd15c6d8..a144708a76 100644
+index 8e7194e137..12b94205a7 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -1467,8 +1467,13 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+@@ -1553,8 +1553,13 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
          // (upstream #30927 lands the same collapse as hc_stream_mean).  Gated, so a graph that taps
          // nothing (plain decode, MTP, QSA) gains no node at all.
          const bool tap_layer_inp = (size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il];
@@ -39,7 +39,7 @@ index d3fd15c6d8..a144708a76 100644
              res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
              cb(res->t_layer_inp[il], "layer_inp", il);
              ggml_build_forward_expand(gf, res->t_layer_inp[il]);
-@@ -1508,7 +1513,14 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+@@ -1594,7 +1599,14 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
              cur = sp_gather(cur, sp_wire);
          }
  

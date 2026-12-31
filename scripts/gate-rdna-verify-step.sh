@@ -15,10 +15,10 @@
 #   per-switch controls are the non-vacuity oracle; the op matrix, width probe and greedy text are exactness.
 #
 # WHAT IT CHECKS
-#   census W16       default -lv 4 logs `rdna-few-waves: mmq_few_wmma ...`; on gfx1100 also
-#                    `rdna-few-waves: mmq_few_multi type=... n=2 ncols=...`; other arches must NOT log
-#                    mmq_few_multi (RDNA3_0-only); GGML_CUDA_MMQ_FEW_MULTI=0 drops it on gfx1100;
-#                    GGML_CUDA_RDNA_FEW_WAVES=0 prints no `rdna-few-waves:` line at all
+#   census W16       default -lv 4 logs `rdna-few-waves: mmq_few_wmma ...`; on gfx1100, gfx1151 and gfx1201
+#                    also `rdna-few-waves: mmq_few_multi type=... n=2 ncols=...`; other arches must NOT log
+#                    mmq_few_multi (RDNA3/RDNA4 only since r690 + the gfx1151 admit); GGML_CUDA_MMQ_FEW_MULTI=0
+#                    drops it; GGML_CUDA_RDNA_FEW_WAVES=0 prints no `rdna-few-waves:` line at all
 #   census W8        on gfx1100 `rdna-few-waves: mmvq_q4k_x2_half ncols=8 ...`; GGML_CUDA_MMVQ_X2_HALF=0
 #                    drops it and restores `mmvq_q4k_wide ...`; other arches must NOT log x2_half
 #   derived census   with GGML_CUDA_FA_KQ_BLOCKS_CENSUS=1 a single-sequence prefill logs
@@ -30,10 +30,13 @@
 #                    `arm=` hashes
 #   text (optional)  if the DFlash drafter exists, Glimmer Q4_K_XL + draft-dflash2 n_max 15 reads one
 #                    greedy hash across default and all-switches-off
+#   cache key        on a model with mixed Q4_K/Q5_K (DS4) and Q6_K/IQ4_NL (D4) projections, a 16-token
+#                    raw prompt through the few-row WMMA path must read the same greedy text as
+#                    GGML_CUDA_RDNA_FEW_WAVES=0 (r698: the q8_1 cache key now carries the DS layout)
 #   every arm exits 0 and the GPU journal is clean (--no-faults skips)
 #
 # Usage: ./gate-rdna-verify-step.sh [--no-faults] [--keep]
-# Env:   LLAMA_CLI, BIN, MODEL, MODEL_FA, DRAFTER, PROMPT, PROMPT_DFLASH, GPU (default 0), NGEN (96)
+# Env:   LLAMA_CLI, BIN, MODEL, MODEL_FA, MODEL_MIX, LLAMA_COMPLETION, DRAFTER, PROMPT, PROMPT_DFLASH, GPU (default 0), NGEN (96)
 # Exit:  0 = PASS, 1 = FAIL, 2 = prerequisite.
 set -uo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -89,11 +92,12 @@ census_arm w16_on 16
 ARCH="$(grep -oE 'gfx[0-9]{4}' "$TMP/w16_on.log" | head -1)"
 echo "    arch=${ARCH:-unknown}"
 need 'rdna-few-waves: mmq_few_wmma type=.* max_waves=(6|9)' "$TMP/w16_on.log" "default prints mmq_few_wmma census"
-if [ "$ARCH" = "gfx1100" ]; then
-    need 'rdna-few-waves: mmq_few_multi type=.* n=[23] ncols=(9|1[0-6])' "$TMP/w16_on.log" "gfx1100 prints mmq_few_multi census (W16)"
-else
-    forbid 'rdna-few-waves: mmq_few_multi' "$TMP/w16_on.log" "mmq_few_multi is RDNA3_0-only (inert on $ARCH)"
-fi
+case "$ARCH" in
+    gfx1100|gfx1151|gfx1201)
+        need 'rdna-few-waves: mmq_few_multi type=.* n=[23] ncols=(9|1[0-6])' "$TMP/w16_on.log" "$ARCH prints mmq_few_multi census (W16)" ;;
+    *)
+        forbid 'rdna-few-waves: mmq_few_multi' "$TMP/w16_on.log" "mmq_few_multi is RDNA3/RDNA4-only (inert on $ARCH)" ;;
+esac
 census_arm w16_multi_off 16 GGML_CUDA_MMQ_FEW_MULTI=0
 [ $? -eq 0 ] || fail "census W16 mmq_few_multi=0 arm exit"
 forbid 'rdna-few-waves: mmq_few_multi' "$TMP/w16_multi_off.log" "GGML_CUDA_MMQ_FEW_MULTI=0 suppresses mmq_few_multi"
@@ -181,6 +185,26 @@ if [ -n "$DRAFTER" ] && [ -f "$DRAFTER" ] && [ -f "$PROMPT_DFLASH" ]; then
     fi
 else
     echo "SKIP: DFlash text arm (no drafter at ${DRAFTER:-<unset>})"
+fi
+
+echo "-- mixed-layout q8_1 cache key (few-row WMMA at 16 tokens, default vs RDNA_FEW_WAVES=0)"
+MIX_MODEL="${MODEL_MIX:-/llm/models/Qwen3.8/27B/Q4_K_M/Qwen3.8-27B-UD-Q4_K_M.gguf}"
+COMPLETION="${LLAMA_COMPLETION:-$BIN/llama-completion}"
+if [ -x "$COMPLETION" ] && [ -f "$MIX_MODEL" ]; then
+    for arm in on off; do
+        if [ "$arm" = off ]; then E="GGML_CUDA_RDNA_FEW_WAVES=0"; else E=""; fi
+        env HIP_VISIBLE_DEVICES="$GPU" $E timeout 300 "$COMPLETION" \
+            -m "$MIX_MODEL" -ngl 99 -sm none -p "The capital of France is the city of" \
+            -n 16 --seed 42 --temp 0 --no-display-prompt --single-turn > "$TMP/mix-$arm.log" 2> "$TMP/mix-$arm.err" \
+            || fail "mixed-layout cache $arm exit"
+    done
+    if [ -s "$TMP/mix-on.log" ] && cmp -s "$TMP/mix-on.log" "$TMP/mix-off.log"; then
+        pass "mixed-layout q8_1 cache key: default text == RDNA_FEW_WAVES=0"
+    else
+        fail "mixed-layout q8_1 cache key: default text differs from RDNA_FEW_WAVES=0 (or empty)"
+    fi
+else
+    echo "SKIP: mixed-layout q8_1 cache arm (no llama-completion at $COMPLETION or no model at $MIX_MODEL)"
 fi
 
 if [ "$FAULTS" = 1 ] && [ -x "$REPO_DIR/scripts/check-gpu-faults.sh" ]; then

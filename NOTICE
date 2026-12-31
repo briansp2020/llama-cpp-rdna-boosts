@@ -39,6 +39,24 @@ That is upstream llama.cpp's MIT license, the same terms as this repository, so 
 rdna-lab's LICENSE is reproduced unchanged in third_party/rdna-lab/, pinned at rdna-lab commit
 f7013ff73dd56433bfb2b4ca000068efd8c9ce30, with the list of ported files.
 
+The delivery's few-row WMMA Q4_K `2xint2` loader and `q8_1_cache` reuse in block 0016 are from ruuts'
+Muse-Glimmer 1.5 RDNA4 patch set:
+
+    ruuts/muse-glimmer-1.5-r9700, https://github.com/ruuts/muse-glimmer-1.5-r9700
+    by Ruud Seydel (ruuts), MIT License, Copyright (c) 2026 ruuts
+
+That is the same MIT terms as this repository, so nothing is relicensed; the notice is reproduced unchanged
+in third_party/ruuts/, pinned at commit 2ed2860f10df725c62417565d2d5531d8effba7b, with the list of used hunks.
+Affected file: ggml/src/ggml-cuda/mmq-few.cu, folded into block 0016 (the few-row WMMA layer is block 0007).
+The delivery's RDNA4 layout-preserving dense Q4_K/Q5_K/Q6_K prefill path (block 0007's
+ggml/src/ggml-cuda/q4kw-rdna4.cuh, with the dispatch/norm seams in block 0012 and the fusion matchers in
+block 0016) is derived from the q4kw-rdna4.cuh work in the same ruuts/muse-glimmer-1.5-r9700 repository, also
+under the MIT notice reproduced unchanged in third_party/ruuts/ at the same pinned commit
+2ed2860f10df725c62417565d2d5531d8effba7b.  The campaign record is archive/work/q4kw-rdna4-general/.  The gfx11 (RDNA3/RDNA3.5) prefill-only Q4_K port in
+q4kw-rdna4.cuh (r696, opt-in default OFF on gfx11) is likewise derived from the same ruuts/muse-glimmer-1.5-r9700
+q4kw-rdna4.cuh under the MIT notice reproduced unchanged in third_party/ruuts/ at the same pinned commit
+2ed2860f10df725c62417565d2d5531d8effba7b; the campaign record is wip/rdna4-to-rdna3/.
+
 Consumers of the patch set: applying the patches to a llama.cpp checkout reproduces the derivation above,
 so a redistribution of the applied tree carries this NOTICE, third_party/radiance/ and third_party/rdna-lab/
 with it.
