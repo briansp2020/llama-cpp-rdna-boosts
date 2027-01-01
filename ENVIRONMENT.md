@@ -379,7 +379,7 @@ leave the GPU IRQ cores free (`AGENTS.md`).
 | `GGML_CUDA_GRAPH_OPT` | off | **opt-in**, diagnostic/experimental | The concurrent fork/join scheduler: a decode graph whose `attn_norm` forks 3 ways runs the branches on their own streams and joins before attention.  The stream-number layout is a contract — `0` compute, `1..4` copy streams, `5..7` the branch streams, `static_assert`ed and printed by a `-lv 4` census.  Gate `scripts/gate-graph-opt-streams.sh` (**needs `--fit off`**, or no concurrent event is created and it fails rather than passing vacuously).  Measured effect is inside noise. |
 | `GGML_FORCE_NO_INTEGRATED` | off | tuning | Ignore integrated GPUs when picking devices. |
 
-*The kill-switches, A/B arms and diagnostics for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §7.4.*  The r701 RDNA4 dense Q4_0 VDR-4 family switch (`GGML_CUDA_Q4_0_VDR4=0` restores stock VDR-2) is a kill switch and is catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §7.4 with its calibrated P1 family-switch row `r701-q4-0-vdr4-rdna4`.
+*The kill-switches, A/B arms and diagnostics for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §7.4.*  The r701 RDNA4 dense Q4_0 VDR-4 family switch (`GGML_CUDA_Q4_0_VDR4=0` restores stock VDR-2) is a kill switch and is catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §7.4 with its calibrated P1 family-switch row `r701-q4-0-vdr4-rdna4`.  The r719 verify-width QK rotate kill switch (`GGML_CUDA_QK_ROTATE_VERIFY=0` restores the pre-change VIEW-Q/deferral conditions) is catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §7.4 with its exact row `r719-qk-rotate-verify`.
 
 ### 7.5 Numerics selectors
 
@@ -435,7 +435,7 @@ and Q8_0.  It cannot become default-on while width 1 keeps the K-split kernel: t
 | `GGML_CUDA_FA_STAGE_CHUNK` | off (`0`/unset) | **opt-in** | `<rows>` = the FA prefill staging becomes a **KV-chunked ring**: the prefill is launched one KV chunk at a time over ONE slot of `<rows>` F16 rows per operand instead of converting the whole prefix first, and the launcher merges the chunks with an online softmax.  The staging transient becomes O(chunk) and flat at any depth, so **use it when the prefix-sized transient is what hurts** (tight VRAM against `--fit`, or Windows/WDDM where the late arena step lands in shared memory).  Cost: ~1.5 % of prefill per chunk beyond the second, and the same shape applies to prefill-logit drift.  Rows are rounded to `lcm(nbatch_fa, FATTN_KQ_STRIDE)` and chunking only engages at ≥ 2 chunks.  **On a slab config (`-ncmoe` host experts) leave it off** — that arena already comes out of the wide-aux region and is released at the drop.  `GGML_CUDA_FA_STAGE_CHUNK_DEBUG=1` prints one `FA_CHUNK` decision line per op — the census a chunked arm needs, since a chunked arm that never engages reads as a flat no-op. |
 | `GGML_CUDA_FA_STAGE_PREALLOC` | **`1`** | tuning (opt-in `2`) | Growth policy of the prefill staging arena: `0` = the plain 1.25× ladder, `1` = the default (a growth aims for at most 4× the request), `2` = **eager**, allocating the root-based hint in one go at the first request — the answer for Windows/WDDM, where a freed allocation stays committed and a late step lands in shared memory, at the cost of the full peak.  The growth is capped upwards by the F16 size of the K/V view roots and the hint is honoured only while the free cap allows it.  **It is a ceiling, not a target** (r156, issue #237).  `GGML_CUDA_SLAB_STATS=1` prints one growth line per allocation. |
 | `GGML_CUDA_QSA3` | **on** (RDNA3_0/RDNA3_5/RDNA4) in the local r692 candidate | kill-switch / tuning | Packed-block QSA prefill attention (`fattn-qsa3.cu`, block `0012`): local candidate default ON for RDNA3_0 (gfx1100), alongside RDNA3_5 and RDNA4; `=0` disables it everywhere for A/B and bisect (a non-zero value is a no-op kept for older scripts).  Family-switch KLD record, near-tie text note and the 2-device residual are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §8. |
-| `LLAMA_QSA_KEYS_ONLY`, `LLAMA_QSA_PLE_HOSTGATHER`, `LLAMA_QSA_DENSE_SHORTCUT`, `LLAMA_QSA_SCORE_BOUNDS`, `LLAMA_QSA_SCORE_STRIP`, `LLAMA_QSA_SCORE_WMMA`, `LLAMA_QSA_SCORE_WMMA_MB`, `GGML_CUDA_QSA_IDENTITY`, `GGML_CUDA_QSA_SLICES`, `GGML_CUDA_QSA_INDEXER_CACHE`, `GGML_CUDA_QSA_INDEXER_SCORE`, `GGML_QSA_DERIVED_BIAS`, `GGML_QSA_DERIVED_VIS`, `GGML_QSA_SCORE_MEM` | off / unset | tuning | QSA variants and indexer tuning.  `GGML_CUDA_QSA_INDEXER_SCORE` / `GGML_CUDA_QSA_INDEXER_CACHE` default ON and serve the whole decode/verify band (`n_tps <= 8`, one stream) since r543; their A/B arms remain `=0`.  (`GGML_CUDA_QSA_INDEXER_SCORE` has no `test-backend-ops` oracle: its reference is the per-op chain, and `gate-qwen4exp-quant-coherence.sh` requires the sparse arm's text to equal its chain arm byte for byte.)  The derived-row kernel's A/B switch is in `DIAGNOSTIC.md` §8 (`GGML_CUDA_QSA_SCORE_WARP`). |
+| `LLAMA_QSA_KEYS_ONLY`, `LLAMA_QSA_PLE_HOSTGATHER`, `LLAMA_QSA_DENSE_SHORTCUT`, `LLAMA_QSA_SCORE_BOUNDS`, `LLAMA_QSA_SCORE_STRIP`, `LLAMA_QSA_SCORE_STRIP_MULTISTREAM`, `LLAMA_QSA_SCORE_WMMA`, `LLAMA_QSA_SCORE_WMMA_MB`, `GGML_CUDA_QSA_IDENTITY`, `GGML_CUDA_QSA_SLICES`, `GGML_CUDA_QSA_INDEXER_CACHE`, `GGML_CUDA_QSA_INDEXER_SCORE`, `GGML_QSA_DERIVED_BIAS`, `GGML_QSA_DERIVED_VIS`, `GGML_QSA_SCORE_MEM` | off / unset (except the default-ON kill switches noted in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §8) | tuning | QSA variants and indexer tuning.  `LLAMA_QSA_SCORE_STRIP_MULTISTREAM` (default **on**, `=0` kill switch) enables the QSA prefill query strip for multi-stream batches; full row in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §8.  `GGML_CUDA_QSA_INDEXER_SCORE` / `GGML_CUDA_QSA_INDEXER_CACHE` default ON and serve the whole decode/verify band (`n_tps <= 8`, one stream) since r543; their A/B arms remain `=0`.  (`GGML_CUDA_QSA_INDEXER_SCORE` has no `test-backend-ops` oracle: its reference is the per-op chain, and `gate-qwen4exp-quant-coherence.sh` requires the sparse arm's text to equal its chain arm byte for byte.)  The derived-row kernel's A/B switch is in `DIAGNOSTIC.md` §8 (`GGML_CUDA_QSA_SCORE_WARP`). |
 
 *The kill-switches, A/B arms and diagnostics for this section are in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §8.*
 
@@ -957,13 +957,11 @@ On Linux HIP the fill is copied by a direct ROCr/HSA SDMA async engine by defaul
 | `LLAMA_KV_STAGE_SLOTS` | **`2`** (1..8) | tuning | Ring depth: how many KV layers' staged prefixes the device holds at once.  Measured flat at 2/4/8 — the fill is link-bound, not pipeline-bound — so raise it only on an experiment |
 | `LLAMA_KV_STAGE_AHEAD` | **`1`** (1..slots−1) | tuning | How many KV layers ahead the fill is issued.  1 is the point of the mechanism (one layer's compute hides one layer's fill); more only adds slots for no measured gain |
 
-**A windowed run also implies `LLAMA_LOAD_ANON_MLOCK=1`** (the loader's own anon `mmap`+THP+`mlock` staging path):
-without it a non-mapped `--load-mode` (`dio`/`mlock`/`none`) destroys the stage's win — 9.4 t/s against 14.3 on
-the 3-device x8 box, the same 0.66 ratio the x16 box reads — because the loss was the loader's host staging, not
-the ring.  It is scoped to a windowed run and an explicit value always wins.  **The arm is Linux-only**: off Linux
-the implication is not set and a windowed run keeps the normal staging path; an explicit `LLAMA_LOAD_ANON_MLOCK=1`
-there, or an allocation failure on Linux, warns once and falls back to the normal staging buffer instead of
-aborting the load; see `DIAGNOSTIC.md` §17.0.
+**The loader's host staging is the unified DEVICE scope by default (r715, `archive/work/host-memory-unification/`)**:
+non-mapped load modes read into owned, page-aligned, THP, `mlock`-ed, HostRegister-registered pages, so the
+§S3.9 non-mapped load-mode loss is gone in every mode (the `LLAMA_LOAD_ANON_MLOCK` opt-in and the windowed-run
+implication were retired; the variable is ignored).  On Linux/HIP the default is that unified scope; the driver
+pool is the Windows path and the `GGML_HOST_ALLOC_DRIVER=1` diagnostic (`DIAGNOSTIC.md` §87).
 
 | variable | default | class | what it does |
 |---|---|---|---|
@@ -1732,7 +1730,7 @@ share section numbers.
 
 A cuBLAS handle is created lazily, per CUDA **context** (not per process), by the first GEMM that reaches the
 library, and everything it pulls in stays for the life of that context.  Measured on gfx1201 with
-`wip/vram-headroom-audit/hipalloc-trace.so` in the shape of GitHub issue #485 (a vision model plus a text model, i.e.
+`archive/work/vram-headroom-audit/hipalloc-trace.so` in the shape of GitHub issue #485 (a vision model plus a text model, i.e.
 the mtmd clip context and the text context), per context:
 
 | what | before r496 | default since r496 | who owns it |
@@ -2073,3 +2071,40 @@ The RDNA4 layout-preserving Q4_K/Q5_K/Q6_K prefill added in `v20-96585a55b-r695`
 | 3x R9700, dense 27B Q8_0 / Qwen4 host experts | pp +8 % / +3 %; tg -1 % / flat | identical |
 
 The variable is read once per process; unset or `0` keeps the full sync on every arm.  Gate `scripts/gate-sched-defer-alloc.sh` (gate **95**) pins default-OFF silence, the 2-device census and text identity, 1-device and `-sm tensor` inertness, the 3-device opt-in census/text and a clean GPU journal.
+
+## 85. (pointer) KV sequence-index removals and bitmap first mask row — a kill switch, not an end-user variable
+
+`LLAMA_KV_MASK_BITS` (default ON; `=0` restores the full-column loop for the first attention-mask row) added in `v20-96585a55b-r709` (contributor PR #699, blocks `0012` + `0014`) is catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §85.  No end-user option, tuning value or CLI flag was added.
+
+## 86. (pointer) 5..8-token RDNA4 verify-width folds — a kill switch, not an end-user variable
+
+`GGML_CUDA_VERIFY_FOLDS_WIDE` (default ON, RDNA4 only; `=0` restores the 4-token limits for the Q8_0 row concat + GDN epilogue/elision, the NemoChonk GDN tail and the router + top-k launch) added in `v20-96585a55b-r712` (contributor PR #700, blocks `0007` + `0014` + `0016`) is catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §86.  No end-user option, tuning value or CLI flag was added.
+
+## 87. (pointer) Unified host allocation scope (`GGML_HOST_ALLOC_DRIVER`, r715) — a diagnostic, not an end-user variable
+
+The unified host-allocation scope (`ggml/src/ggml-host-alloc.*`) is default ON for every migrated host buffer; the
+only global diagnostic is `GGML_HOST_ALLOC_DRIVER=1`, catalogued in [`DIAGNOSTIC.md`](DIAGNOSTIC.md) §87.  The
+per-feature A/B arms (`LLAMA_KV_STAGE_HOSTALLOC`, `MOE_HOST_POOL_ALLOC`, `LLAMA_KV_STAGE_MLOCK`,
+`MOE_EXPERT_GTT_MLOCK`) remain diagnostics; the former `LLAMA_LOAD_ANON_MLOCK` opt-in is retired (ignored).
+No end-user option, tuning value or CLI flag was added.
+
+
+## 88. Context-checkpoint short-tail opt-in (`LLAMA_SERVER_CKPT_SHORT_TAIL`, block `0019` by last-touch / feature layer `0016`, r720, contributor PR #707) — **opt-in, default OFF**
+
+On a hybrid/recurrent (or SWA) model with `--ctx-checkpoints > 0` the server stops 4 tokens before the end of a
+prompt to create a checkpoint, so the last 4 tokens run as a separate forward pass (plus the state copy).  Setting
+`LLAMA_SERVER_CKPT_SHORT_TAIL=K` (a positive token count, e.g. `64`) removes that break when the prompt batch
+starts with at most K prompt tokens left: the tokens run in one pass, a fresh short prompt creates no checkpoint,
+and a cached prefix plus short tail creates the checkpoint at the start of the tail.  A prompt that starts with
+more than K tokens left is unchanged (same split, same `n_tokens - 4` checkpoint, same text).  A batch after an
+`mtmd` chunk keeps the current break.
+
+**Opt-in default OFF** (maintainer decision 2026-12-31): the short prompt's chunking becomes equal to
+`--ctx-checkpoints 0`, so greedy text can move on near-ties (the same class as a different `-ub`).  With the
+variable unset or `0` the pre-change split is kept and the output is byte-identical to the previous release.  On
+the gate's short prompts the opt-in's greedy text is byte-identical to `--ctx-checkpoints 0` (on Qwen4-35B-A3B
+Q4_K_M 3 of 4 short prompts differ from stock and match `--ctx-checkpoints 0`); short-prompt latency drops ~2x
+(contributor 2x R9700 Nano/Qwen4 tables in `benchmarks/2026-12-31-pr707-ckpt-short-tail.md`).  The variable is
+read once per process.  Gate `scripts/gate-ckpt-short-tail.sh` (gate **97**) pins default == `=0`, the `=64`
+checkpoint skip and `--ctx-checkpoints 0` text identity, the over-threshold invariance, the timing win and a
+clean GPU journal.  Numeric register row `r720-ckpt-short-tail` (`opt-in`).

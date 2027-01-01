@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 08:58:12 -0800
-Subject: [PATCH 06/23] ggml-cuda: one-token GLU -> Q8_1 with the exact
+Subject: [PATCH 06/18] ggml-cuda: one-token GLU -> Q8_1 with the exact
  quantize_q8_1 bytes on RDNA3_0 / RDNA4
 
 * ggml-cuda: one-token GLU -> Q8_1 with the exact quantize_q8_1 bytes on RDNA3_0 / RDNA4: expert down input, merged expert gate_up + GLU
@@ -45,10 +45,10 @@ since r701.
  6 files changed, 117 insertions(+), 10 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 98bcee3262..2105a95263 100644
+index d3a4bc90a3..01cddc6c83 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -7020,6 +7020,66 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -7024,6 +7024,66 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return scale;
      };
  
@@ -116,7 +116,7 @@ index 98bcee3262..2105a95263 100644
      if (const int n_pair = ggml_cuda_gate_up_pair_try_fuse(cuda_ctx, cgraph, i)) {
          return n_pair;
 diff --git a/ggml/src/ggml-cuda/mm.cuh b/ggml/src/ggml-cuda/mm.cuh
-index d965296e4e..68207feb62 100644
+index 368d5947e8..269f1c0355 100644
 --- a/ggml/src/ggml-cuda/mm.cuh
 +++ b/ggml/src/ggml-cuda/mm.cuh
 @@ -15,6 +15,8 @@ struct ggml_cuda_mm_fusion_args_host {
@@ -193,7 +193,7 @@ index 5a4caaed1f..efff16b3ca 100644
              static const int pfiq_u = getenv("GGML_CUDA_MOE_PFIQ_U") ? atoi(getenv("GGML_CUDA_MOE_PFIQ_U")) : 2;
              if (pfiq_u == 2) { kern = dd ? mul_mat_vec_q_moe<type, RPB, CFUSE, false, 2, true> : mul_mat_vec_q_moe<type, RPB, CFUSE, false, 2>; }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index b9bcd2ad2e..570f643f47 100644
+index 640dba8bb8..48e17c92da 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -3034,6 +3034,7 @@ void ggml_cuda_mul_mat_vec_q(
@@ -204,7 +204,7 @@ index b9bcd2ad2e..570f643f47 100644
                  fusion_local.glu_q8_stride_token   = (uint32_t) (dst->ne[1]*ne0_padded/QK8_1);
              }
              // the shared-expert lane too (its counters after the routed lanes'): the shared down projection then skips
-@@ -5186,10 +5187,14 @@ int ggml_cuda_match_shared_expert_try_fuse(ggml_backend_cuda_context & ctx, cons
+@@ -5198,10 +5199,14 @@ int ggml_cuda_match_shared_expert_try_fuse(ggml_backend_cuda_context & ctx, cons
  // a MUL_MAT_ID consumer of an RDNA4 Q8_1 producer: the conditions under which ggml_cuda_mul_mat_id hands it to the MoE MMVQ
  // path (which quantizes src1 through the Q8_1 cache).  src1->ne[1] is the expert count here, not the batch, so the dense
  // MMVQ band check does not apply.
@@ -222,7 +222,7 @@ index b9bcd2ad2e..570f643f47 100644
  
  // GLU -> Q8_1: mark an F32 GLU whose consumer is a verify-band mmvq matmul so the GLU launcher also
 diff --git a/ggml/src/ggml-cuda/unary.cu b/ggml/src/ggml-cuda/unary.cu
-index 7967fb23d0..a5d2ac7e39 100644
+index 79c9203e08..cf597e1675 100644
 --- a/ggml/src/ggml-cuda/unary.cu
 +++ b/ggml/src/ggml-cuda/unary.cu
 @@ -577,7 +577,8 @@ static __global__ void unary_gated_op_kernel(const T * x, const T * g, T * dst,

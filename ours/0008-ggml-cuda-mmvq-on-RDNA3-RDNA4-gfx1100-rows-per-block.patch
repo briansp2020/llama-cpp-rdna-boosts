@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 12:09:53 -0800
-Subject: [PATCH 08/23] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
+Subject: [PATCH 08/18] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
  block for the one-wave types, the 1-token dense Q8_0 MLP in one launch on
  RDNA3_0, RDNA4 Q6_K weight prefetch at verify widths
 
@@ -55,10 +55,10 @@ Found with AMD Hyperloom KernelForge (bit-exact campaign on the Flash-Next per-G
  6 files changed, 360 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 2105a95263..9ad00180c7 100644
+index 01cddc6c83..01808ccfde 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -5902,9 +5902,18 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
+@@ -5906,9 +5906,18 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
                  if (ids == nullptr) {
                      ggml_cuda_glu_q8_1_mark(*cuda_ctx, cgraph, i + 2, /*allow_decode=*/true);
                  }
@@ -249,7 +249,7 @@ index 05c6073d9e..91d3f90aad 100644
          return GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB;
      }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 570f643f47..c44c1b4363 100644
+index 48e17c92da..c338f43a71 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -1569,6 +1569,129 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
@@ -456,10 +456,10 @@ index 570f643f47..c44c1b4363 100644
                  // RDNA3_5 with GGML_CUDA_MMVQ_RDNA35_VERIFY_RPB=0: the device kernel reads a
                  // template rows_per_block (0 = its constexpr policy), so pass 1 explicitly to
 diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
-index 6f38c69324..fb412af708 100644
+index b5bf61e8a2..3ebd82f4c7 100644
 --- a/ggml/src/ggml-cuda/mmvq.cuh
 +++ b/ggml/src/ggml-cuda/mmvq.cuh
-@@ -115,6 +115,9 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool
+@@ -118,6 +118,9 @@ bool ggml_cuda_verify_folds_wide(int cc);
  // a MUL_MAT_ID whose src1 the MoE MMVQ path quantizes through the Q8_1 cache (src1->ne[1] = the expert count)
  bool ggml_cuda_glu_q8_1_mmid_ok(const ggml_tensor * mm);
  bool ggml_cuda_dense_glu_verify_on();

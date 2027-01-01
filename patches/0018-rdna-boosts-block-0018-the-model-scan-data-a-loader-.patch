@@ -1,4 +1,4 @@
-From ad448f87d32976eca88082461a17b7110cd4baaf Mon Sep 17 00:00:00 2001
+From 97badf4819331d8faebb921b03e78dc6245954e7 Mon Sep 17 00:00:00 2001
 From: overdoingism <overdoingism@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 16:42:27 +0800
 Subject: [PATCH 18/20] rdna-boosts: block 0018: the model scan: data a loader
@@ -113,38 +113,44 @@ staging gate and offload_all so a small batch stays on the GPU.  Wired in llama-
 llama-mtmd-cli, llama-mtmd-debug and llama-tts; host weights count as system memory in
 mtmd_get_memory_usage.  Generated docs regenerated.
 ---
- common/CMakeLists.txt                |   1 +
- common/arg.cpp                       |  55 ++-
- common/chat.cpp                      | 675 ++++++++++++++++++++++++++-
- common/chat.h                        |  52 ++-
- common/common.cpp                    |   3 +-
- common/common.h                      |  11 +
- docs/multimodal.md                   |   2 +
- examples/diffusion/diffusion-cli.cpp |   6 +-
- ggml/include/gguf.h                  |  28 ++
- ggml/src/gguf.cpp                    | 305 +++++++++++-
- include/llama.h                      |   2 +
- src/llama-model-loader.h             |   1 +
- src/llama-quant.cpp                  |   2 +-
- src/llama.cpp                        |   6 +-
- tests/CMakeLists.txt                 |   1 +
- tests/test-model-scan.cpp            | 573 +++++++++++++++++++++++
- tools/cli/README.md                  |   9 +-
- tools/completion/README.md           |   8 +-
- tools/completion/completion.cpp      |   2 +-
- tools/mtmd/debug/mtmd-debug.cpp      |   1 +
- tools/mtmd/mtmd-cli.cpp              |   4 +-
- tools/mtmd/mtmd-model.cpp            | 184 +++++++-
- tools/mtmd/mtmd-model.h              |   5 +
- tools/mtmd/mtmd-subcontext.cpp       |  11 +-
- tools/mtmd/mtmd-subcontext.h         |   5 +-
- tools/mtmd/mtmd.cpp                  |  18 +-
- tools/mtmd/mtmd.h                    |   7 +
- tools/server/README.md               |   9 +-
- tools/server/server-context.cpp      |   1 +
- tools/tts/tts.cpp                    |   3 +-
- 30 files changed, 1943 insertions(+), 47 deletions(-)
+ common/CMakeLists.txt                |    1 +
+ common/arg.cpp                       |   55 +-
+ common/chat.cpp                      |  675 +++++++++-
+ common/chat.h                        |   52 +-
+ common/common.cpp                    |    3 +-
+ common/common.h                      |   11 +
+ docs/multimodal.md                   |    2 +
+ examples/diffusion/diffusion-cli.cpp |    6 +-
+ ggml/include/gguf.h                  |   28 +
+ ggml/src/gguf.cpp                    |  305 ++++-
+ include/llama.h                      |    2 +
+ src/llama-model-loader.h             |    1 +
+ src/llama-quant.cpp                  |    2 +-
+ src/llama.cpp                        |    6 +-
+ tests/CMakeLists.txt                 |    5 +
+ tests/test-model-scan.cpp            |  573 +++++++++
+ tests/test-moe-event-lifetime.cpp    | 1772 ++++++++++++++++++++++++++
+ tests/test-qsa-multistream-strip.cpp |  798 ++++++++++++
+ tests/test-sched-step3-gather.cpp    |  414 ++++++
+ tools/cli/README.md                  |    9 +-
+ tools/completion/README.md           |    8 +-
+ tools/completion/completion.cpp      |    2 +-
+ tools/mtmd/debug/mtmd-debug.cpp      |    1 +
+ tools/mtmd/mtmd-cli.cpp              |    4 +-
+ tools/mtmd/mtmd-model.cpp            |  184 ++-
+ tools/mtmd/mtmd-model.h              |    5 +
+ tools/mtmd/mtmd-subcontext.cpp       |   11 +-
+ tools/mtmd/mtmd-subcontext.h         |    5 +-
+ tools/mtmd/mtmd.cpp                  |   18 +-
+ tools/mtmd/mtmd.h                    |    7 +
+ tools/server/README.md               |    9 +-
+ tools/server/server-context.cpp      |    1 +
+ tools/tts/tts.cpp                    |    3 +-
+ 33 files changed, 4931 insertions(+), 47 deletions(-)
  create mode 100644 tests/test-model-scan.cpp
+ create mode 100644 tests/test-moe-event-lifetime.cpp
+ create mode 100644 tests/test-qsa-multistream-strip.cpp
+ create mode 100644 tests/test-sched-step3-gather.cpp
 
 diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
 index 517d3f8c0..f2187e28b 100644
@@ -1633,10 +1639,27 @@ index 6c1527cbf..0169f4df6 100644
          ml.lazy.size_bytes      = (size_t) params.lazy_size_mib * 1024 * 1024;
          ml.lazy.threshold_bytes = (size_t) params.lazy_threshold_mib * 1024 * 1024;
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index a9c6fd974..ec13ce049 100644
+index a9c6fd974..1c802ff1d 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -376,6 +376,7 @@ llama_test_cmd(python3
+@@ -194,6 +194,7 @@ llama_build_and_test(test-kq-derived-multistream.cpp LABEL "main behavior")
+ # tests (MOE_CPU_MISS_POOL, opt-in default OFF; PR #645): CPU-only, Release-active, no model/GPU needed.
+ llama_build_and_test(test-moe-cpu-pool.cpp LABEL "main behavior")
+ llama_build_and_test(test-moe-cache-plan.cpp LABEL "main behavior")
++llama_build_and_test(test-moe-event-lifetime.cpp LABEL "main behavior")
+ # draft-aware -sm layer fit balance helper (PR #627): CPU-only, no model/GPU needed.
+ llama_build_and_test(test-fit-draft-balance.cpp LABEL "main behavior")
+ # scheduler prefill MoE up+gate split-merge decision table (PR #622, default ON with
+@@ -202,6 +203,8 @@ llama_build_and_test(test-sched-moe-merge-plan.cpp LABEL "main behavior")
+ # MTP draft device h ping-pong / exact greedy argmax helpers + graph-cache LRU policy
+ # (PR #623): CPU-only, no model/GPU needed.
+ llama_build_and_test(test-mtp-helpers.cpp LABEL "main behavior")
++# multi-stream QSA query stripping policy + non-contiguous view stride oracle: CPU-only, no GPU needed.
++llama_build_and_test(test-qsa-multistream-strip.cpp LABEL "main behavior")
+ # RDNA4 exact INT8-WMMA Q5_0 / Q8_0 routed-expert unpacking and dot/SwiGLU oracle: CPU-only, no model/GPU needed.
+ llama_build_and_test(test-moe-kq-i8-q50-q80.cpp LABEL "main behavior")
+ # RDNA4 GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN admission & block partitioning plan:
+@@ -376,6 +379,7 @@ llama_test_cmd(python3
  llama_build_and_test(test-json-schema.cpp  LABEL behavior)
  llama_build_and_test(test-chat-auto-parser.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
  llama_build_and_test(test-chat-template.cpp  LABEL behavior)
@@ -1644,6 +1667,14 @@ index a9c6fd974..ec13ce049 100644
  # debug tool for chat template differential analysis (not registered as a test, run it manually)
  llama_build(test-chat-analysis.cpp)
  llama_build_and_test(test-log.cpp  LABEL behavior)
+@@ -525,6 +529,7 @@ if (NOT LLAMA_USE_SYSTEM_GGML)
+     llama_build_and_test(test-backend-tensor.cpp LINK ggml)
+     llama_build_and_test(test-backend-meta-plan.cpp LINK ggml)
+     llama_build_and_test(test-sched-nosplit.cpp LINK ggml)
++    llama_build_and_test(test-sched-step3-gather.cpp LINK ggml)
+ endif()
+ 
+ llama_build(test-export-graph-ops.cpp)
 diff --git a/tests/test-model-scan.cpp b/tests/test-model-scan.cpp
 new file mode 100644
 index 000000000..994971109
@@ -2222,6 +2253,3008 @@ index 000000000..994971109
 +    }
 +    printf("test-model-scan: OK\n");
 +    return 0;
++}
+diff --git a/tests/test-moe-event-lifetime.cpp b/tests/test-moe-event-lifetime.cpp
+new file mode 100644
+index 000000000..315013c07
+--- /dev/null
++++ b/tests/test-moe-event-lifetime.cpp
+@@ -0,0 +1,1772 @@
++// Release-active CPU-only regression for ggml/src/ggml-cuda/moe-event-lifetime.h.
++// Models the observed HIP lifetime contract: a recorded event keeps a reference to its
++// recording stream, so querying or destroying it after that stream is destroyed is a fault.
++
++#include "../ggml/src/ggml-cuda/moe-event-lifetime.h"
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#define CHECK(cond)                                                              \
++    do {                                                                         \
++        if (!(cond)) {                                                           \
++            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
++            std::exit(1);                                                        \
++        }                                                                        \
++    } while (0)
++
++struct mock_stream {
++    int id = 0;
++    int generation = 1;
++    bool alive = true;
++};
++
++struct mock_event {
++    int id = 0;
++    mock_stream * record_stream = nullptr;
++    int record_generation = 0;
++    bool recorded = false;
++    bool pending = false;
++    bool destroyed = false;
++};
++
++struct mock_runtime {
++    int next_event_id = 1;
++    int create_calls = 0;
++    int destroy_calls = 0;
++    int sync_calls = 0;
++    int record_calls = 0;
++    int query_calls = 0;
++    int pending_overwrites = 0;
++    bool fail_next_record = false;
++    int faults = 0;
++    std::string last_fault;
++    std::vector<mock_event *> events;
++
++    ~mock_runtime() {
++        for (mock_event * ev : events) {
++            delete ev;
++        }
++    }
++
++    void fault(const char * what) {
++        ++faults;
++        last_fault = what;
++    }
++
++    mock_event * create() {
++        ++create_calls;
++        mock_event * ev = new mock_event();
++        ev->id = next_event_id++;
++        events.push_back(ev);
++        return ev;
++    }
++
++    bool record(mock_event * ev, mock_stream * stream) {
++        if (ev == nullptr || ev->destroyed || (stream != nullptr && !stream->alive)) {
++            fault("record_invalid");
++            return false;
++        }
++        if (fail_next_record) {
++            fail_next_record = false;
++            return false;
++        }
++        // Mirror ROCm/HIP hip_runtime_api.h: re-recording a pending event overwrites its prior
++        // state with undefined ordering between the two outstanding records.
++        if (ev->recorded && ev->pending) {
++            ++pending_overwrites;
++        }
++        ev->record_stream = stream;
++        ev->record_generation = stream != nullptr ? stream->generation : 0;
++        ev->recorded = true;
++        ev->pending = true;
++        ++record_calls;
++        return true;
++    }
++
++    bool query(mock_event * ev) {
++        if (ev == nullptr || ev->destroyed) {
++            fault("query_destroyed");
++            return false;
++        }
++        ++query_calls;
++        if (ev->recorded && ev->record_stream != nullptr) {
++            if (!ev->record_stream->alive ||
++                ev->record_stream->generation != ev->record_generation) {
++                fault("stale_query");
++                return false;
++            }
++        }
++        return !ev->pending;
++    }
++
++    void sync(mock_event * ev) {
++        if (ev == nullptr || ev->destroyed) {
++            fault("sync_destroyed");
++            return;
++        }
++        if (ev->recorded && ev->record_stream != nullptr &&
++            (!ev->record_stream->alive ||
++             ev->record_stream->generation != ev->record_generation)) {
++            fault("sync_after_stream");
++            return;
++        }
++        ev->pending = false;
++        ++sync_calls;
++    }
++
++    void destroy(mock_event * ev) {
++        if (ev == nullptr) {
++            return;
++        }
++        if (ev->destroyed) {
++            fault("double_destroy");
++            return;
++        }
++        if (ev->recorded && ev->record_stream != nullptr &&
++            (!ev->record_stream->alive ||
++             ev->record_stream->generation != ev->record_generation)) {
++            fault("destroy_after_stream");
++            return;
++        }
++        if (ev->pending) {
++            fault("destroy_pending");
++        }
++        ev->destroyed = true;
++        ++destroy_calls;
++    }
++
++    void complete_all() {
++        for (mock_event * ev : events) {
++            if (!ev->destroyed) {
++                ev->pending = false;
++            }
++        }
++    }
++
++    void complete_stream(mock_stream * s) {
++        for (mock_event * ev : events) {
++            if (!ev->destroyed && ev->recorded && ev->record_stream == s) {
++                ev->pending = false;
++            }
++        }
++    }
++
++    int live_events() const {
++        int live = 0;
++        for (const mock_event * ev : events) {
++            if (!ev->destroyed) {
++                ++live;
++            }
++        }
++        return live;
++    }
++
++    void destroy_stream(mock_stream * s, bool enforce_no_live_event = true) {
++        CHECK(s != nullptr);
++        CHECK(s->alive);
++        if (enforce_no_live_event) {
++            for (mock_event * ev : events) {
++                if (!ev->destroyed && ev->recorded && ev->record_stream == s) {
++                    fault("stream_destroyed_with_live_event");
++                    return;
++                }
++            }
++        }
++        s->alive = false;
++    }
++
++    // Reuse the same stream address for a new context, like a runtime allocator reusing a freed
++    // stream object. The generation distinguishes the new stream from the old one.
++    void reuse_stream(mock_stream * s, int id) {
++        CHECK(!s->alive);
++        s->id = id;
++        s->generation++;
++        s->alive = true;
++    }
++};
++
++static mock_runtime * g_mock = nullptr;
++
++struct mock_event_ops {
++    static void * create() {
++        return g_mock->create();
++    }
++    static void destroy(void * ev) {
++        g_mock->destroy((mock_event *) ev);
++    }
++    static bool record(void * ev, void * stream) {
++        return g_mock->record((mock_event *) ev, (mock_stream *) stream);
++    }
++    static bool query(void * ev) {
++        return g_mock->query((mock_event *) ev);
++    }
++    static void sync(void * ev) {
++        g_mock->sync((mock_event *) ev);
++    }
++};
++
++using mock_stream_event = moe_stream_event<void *, mock_event_ops>;
++
++static void test_fixed_reuse_after_stream_destroy() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_stream stream;
++    stream.id = 1;
++    mock_stream_event ev;
++    CHECK(ev.ensure());
++    void * old_event = ev.ev;
++    CHECK(ev.record(&stream));
++    CHECK(!ev.query());   // in flight
++    CHECK(ev.retire(&stream));
++    CHECK(ev.ev == nullptr);
++    CHECK(!ev.owns(&stream));
++    CHECK(rt.sync_calls == 1);
++    CHECK(rt.destroy_calls == 1);
++    rt.destroy_stream(&stream);
++
++    rt.reuse_stream(&stream, 2);
++    CHECK(ev.ensure());
++    CHECK(ev.ev != old_event);
++    CHECK(ev.record(&stream));
++    rt.complete_all();
++    CHECK(ev.query());
++    CHECK(ev.retire(&stream));
++    rt.destroy_stream(&stream);
++
++    CHECK(rt.faults == 0);
++    CHECK(rt.create_calls == 2);
++    CHECK(rt.destroy_calls == 2);
++    CHECK(rt.sync_calls == 2);
++}
++
++static void test_fixed_query_success_keeps_stream_owner() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_stream stream;
++    stream.id = 3;
++    mock_stream_event ev;
++    CHECK(ev.ensure());
++    CHECK(ev.record(&stream));
++    rt.complete_all();
++    CHECK(ev.query());
++    CHECK(ev.owns(&stream));   // completed event still owns the recording stream
++    CHECK(ev.retire(&stream));
++    CHECK(rt.sync_calls == 1);
++    rt.destroy_stream(&stream);
++    CHECK(rt.faults == 0);
++}
++
++static void test_fixed_active_same_device_contexts() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_stream stream_a;
++    mock_stream stream_b;
++    stream_a.id = 10;
++    stream_b.id = 11;
++
++    mock_stream_event ev_a;
++    mock_stream_event ev_b;
++    CHECK(ev_a.ensure());
++    CHECK(ev_b.ensure());
++    CHECK(ev_a.record(&stream_a));
++    CHECK(ev_b.record(&stream_b));
++
++    CHECK(ev_a.retire(&stream_a));
++    rt.destroy_stream(&stream_a);
++    CHECK(ev_b.ev != nullptr);
++    CHECK(ev_b.owns(&stream_b));
++    rt.complete_all();
++    CHECK(ev_b.query());
++    CHECK(ev_b.retire(&stream_b));
++    rt.destroy_stream(&stream_b);
++
++    // A shared per-device event re-recorded by a second context belongs to the latest stream.
++    mock_stream stream_c;
++    mock_stream stream_d;
++    stream_c.id = 12;
++    stream_d.id = 13;
++    mock_stream_event shared;
++    CHECK(shared.ensure());
++    CHECK(shared.record(&stream_c));
++    CHECK(shared.record(&stream_d));
++    CHECK(!shared.retire(&stream_c));
++    rt.destroy_stream(&stream_c);
++    CHECK(shared.owns(&stream_d));
++    CHECK(shared.retire(&stream_d));
++    rt.destroy_stream(&stream_d);
++
++    CHECK(rt.faults == 0);
++}
++
++static void test_fixed_double_destroy_is_safe() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_stream stream;
++    stream.id = 20;
++    mock_stream_event ev;
++    CHECK(ev.ensure());
++    CHECK(ev.record(&stream));
++    CHECK(ev.retire(&stream));
++    CHECK(!ev.retire(&stream));
++    CHECK(!ev.destroy_now());
++    rt.destroy_stream(&stream);
++    CHECK(rt.destroy_calls == 1);
++    CHECK(rt.faults == 0);
++
++    mock_stream stream2;
++    stream2.id = 21;
++    mock_stream_event ev2;
++    CHECK(ev2.ensure());
++    CHECK(ev2.record(&stream2));
++    CHECK(ev2.destroy_now());
++    CHECK(!ev2.destroy_now());
++    rt.destroy_stream(&stream2);
++    CHECK(rt.destroy_calls == 2);
++    CHECK(rt.faults == 0);
++}
++
++static void test_fixed_many_context_cycles() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_stream streams[2];
++    streams[0].id = 100;
++    streams[1].id = 101;
++    mock_stream_event events[2];
++    for (int cycle = 0; cycle < 64; ++cycle) {
++        const int idx = cycle & 1;
++        mock_stream & stream = streams[idx];
++        mock_stream_event & ev = events[idx];
++        if (!stream.alive) {
++            rt.reuse_stream(&stream, 200 + cycle);
++        }
++        CHECK(ev.ensure());
++        CHECK(ev.record(&stream));
++        rt.complete_all();
++        CHECK(ev.query());
++        CHECK(ev.retire(&stream));
++        rt.destroy_stream(&stream);
++    }
++    CHECK(rt.faults == 0);
++    CHECK(rt.create_calls == 64);
++    CHECK(rt.destroy_calls == 64);
++}
++
++static void test_legacy_raw_event_fails() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_stream stream;
++    stream.id = 30;
++    void * raw = mock_event_ops::create();
++    CHECK(mock_event_ops::record(raw, &stream));
++    rt.complete_all();
++    CHECK(mock_event_ops::query(raw));
++
++    // Old code leaves the event alive and does not retire it before stream destruction.
++    rt.destroy_stream(&stream, /*enforce_no_live_event=*/false);
++    rt.reuse_stream(&stream, 31);
++    CHECK(!mock_event_ops::query(raw));
++    CHECK(rt.faults == 1);
++    CHECK(rt.last_fault == "stale_query");
++}
++
++struct mock_bounce_entry {
++    int               owner_ctx = -1;
++    mock_stream_event ev;
++    bool              busy = false;
++    bool              reading = false;
++};
++
++static bool mock_bounce_record(mock_bounce_entry & e, mock_stream * stream, int ctx_id) {
++    if (!e.ev.ensure() || !e.ev.record(stream)) {
++        e.busy = false;
++        return false;
++    }
++    e.owner_ctx = ctx_id;
++    e.busy = true;
++    return true;
++}
++
++static bool mock_bounce_acquire_query(mock_bounce_entry & e) {
++    if (e.reading) {
++        return false;
++    }
++    if (e.busy) {
++        if (e.ev.ev == nullptr || !e.ev.recorded) {
++            e.busy = false;
++        } else {
++            if (!e.ev.query()) {
++                return false;
++            }
++            e.busy = false;
++        }
++    }
++    return true;
++}
++
++static void mock_bounce_retire_stream(std::vector<mock_bounce_entry> & ring, mock_stream * stream) {
++    for (mock_bounce_entry & e : ring) {
++        if (e.ev.retire(stream)) {
++            e.busy = false;
++        }
++    }
++}
++
++static void test_fixed_bounce_ring_stream_destroy(bool shared_ring) {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    // Context A records busy bounce work on S1; surviving context C records busy work on S2.
++    // Model stays alive: S1 is destroyed before context B enters bounce acquire.
++    mock_stream s1; s1.id = shared_ring ? 301 : 401;
++    mock_stream s2; s2.id = shared_ring ? 302 : 402;
++
++    std::vector<mock_bounce_entry> dev_shared(2);
++    std::vector<mock_bounce_entry> table0_own(2);
++    std::vector<mock_bounce_entry> table1_own(2);
++
++    auto & ring_a = shared_ring ? dev_shared : table0_own;
++    auto & ring_c = shared_ring ? dev_shared : table1_own;
++    const size_t slot_a = 0;
++    const size_t slot_c = 1;
++
++    CHECK(mock_bounce_record(ring_a[slot_a], &s1, /*ctx A*/ 1));
++    CHECK(mock_bounce_record(ring_c[slot_c], &s2, /*ctx C*/ 3));
++
++    // Host sync already completed the H2D for S1, yet `busy` remains true and the event still
++    // owns S1 until stream destruction retires it.
++    rt.complete_all();
++    CHECK(ring_a[slot_a].busy);
++    CHECK(ring_a[slot_a].ev.owns(&s1));
++    CHECK(ring_c[slot_c].busy);
++    CHECK(ring_c[slot_c].ev.owns(&s2));
++
++    // Context A teardown retires S1 across both shared and per-table bounce rings.
++    mock_bounce_retire_stream(dev_shared, &s1);
++    mock_bounce_retire_stream(table0_own, &s1);
++    mock_bounce_retire_stream(table1_own, &s1);
++    rt.destroy_stream(&s1);
++
++    // Context B acquires from the same ring: slot_a must be reusable with ZERO stale queries.
++    const int queries_before = rt.query_calls;
++    CHECK(mock_bounce_acquire_query(ring_a[slot_a]));
++    CHECK(rt.query_calls == queries_before);
++    CHECK(ring_a[slot_a].ev.ev == nullptr);
++    CHECK(!ring_a[slot_a].busy);
++
++    // Surviving context C's busy entry on S2 MUST remain intact and queryable.
++    CHECK(ring_c[slot_c].ev.ev != nullptr);
++    CHECK(ring_c[slot_c].ev.owns(&s2));
++    CHECK(ring_c[slot_c].busy);
++    CHECK(mock_bounce_acquire_query(ring_c[slot_c]));
++    CHECK(rt.query_calls == queries_before + 1);
++    CHECK(!ring_c[slot_c].busy);
++
++    // Context B reuses slot_a on a reused stream object (new generation) cleanly.
++    rt.reuse_stream(&s1, shared_ring ? 303 : 403);
++    CHECK(mock_bounce_record(ring_a[slot_a], &s1, /*ctx B*/ 2));
++    CHECK(ring_a[slot_a].ev.owns(&s1));
++    CHECK(ring_a[slot_a].busy);
++
++    mock_bounce_retire_stream(dev_shared, &s1);
++    mock_bounce_retire_stream(table0_own, &s1);
++    mock_bounce_retire_stream(table1_own, &s1);
++    rt.destroy_stream(&s1);
++
++    mock_bounce_retire_stream(dev_shared, &s2);
++    mock_bounce_retire_stream(table0_own, &s2);
++    mock_bounce_retire_stream(table1_own, &s2);
++    rt.destroy_stream(&s2);
++
++    CHECK(rt.faults == 0);
++}
++
++static void test_legacy_bounce_ring_stale_query_fails(bool shared_ring) {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_stream s1; s1.id = shared_ring ? 501 : 601;
++    std::vector<mock_bounce_entry> dev_shared(1);
++    std::vector<mock_bounce_entry> table0_own(1);
++    auto & ring = shared_ring ? dev_shared : table0_own;
++
++    CHECK(mock_bounce_record(ring[0], &s1, /*ctx A*/ 1));
++    rt.complete_all();
++    // Legacy bug: moe_cache_stream_destroyed did NOT retire shared or per-table bounce ring events.
++    rt.destroy_stream(&s1, /*enforce_no_live_event=*/false);
++    // Next context enters bounce acquire and queries the stale drain event.
++    CHECK(!mock_bounce_acquire_query(ring[0]));
++    CHECK(rt.faults == 1);
++    CHECK(rt.last_fault == "stale_query");
++}
++
++static int run_legacy_mode() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_stream stream;
++    stream.id = 40;
++    void * raw = mock_event_ops::create();
++    CHECK(mock_event_ops::record(raw, &stream));
++    rt.complete_all();
++    CHECK(mock_event_ops::query(raw));
++    rt.destroy_stream(&stream, /*enforce_no_live_event=*/false);
++    const bool query_ok = mock_event_ops::query(raw);
++    std::printf("LEGACY PATH: query_ok=%d fault=%s\n", query_ok ? 1 : 0, rt.last_fault.c_str());
++    return query_ok ? 0 : 1;
++}
++
++static int run_legacy_bounce_mode(bool shared_ring) {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_stream s1; s1.id = shared_ring ? 701 : 702;
++    std::vector<mock_bounce_entry> ring(1);
++    CHECK(mock_bounce_record(ring[0], &s1, /*ctx A*/ 1));
++    rt.complete_all();
++    rt.destroy_stream(&s1, /*enforce_no_live_event=*/false);
++    const bool ok = mock_bounce_acquire_query(ring[0]);
++    std::printf("LEGACY BOUNCE (%s): query_ok=%d fault=%s\n",
++                shared_ring ? "shared" : "per-table", ok ? 1 : 0, rt.last_fault.c_str());
++    return ok ? 0 : 1;
++}
++
++// -------------------------------------------------------------------------
++// Span ring (shared row 0), pool slot_ev, cold_stream_ev, sink post_compute,
++// and split_cold lifetime tests (Stage 5 P1 closure).
++// -------------------------------------------------------------------------
++
++struct mock_span_buf {
++    mock_stream_event ev_dev[4];
++    mock_stream *     ev_stream[4] = {};
++    uint32_t          ev_mask      = 0;
++    int               ev_device    = -1;
++    bool              busy         = false;
++    bool              reading      = false;
++};
++
++static bool mock_span_record(mock_span_buf & b, int phys, mock_stream * stream) {
++    if (!b.ev_dev[phys].ensure() || !b.ev_dev[phys].record(stream)) {
++        return false;
++    }
++    b.ev_mask |= (1u << (unsigned) phys);
++    b.ev_stream[phys] = stream;
++    b.ev_device = phys;
++    b.busy = true;
++    return true;
++}
++
++static bool mock_span_poll_drained(mock_span_buf & b) {
++    if (b.reading) {
++        return false;
++    }
++    if (b.ev_mask == 0) {
++        b.busy = false;
++        return true;
++    }
++    uint32_t mask = b.ev_mask;
++    for (int d = 0; d < 4 && mask != 0; ++d) {
++        const uint32_t bit = 1u << (unsigned) d;
++        if ((mask & bit) == 0) {
++            continue;
++        }
++        mask &= ~bit;
++        if (b.ev_dev[d].ev == nullptr || !b.ev_dev[d].recorded) {
++            b.ev_mask &= ~bit;
++            b.ev_stream[d] = nullptr;
++            continue;
++        }
++        if (b.ev_dev[d].query()) {
++            b.ev_mask &= ~bit;
++            b.ev_stream[d] = nullptr;
++        }
++    }
++    if (b.ev_mask == 0) {
++        b.busy = false;
++        return true;
++    }
++    return false;
++}
++
++static int mock_span_retire_stream(mock_span_buf grid[4][2], const int used[4], int phys, mock_stream * stream) {
++    int retired = 0;
++    const uint32_t bit = 1u << (unsigned) phys;
++    for (int row = 0; row < 4; ++row) {
++        for (int i = 0; i < used[row]; ++i) {
++            mock_span_buf & b = grid[row][i];
++            if (b.ev_dev[phys].retire(stream)) {
++                b.ev_stream[phys] = nullptr;
++                b.ev_mask &= ~bit;
++                if (b.ev_device == phys) {
++                    b.ev_device = -1;
++                }
++                if (b.ev_mask == 0 && !b.reading) {
++                    b.busy = false;
++                }
++                ++retired;
++            }
++        }
++    }
++    return retired;
++}
++
++static void test_fixed_span_ring_shared_row0() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    // Shared span ring places all devices in row 0; dev 1's stream A is destroyed while dev 0's
++    // surviving stream C stays active on the same buffer entry (and another entry on dev 1).
++    mock_span_buf grid[4][2];
++    const int used[4] = { 2, 0, 0, 0 };
++    mock_stream s_a; s_a.id = 801;
++    mock_stream s_c_dev0; s_c_dev0.id = 802;
++    mock_stream s_c_dev1; s_c_dev1.id = 803;
++
++    CHECK(mock_span_record(grid[0][0], /*phys=*/1, &s_a));
++    CHECK(mock_span_record(grid[0][0], /*phys=*/0, &s_c_dev0));
++    CHECK(mock_span_record(grid[0][1], /*phys=*/1, &s_c_dev1));
++    rt.complete_all();
++
++    // Retiring dev 1 / s_a must scan row 0 even though phys==1, retire only s_a, keep s_c_dev0
++    // (so grid[0][0].busy remains true) and keep grid[0][1] intact.
++    CHECK(mock_span_retire_stream(grid, used, /*phys=*/1, &s_a) == 1);
++    rt.destroy_stream(&s_a);
++    CHECK(grid[0][0].ev_dev[1].ev == nullptr);
++    CHECK(grid[0][0].ev_stream[1] == nullptr);
++    CHECK((grid[0][0].ev_mask & (1u << 1)) == 0u);
++    CHECK((grid[0][0].ev_mask & (1u << 0)) != 0u);
++    CHECK(grid[0][0].busy);
++    CHECK(grid[0][1].ev_dev[1].owns(&s_c_dev1));
++
++    // Context B polls both entries: zero stale queries, surviving streams drain cleanly.
++    CHECK(mock_span_poll_drained(grid[0][0]));
++    CHECK(!grid[0][0].busy);
++    CHECK(mock_span_poll_drained(grid[0][1]));
++    CHECK(!grid[0][1].busy);
++
++    // Generation reuse on s_a's address works cleanly on grid[0][0].
++    rt.reuse_stream(&s_a, 804);
++    CHECK(mock_span_record(grid[0][0], /*phys=*/1, &s_a));
++    CHECK(mock_span_retire_stream(grid, used, /*phys=*/1, &s_a) == 1);
++    rt.destroy_stream(&s_a);
++    CHECK(mock_span_retire_stream(grid, used, /*phys=*/0, &s_c_dev0) == 1);
++    rt.destroy_stream(&s_c_dev0);
++    CHECK(mock_span_retire_stream(grid, used, /*phys=*/1, &s_c_dev1) == 1);
++    rt.destroy_stream(&s_c_dev1);
++    CHECK(rt.faults == 0);
++}
++
++struct mock_host_pool {
++    static constexpr int MAX_COLD_DIRTY_STREAMS = 8;
++    struct cold_stream_fence {
++        mock_stream *     stream = nullptr;
++        mock_stream_event ev[2];
++        int               next = 0;
++    };
++    int slots = 2;
++    uint32_t sink_dev_mask = 0x3u;
++    std::vector<mock_stream_event> slot_ev;
++    std::vector<uint32_t> slot_need_cold_drain;
++    cold_stream_fence cold_fences[4][MAX_COLD_DIRTY_STREAMS];
++    int               cold_fence_count[4]                                  = {};
++    bool              cold_stream_dirty[4]                                 = {};
++    mock_stream *     cold_stream_dirty_streams[4][MAX_COLD_DIRTY_STREAMS] = {};
++    int               cold_stream_dirty_count[4]                           = {};
++    bool              cold_stream_dirty_overflow[4]                        = {};
++
++    mock_host_pool() : slot_ev((size_t) slots * 4), slot_need_cold_drain((size_t) slots, 0u) {}
++
++    void clear_all_cold_dirty(int d) {
++        for (int i = 0; i < MAX_COLD_DIRTY_STREAMS; ++i) {
++            cold_stream_dirty_streams[d][i] = nullptr;
++        }
++        cold_stream_dirty_count[d]    = 0;
++        cold_stream_dirty_overflow[d] = false;
++        cold_stream_dirty[d]          = false;
++    }
++
++    void mark_cold_dirty(int d, mock_stream * st) {
++        if (st == nullptr) {
++            cold_stream_dirty_overflow[d] = true;
++        } else {
++            bool found = false;
++            const int n = cold_stream_dirty_count[d];
++            for (int i = 0; i < n; ++i) {
++                if (cold_stream_dirty_streams[d][i] == st) {
++                    found = true;
++                    break;
++                }
++            }
++            if (!found) {
++                if (n < MAX_COLD_DIRTY_STREAMS) {
++                    cold_stream_dirty_streams[d][n] = st;
++                    cold_stream_dirty_count[d]      = n + 1;
++                } else {
++                    cold_stream_dirty_overflow[d] = true;
++                }
++            }
++        }
++        cold_stream_dirty[d] = true;
++    }
++
++    bool has_cold_dirty_stream(int d, mock_stream * st) const {
++        if (st == nullptr) { return false; }
++        const int n = cold_stream_dirty_count[d];
++        for (int i = 0; i < n; ++i) {
++            if (cold_stream_dirty_streams[d][i] == st) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    void clear_cold_dirty_stream(int d, mock_stream * st) {
++        if (st == nullptr) { return; }
++        int n = cold_stream_dirty_count[d];
++        for (int i = 0; i < n; ) {
++            if (cold_stream_dirty_streams[d][i] == st) {
++                for (int m = i + 1; m < n; ++m) {
++                    cold_stream_dirty_streams[d][m - 1] = cold_stream_dirty_streams[d][m];
++                }
++                --n;
++                cold_stream_dirty_streams[d][n] = nullptr;
++            } else {
++                ++i;
++            }
++        }
++        cold_stream_dirty_count[d] = n;
++        cold_stream_dirty[d] = (n > 0 || cold_stream_dirty_overflow[d]);
++    }
++
++    bool record_slot(int s, int d, mock_stream * st) {
++        const size_t idx = (size_t) s * 4 + (size_t) d;
++        return slot_ev[idx].ensure() && slot_ev[idx].record(st);
++    }
++    bool slot_drained(int s) const {
++        for (int d = 0; d < 4; ++d) {
++            const size_t idx = (size_t) s * 4 + (size_t) d;
++            if (slot_ev[idx].ev == nullptr || !slot_ev[idx].recorded) {
++                continue;
++            }
++            if (!slot_ev[idx].query()) {
++                return false;
++            }
++        }
++        if (s >= 0 && (size_t) s < slot_need_cold_drain.size() && slot_need_cold_drain[(size_t) s] != 0u) {
++            if (!cold_drained(slot_need_cold_drain[(size_t) s])) {
++                return false;
++            }
++        }
++        return true;
++    }
++    bool fence_cold_streams_on_slot(int s, int skip_dev) {
++        for (int d = 0; d < 4; ++d) {
++            if (d == skip_dev || (sink_dev_mask & (1u << d)) == 0u) { continue; }
++            mock_stream * snap[MAX_COLD_DIRTY_STREAMS] = {};
++            int n_snap = 0;
++            for (int i = 0; i < cold_fence_count[d]; ++i) {
++                mock_stream * st = cold_fences[d][i].stream;
++                if (st != nullptr) { snap[n_snap++] = st; }
++            }
++            if (n_snap == 0) { continue; }
++            const size_t ev_idx = (s >= 0) ? ((size_t) s * 4 + (size_t) d) : slot_ev.size();
++            const bool ev_idx_ok = (s >= 0 && ev_idx < slot_ev.size());
++            if (n_snap == 1 && ev_idx_ok && ev_drained(slot_ev[ev_idx])) {
++                if (!record_slot(s, d, snap[0])) {
++                    mark_cold_dirty(d, snap[0]);
++                    if (s >= 0 && (size_t) s < slot_need_cold_drain.size()) {
++                        slot_need_cold_drain[(size_t) s] |= (1u << d);
++                    }
++                    return false;
++                }
++                (void) record_cold(d, snap[0]);
++            } else {
++                for (int i = 0; i < n_snap; ++i) {
++                    (void) record_cold(d, snap[i]);
++                }
++                if (s >= 0 && (size_t) s < slot_need_cold_drain.size()) {
++                    slot_need_cold_drain[(size_t) s] |= (1u << d);
++                }
++            }
++        }
++        return true;
++    }
++    static bool ev_drained(const mock_stream_event & e) {
++        return e.ev == nullptr || !e.recorded || e.query();
++    }
++    int find_cold_fence(int d, mock_stream * st) const {
++        for (int i = 0; i < cold_fence_count[d]; ++i) {
++            if (cold_fences[d][i].stream == st) { return i; }
++        }
++        return -1;
++    }
++    bool record_cold(int d, mock_stream * st) {
++        if (st == nullptr) {
++            mark_cold_dirty(d, st);
++            return false;
++        }
++        int idx = find_cold_fence(d, st);
++        if (idx < 0) {
++            const int n = cold_fence_count[d];
++            if (n < MAX_COLD_DIRTY_STREAMS) {
++                idx = n;
++                cold_fence_count[d] = n + 1;
++                cold_fences[d][idx] = cold_stream_fence{};
++                cold_fences[d][idx].stream = st;
++            } else {
++                int evict_idx = -1;
++                for (int i = 0; i < MAX_COLD_DIRTY_STREAMS; ++i) {
++                    const auto & cf = cold_fences[d][i];
++                    if (!has_cold_dirty_stream(d, cf.stream) &&
++                        ev_drained(cf.ev[0]) && ev_drained(cf.ev[1])) {
++                        evict_idx = i;
++                        break;
++                    }
++                }
++                if (evict_idx < 0) {
++                    for (int i = 0; i < MAX_COLD_DIRTY_STREAMS; ++i) {
++                        if (!has_cold_dirty_stream(d, cold_fences[d][i].stream)) {
++                            evict_idx = i;
++                            break;
++                        }
++                    }
++                    if (evict_idx < 0) { evict_idx = 0; }
++                    auto & fe = cold_fences[d][evict_idx];
++                    for (int k = 0; k < 2; ++k) {
++                        if (fe.ev[k].ev != nullptr && fe.ev[k].recorded) {
++                            g_mock->sync((mock_event *) fe.ev[k].ev);
++                            fe.ev[k].recorded = false;
++                        }
++                    }
++                }
++                auto & fe = cold_fences[d][evict_idx];
++                (void) fe.ev[0].destroy_now();
++                (void) fe.ev[1].destroy_now();
++                for (int m = evict_idx + 1; m < MAX_COLD_DIRTY_STREAMS; ++m) {
++                    cold_fences[d][m - 1] = cold_fences[d][m];
++                }
++                idx = MAX_COLD_DIRTY_STREAMS - 1;
++                cold_fences[d][idx] = cold_stream_fence{};
++                cold_fences[d][idx].stream = st;
++            }
++        }
++        auto & f = cold_fences[d][idx];
++        int slot_k = -1;
++        if (ev_drained(f.ev[0])) {
++            slot_k = 0;
++        } else if (ev_drained(f.ev[1])) {
++            slot_k = 1;
++        } else {
++            const int oldest = (f.next & 1);
++            g_mock->sync((mock_event *) f.ev[oldest].ev);
++            f.ev[oldest].recorded = false;
++            slot_k = oldest;
++        }
++        if (!f.ev[slot_k].ensure() || !f.ev[slot_k].record(st)) {
++            mark_cold_dirty(d, st);
++            return false;
++        }
++        f.next = (slot_k + 1) & 1;
++        clear_cold_dirty_stream(d, st);
++        return true;
++    }
++    bool cold_drained(uint32_t mask) const {
++        for (int d = 0; d < 4; ++d) {
++            if ((mask & (1u << d)) == 0u) { continue; }
++            if (cold_stream_dirty[d]) { return false; }
++            for (int i = 0; i < cold_fence_count[d]; ++i) {
++                const auto & f = cold_fences[d][i];
++                if (!ev_drained(f.ev[0]) || !ev_drained(f.ev[1])) { return false; }
++            }
++        }
++        return true;
++    }
++    int retire_stream(int d, mock_stream * st, int * out_cold, bool legacy_clear_any_dirty = false) {
++        int slot_ret = 0;
++        for (int s = 0; s < slots; ++s) {
++            const size_t idx = (size_t) s * 4 + (size_t) d;
++            if (slot_ev[idx].retire(st)) {
++                ++slot_ret;
++            }
++        }
++        int cold_ret = 0;
++        int n_cf = cold_fence_count[d];
++        bool cold_stream_match = false;
++        for (int i = 0; i < n_cf; ) {
++            auto & cf = cold_fences[d][i];
++            if (cf.ev[0].retire(st)) { ++cold_ret; }
++            if (cf.ev[1].retire(st)) { ++cold_ret; }
++            if (cf.stream == st) {
++                if (cf.ev[0].ev != nullptr) {
++                    (void) cf.ev[0].destroy_now();
++                }
++                if (cf.ev[1].ev != nullptr) {
++                    (void) cf.ev[1].destroy_now();
++                }
++                cold_stream_match = true;
++                for (int m = i + 1; m < n_cf; ++m) {
++                    cold_fences[d][m - 1] = cold_fences[d][m];
++                }
++                --n_cf;
++                cold_fences[d][n_cf] = cold_stream_fence{};
++            } else {
++                ++i;
++            }
++        }
++        cold_fence_count[d] = n_cf;
++        const bool was_dirty = has_cold_dirty_stream(d, st);
++        if (legacy_clear_any_dirty) {
++            if (cold_stream_match && cold_stream_dirty[d]) {
++                clear_all_cold_dirty(d);
++            }
++        } else {
++            if (was_dirty) {
++                clear_cold_dirty_stream(d, st);
++            }
++        }
++        if (out_cold != nullptr) {
++            *out_cold += cold_ret;
++        }
++        return slot_ret;
++    }
++};
++
++static void test_fixed_pool_slot_and_cold_stream() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_host_pool pool;
++    mock_stream s_a; s_a.id = 810;
++    mock_stream s_c; s_c.id = 811;
++
++    CHECK(pool.record_slot(0, 0, &s_a));
++    CHECK(pool.record_slot(1, 0, &s_c));
++    CHECK(pool.record_cold(0, &s_a));
++    pool.mark_cold_dirty(0, &s_a); // simulate capturing/failed cold record on s_a
++    rt.complete_all();
++
++    int cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_a, &cold_ret) == 1);
++    CHECK(cold_ret == 1);
++    rt.destroy_stream(&s_a);
++
++    // Slot 0 is now retired (no stale query); slot 1 on surviving s_c stays intact and queryable.
++    const int q_before = rt.query_calls;
++    CHECK(pool.slot_drained(0));
++    CHECK(rt.query_calls == q_before);
++    CHECK(pool.slot_ev[1 * 4 + 0].owns(&s_c));
++    CHECK(pool.slot_drained(1));
++    CHECK(rt.query_calls == q_before + 1);
++
++    // cold_stream_dirty owned by s_a must be cleared and its fence removed so pool is not wedged.
++    CHECK(pool.cold_fence_count[0] == 0);
++    CHECK(!pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_stream_dirty_count[0] == 0);
++    CHECK(!pool.cold_stream_dirty_overflow[0]);
++    CHECK(pool.cold_drained(1u));
++
++    // Reuse stream address with new generation.
++    rt.reuse_stream(&s_a, 812);
++    CHECK(pool.record_slot(0, 0, &s_a));
++    CHECK(pool.record_cold(0, &s_a));
++    cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_a, &cold_ret) == 1);
++    CHECK(cold_ret == 1);
++    rt.destroy_stream(&s_a);
++    CHECK(pool.retire_stream(0, &s_c, &cold_ret) == 1);
++    rt.destroy_stream(&s_c);
++    CHECK(rt.faults == 0);
++}
++
++static void test_fixed_cold_dirty_cross_stream_isolation() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_host_pool pool;
++    mock_stream s_a; s_a.id = 815;
++    mock_stream s_c; s_c.id = 816;
++
++    // Stream A records cold fence so cold_fences[0] holds s_a.
++    CHECK(pool.record_cold(0, &s_a));
++    // Stream C fails to record a slot fence after submitting work on the same device/pool;
++    // cold_fences[0] still holds A, while dirty belongs to surviving stream C.
++    pool.mark_cold_dirty(0, &s_c);
++    CHECK(pool.find_cold_fence(0, &s_a) >= 0);
++    CHECK(pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_stream_dirty_count[0] == 1);
++    CHECK(!pool.cold_stream_dirty_overflow[0]);
++    CHECK(pool.has_cold_dirty_stream(0, &s_c));
++
++    // A later successful cold fence on A must NOT clear C's dirty flag or overwrite pending ev.
++    CHECK(pool.record_cold(0, &s_a));
++    CHECK(rt.pending_overwrites == 0);
++    CHECK(pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_stream_dirty_count[0] == 1);
++    CHECK(!pool.cold_drained(1u));
++
++    // Destroying A retires A's cold fence events and removes A's slot,
++    // but must preserve C's dirty flag so slot reclamation stays blocked.
++    int cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_a, &cold_ret) == 0);
++    CHECK(cold_ret == 2); // s_a recorded twice while first event was still pending (double-buffered)
++    rt.destroy_stream(&s_a);
++    CHECK(pool.find_cold_fence(0, &s_a) < 0);
++    CHECK(pool.cold_fence_count[0] == 0);
++    CHECK(pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_stream_dirty_count[0] == 1);
++    CHECK(pool.has_cold_dirty_stream(0, &s_c));
++    CHECK(!pool.cold_drained(1u));
++
++    // Once C itself completes and is retired, drain opens without inflating retired_cold.
++    cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_c, &cold_ret) == 0);
++    CHECK(cold_ret == 0); // pure dirty-owner sync/clear must not inflate retired_cold event count
++    rt.destroy_stream(&s_c);
++    CHECK(!pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_stream_dirty_count[0] == 0);
++    CHECK(!pool.cold_stream_dirty_overflow[0]);
++    CHECK(pool.cold_drained(1u));
++
++    // Multi-stream dirty {C2, D} recovery path 1 (per-stream completion, NO pending overwrite):
++    // C2 re-records (pending), then D re-records (pending); dirty clears, drained stays false.
++    mock_stream s_c2; s_c2.id = 817;
++    mock_stream s_d;  s_d.id  = 818;
++    pool.mark_cold_dirty(0, &s_c2);
++    pool.mark_cold_dirty(0, &s_d);
++    pool.mark_cold_dirty(0, &s_c2); // duplicate mark must not grow set
++    CHECK(pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_stream_dirty_count[0] == 2);
++    CHECK(!pool.cold_stream_dirty_overflow[0]);
++    CHECK(pool.record_cold(0, &s_c2)); // C2 pending
++    CHECK(pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_stream_dirty_count[0] == 1);
++    CHECK(!pool.has_cold_dirty_stream(0, &s_c2));
++    CHECK(pool.has_cold_dirty_stream(0, &s_d));
++    CHECK(!pool.cold_drained(1u));
++    CHECK(pool.record_cold(0, &s_d));  // D pending (separate slot, must NOT overwrite C2)
++    CHECK(rt.pending_overwrites == 0);
++    CHECK(!pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_stream_dirty_count[0] == 0);
++    CHECK(pool.cold_fence_count[0] == 2);
++    CHECK(!pool.cold_drained(1u));
++    // Subcase 1: complete D ONLY while C2 is still pending -> drain MUST stay blocked.
++    rt.complete_stream(&s_d);
++    CHECK(!pool.cold_drained(1u));
++    // Now complete C2 -> drain recovers cleanly.
++    rt.complete_stream(&s_c2);
++    CHECK(pool.cold_drained(1u));
++
++    // Subcase 2: {C2, D} both re-recorded pending, retire & destroy D ONLY while C2 stays pending.
++    pool.mark_cold_dirty(0, &s_c2);
++    pool.mark_cold_dirty(0, &s_d);
++    CHECK(pool.record_cold(0, &s_c2));
++    CHECK(pool.record_cold(0, &s_d));
++    CHECK(rt.pending_overwrites == 0);
++    CHECK(!pool.cold_stream_dirty[0]);
++    CHECK(!pool.cold_drained(1u));
++    cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_d, &cold_ret) == 0);
++    CHECK(cold_ret == 1);
++    rt.destroy_stream(&s_d);
++    CHECK(pool.find_cold_fence(0, &s_d) < 0);
++    CHECK(pool.find_cold_fence(0, &s_c2) >= 0);
++    CHECK(!pool.cold_drained(1u)); // C2 still pending!
++    rt.complete_stream(&s_c2);
++    CHECK(pool.cold_drained(1u));
++    cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_c2, &cold_ret) == 0);
++    CHECK(cold_ret == 1);
++    rt.destroy_stream(&s_c2);
++    CHECK(pool.cold_fence_count[0] == 0);
++    CHECK(pool.cold_drained(1u));
++
++    // Same-stream double-buffer + 3rd-record oldest-sync fallback (zero pending overwrites).
++    rt.reuse_stream(&s_c2, 819);
++    CHECK(pool.record_cold(0, &s_c2)); // ev[0] pending
++    CHECK(pool.record_cold(0, &s_c2)); // ev[1] pending
++    const int syncs_before_3rd = rt.sync_calls;
++    CHECK(pool.record_cold(0, &s_c2)); // syncs oldest ev[0], re-records ev[0]
++    CHECK(rt.sync_calls == syncs_before_3rd + 1);
++    CHECK(rt.pending_overwrites == 0);
++    rt.complete_stream(&s_c2);
++    CHECK(pool.cold_drained(1u));
++    cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_c2, &cold_ret) == 0);
++    CHECK(cold_ret == 2);
++    rt.destroy_stream(&s_c2);
++
++    // Multi-stream dirty {C3, D3} recovery path 2: retiring C3 then D3 sequentially.
++    mock_stream s_c3; s_c3.id = 822;
++    mock_stream s_d3; s_d3.id = 823;
++    pool.mark_cold_dirty(0, &s_c3);
++    pool.mark_cold_dirty(0, &s_d3);
++    CHECK(pool.cold_stream_dirty_count[0] == 2);
++    cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_c3, &cold_ret) == 0);
++    CHECK(cold_ret == 0);
++    rt.destroy_stream(&s_c3);
++    CHECK(pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_stream_dirty_count[0] == 1);
++    CHECK(pool.has_cold_dirty_stream(0, &s_d3));
++    CHECK(!pool.cold_drained(1u));
++    cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_d3, &cold_ret) == 0);
++    CHECK(cold_ret == 0);
++    rt.destroy_stream(&s_d3);
++    CHECK(pool.cold_fence_count[0] == 0);
++    CHECK(!pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_stream_dirty_count[0] == 0);
++    CHECK(!pool.cold_stream_dirty_overflow[0]);
++    CHECK(pool.cold_drained(1u));
++
++    // > MAX_COLD_DIRTY_STREAMS distinct active fence streams (FIFO sync fallback, no overwrite).
++    mock_stream fence_streams[mock_host_pool::MAX_COLD_DIRTY_STREAMS + 1];
++    for (int i = 0; i < mock_host_pool::MAX_COLD_DIRTY_STREAMS; ++i) {
++        fence_streams[i].id = 860 + i;
++        CHECK(pool.record_cold(0, &fence_streams[i]));
++    }
++    CHECK(pool.cold_fence_count[0] == mock_host_pool::MAX_COLD_DIRTY_STREAMS);
++    const int syncs_before_evict = rt.sync_calls;
++    fence_streams[mock_host_pool::MAX_COLD_DIRTY_STREAMS].id = 870;
++    CHECK(pool.record_cold(0, &fence_streams[mock_host_pool::MAX_COLD_DIRTY_STREAMS]));
++    CHECK(rt.sync_calls >= syncs_before_evict + 1);
++    CHECK(rt.pending_overwrites == 0);
++    CHECK(pool.cold_fence_count[0] == mock_host_pool::MAX_COLD_DIRTY_STREAMS);
++    CHECK(pool.find_cold_fence(0, &fence_streams[0]) < 0);
++    CHECK(pool.find_cold_fence(0, &fence_streams[mock_host_pool::MAX_COLD_DIRTY_STREAMS]) >= 0);
++    // Clean up all fence streams (stream 0 already had its event destroyed on eviction).
++    for (int i = 0; i < mock_host_pool::MAX_COLD_DIRTY_STREAMS + 1; ++i) {
++        cold_ret = 0;
++        (void) pool.retire_stream(0, &fence_streams[i], &cold_ret);
++        rt.destroy_stream(&fence_streams[i]);
++    }
++    CHECK(pool.cold_fence_count[0] == 0);
++    CHECK(pool.cold_drained(1u));
++
++    // Overflow safety: > MAX_COLD_DIRTY_STREAMS keeps dirty=true until full clear.
++    mock_stream extra_streams[mock_host_pool::MAX_COLD_DIRTY_STREAMS + 1];
++    for (int i = 0; i < mock_host_pool::MAX_COLD_DIRTY_STREAMS + 1; ++i) {
++        extra_streams[i].id = 840 + i;
++        pool.mark_cold_dirty(0, &extra_streams[i]);
++    }
++    CHECK(pool.cold_stream_dirty_count[0] == mock_host_pool::MAX_COLD_DIRTY_STREAMS);
++    CHECK(pool.cold_stream_dirty_overflow[0]);
++    CHECK(pool.cold_stream_dirty[0]);
++    for (int i = 0; i < mock_host_pool::MAX_COLD_DIRTY_STREAMS + 1; ++i) {
++        pool.clear_cold_dirty_stream(0, &extra_streams[i]);
++    }
++    CHECK(pool.cold_stream_dirty_count[0] == 0);
++    CHECK(pool.cold_stream_dirty_overflow[0]);
++    CHECK(pool.cold_stream_dirty[0]);
++    CHECK(!pool.cold_drained(1u));
++    pool.clear_all_cold_dirty(0);
++    CHECK(!pool.cold_stream_dirty_overflow[0]);
++    CHECK(!pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_drained(1u));
++
++    // Explicit nullptr overflow safety: mark_cold_dirty(0, nullptr) latches overflow and blocks
++    // drain even after clearing non-null streams; only clear_all_cold_dirty clears it.
++    mock_stream s_nonnull; s_nonnull.id = 880;
++    pool.mark_cold_dirty(0, &s_nonnull);
++    pool.mark_cold_dirty(0, nullptr);
++    CHECK(pool.cold_stream_dirty_overflow[0]);
++    CHECK(pool.cold_stream_dirty[0]);
++    CHECK(!pool.cold_drained(1u));
++    pool.clear_cold_dirty_stream(0, &s_nonnull);
++    CHECK(pool.cold_stream_dirty_count[0] == 0);
++    CHECK(pool.cold_stream_dirty_overflow[0]);
++    CHECK(pool.cold_stream_dirty[0]);
++    CHECK(!pool.cold_drained(1u));
++    pool.clear_all_cold_dirty(0);
++    CHECK(!pool.cold_stream_dirty_overflow[0]);
++    CHECK(!pool.cold_stream_dirty[0]);
++    CHECK(pool.cold_drained(1u));
++
++    CHECK(rt.pending_overwrites == 0);
++    CHECK(rt.faults == 0);
++}
++
++static void test_fixed_peer_multistream_slot_fence() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_host_pool pool;
++    pool.sink_dev_mask = (1u << 0) | (1u << 1);
++    mock_stream s_c2; s_c2.id = 885;
++    mock_stream s_d;  s_d.id  = 886;
++
++    // Peer device 1 has two active fence streams {C2, D}.
++    CHECK(pool.record_cold(1, &s_c2));
++    CHECK(pool.record_cold(1, &s_d));
++    CHECK(pool.cold_fence_count[1] == 2);
++
++    // Device 0 fences peer cold streams onto slot 0 via production helper logic.
++    // Must NOT write slot_ev[0, 1] twice; must record each stream in cold_fences[1] and latch
++    // slot_need_cold_drain[0] |= (1u << 1).
++    CHECK(pool.fence_cold_streams_on_slot(/*s=*/0, /*skip_dev=*/0));
++    CHECK(rt.pending_overwrites == 0);
++    CHECK(pool.slot_ev[0 * 4 + 1].ev == nullptr);
++    CHECK((pool.slot_need_cold_drain[0] & (1u << 1)) != 0u);
++    CHECK(!pool.slot_drained(0));
++
++    // Completing ONLY D while C2 stays pending MUST keep slot_drained(0) == false.
++    rt.complete_stream(&s_d);
++    CHECK(!pool.slot_drained(0));
++    // Completing C2 releases slot_drained(0).
++    rt.complete_stream(&s_c2);
++    CHECK(pool.slot_drained(0));
++
++    // Subcase 2: both re-fenced pending, retire & destroy ONLY D while C2 stays pending.
++    CHECK(pool.fence_cold_streams_on_slot(/*s=*/0, /*skip_dev=*/0));
++    CHECK(rt.pending_overwrites == 0);
++    CHECK(!pool.slot_drained(0));
++    int cold_ret = 0;
++    CHECK(pool.retire_stream(1, &s_d, &cold_ret) == 0);
++    CHECK(cold_ret == 2); // s_d double-buffered ev[0] & ev[1] both pending
++    rt.destroy_stream(&s_d);
++    CHECK(!pool.slot_drained(0)); // C2 still pending!
++    rt.complete_stream(&s_c2);
++    CHECK(pool.slot_drained(0));
++
++    // Subcase 3: single-stream peer fast path when slot_ev[0, 1] is drained -> records slot_ev cleanly.
++    pool.slot_need_cold_drain[0] = 0u; // slot recycled to state 0
++    CHECK(pool.fence_cold_streams_on_slot(/*s=*/0, /*skip_dev=*/0));
++    CHECK(rt.pending_overwrites == 0);
++    CHECK(pool.slot_ev[0 * 4 + 1].owns(&s_c2));
++    CHECK(pool.slot_need_cold_drain[0] == 0u);
++    CHECK(!pool.slot_drained(0));
++
++    // Subcase 4: single-stream peer when slot_ev[0, 1] is ALREADY pending on another stream S_other:
++    // must NOT overwrite pending slot_ev[0, 1], must latch slot_need_cold_drain[0] |= (1u << 1).
++    mock_stream s_other; s_other.id = 887;
++    rt.complete_stream(&s_c2);
++    CHECK(pool.record_slot(0, 1, &s_other)); // slot_ev[0, 1] pending on s_other
++    CHECK(pool.fence_cold_streams_on_slot(/*s=*/0, /*skip_dev=*/0));
++    CHECK(rt.pending_overwrites == 0);
++    CHECK(pool.slot_ev[0 * 4 + 1].owns(&s_other));
++    CHECK((pool.slot_need_cold_drain[0] & (1u << 1)) != 0u);
++    CHECK(!pool.slot_drained(0));
++    rt.complete_stream(&s_c2);
++    CHECK(!pool.slot_drained(0)); // s_other still pending on slot_ev[0, 1]
++    rt.complete_stream(&s_other);
++    CHECK(pool.slot_drained(0));
++
++    // Clean up all streams and events.
++    cold_ret = 0;
++    CHECK(pool.retire_stream(1, &s_other, &cold_ret) == 1);
++    rt.destroy_stream(&s_other);
++    cold_ret = 0;
++    CHECK(pool.retire_stream(1, &s_c2, &cold_ret) == 0);
++    rt.destroy_stream(&s_c2);
++    CHECK(rt.live_events() == 0);
++    CHECK(rt.pending_overwrites == 0);
++    CHECK(rt.faults == 0);
++}
++
++static void test_fixed_cold_record_fail_no_leak() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_host_pool pool;
++    mock_stream s_other; s_other.id = 890;
++    mock_stream s_dirty; s_dirty.id = 891;
++    mock_stream s_fail;  s_fail.id  = 892;
++
++    // Surviving stream holds a live pending cold fence; another stream is dirty; overflow latched.
++    CHECK(pool.record_cold(0, &s_other));
++    pool.mark_cold_dirty(0, &s_dirty);
++    pool.mark_cold_dirty(0, nullptr); // latch overflow too
++
++    // Case 1: first cold record on s_fail allocates handle in ensure() then fails record().
++    rt.fail_next_record = true;
++    CHECK(!pool.record_cold(0, &s_fail));
++    const int fail_idx = pool.find_cold_fence(0, &s_fail);
++    CHECK(fail_idx >= 0);
++    CHECK(pool.cold_fences[0][fail_idx].ev[0].ev != nullptr);
++    CHECK(!pool.cold_fences[0][fail_idx].ev[0].recorded);
++    CHECK(pool.has_cold_dirty_stream(0, &s_fail));
++    CHECK(rt.live_events() == 2); // s_other ev[0] + orphan s_fail ev[0]
++
++    // Retiring s_fail must destroy the orphan handle without inflating retired_cold,
++    // while keeping s_other's fence, s_dirty's dirty mark, and overflow intact.
++    int cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_fail, &cold_ret) == 0);
++    CHECK(cold_ret == 0);
++    rt.destroy_stream(&s_fail);
++    CHECK(pool.find_cold_fence(0, &s_fail) < 0);
++    CHECK(!pool.has_cold_dirty_stream(0, &s_fail));
++    CHECK(pool.find_cold_fence(0, &s_other) >= 0);
++    CHECK(pool.has_cold_dirty_stream(0, &s_dirty));
++    CHECK(pool.cold_stream_dirty_overflow[0]);
++    CHECK(pool.cold_stream_dirty[0]);
++    CHECK(rt.live_events() == 1); // only s_other's live event remains
++
++    // Case 2: both slots pending, oldest synced (recorded=false), then record() fails on reuse.
++    mock_stream s_fail2; s_fail2.id = 893;
++    CHECK(pool.record_cold(0, &s_fail2)); // ev[0] pending
++    CHECK(pool.record_cold(0, &s_fail2)); // ev[1] pending
++    rt.fail_next_record = true;
++    CHECK(!pool.record_cold(0, &s_fail2)); // syncs ev[0] (recorded=false), then record fails
++    const int fail2_idx = pool.find_cold_fence(0, &s_fail2);
++    CHECK(fail2_idx >= 0);
++    CHECK(pool.cold_fences[0][fail2_idx].ev[0].ev != nullptr);
++    CHECK(!pool.cold_fences[0][fail2_idx].ev[0].recorded);
++    CHECK(pool.cold_fences[0][fail2_idx].ev[1].owns(&s_fail2));
++    cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_fail2, &cold_ret) == 0);
++    CHECK(cold_ret == 1); // only ev[1] was recorded & retired; orphan ev[0] destroyed silently
++    rt.destroy_stream(&s_fail2);
++    CHECK(pool.find_cold_fence(0, &s_fail2) < 0);
++    CHECK(pool.has_cold_dirty_stream(0, &s_dirty));
++    CHECK(pool.cold_stream_dirty_overflow[0]);
++    CHECK(rt.live_events() == 1); // only s_other remains
++
++    // Clean up remaining streams.
++    cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_dirty, &cold_ret) == 0);
++    CHECK(cold_ret == 0);
++    rt.destroy_stream(&s_dirty);
++    CHECK(pool.cold_stream_dirty_overflow[0]);
++    cold_ret = 0;
++    CHECK(pool.retire_stream(0, &s_other, &cold_ret) == 0);
++    CHECK(cold_ret == 1);
++    rt.destroy_stream(&s_other);
++    pool.clear_all_cold_dirty(0);
++    CHECK(rt.live_events() == 0);
++    CHECK(rt.destroy_calls == rt.create_calls);
++    CHECK(rt.faults == 0);
++}
++
++struct mock_sink_post_slot {
++    uint64_t          epoch = 0;
++    mock_stream_event ev;
++    bool              valid = false;
++};
++
++struct mock_sink_stream_state {
++    mock_stream *       stream = nullptr;
++    bool                dirty  = false;
++    mock_sink_post_slot ring[2];
++};
++
++struct mock_sink_dev_state {
++    uint64_t               epoch           = 0;
++    uint64_t               completed_epoch = 0;
++    bool                   had_stream_sync = false;
++    bool                   dirty           = false;
++    int                    n_streams       = 0;
++    mock_sink_stream_state streams[4];
++
++    void add_stream(mock_stream * st) {
++        streams[n_streams].stream = st;
++        streams[n_streams].dirty  = false;
++        had_stream_sync = false;
++        ++n_streams;
++    }
++
++    int retire_stream(mock_stream * st) {
++        int retired = 0;
++        for (int s = 0; s < n_streams; ) {
++            mock_sink_stream_state & ss = streams[s];
++            for (int k = 0; k < 2; ++k) {
++                if (ss.ring[k].ev.retire(st)) {
++                    ss.ring[k].valid = false;
++                    ss.ring[k].epoch = 0;
++                    ++retired;
++                }
++            }
++            if (ss.stream == st) {
++                ss.dirty = false;
++                for (int m = s + 1; m < n_streams; ++m) {
++                    streams[m - 1] = streams[m];
++                }
++                --n_streams;
++                streams[n_streams] = mock_sink_stream_state{};
++                if (n_streams == 0 && !dirty) {
++                    if (completed_epoch < epoch) {
++                        completed_epoch = epoch;
++                    }
++                    had_stream_sync = true;
++                }
++            } else {
++                ++s;
++            }
++        }
++        return retired;
++    }
++
++    bool drained_past(uint64_t evict_epoch) const {
++        if (n_streams == 0 && had_stream_sync && !dirty && completed_epoch >= evict_epoch) {
++            return true;
++        }
++        if (dirty || epoch <= evict_epoch || n_streams <= 0) {
++            return false;
++        }
++        for (int s = 0; s < n_streams; ++s) {
++            if (streams[s].dirty) { return false; }
++            bool ok = false;
++            for (int k = 0; k < 2; ++k) {
++                if (streams[s].ring[k].valid && streams[s].ring[k].epoch > evict_epoch &&
++                    streams[s].ring[k].ev.ev != nullptr && streams[s].ring[k].ev.recorded &&
++                    streams[s].ring[k].ev.query()) {
++                    ok = true;
++                    break;
++                }
++            }
++            if (!ok) { return false; }
++        }
++        return true;
++    }
++};
++
++static void test_fixed_sink_post_compute_ring() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_sink_dev_state st;
++    mock_stream s_a; s_a.id = 820;
++    mock_stream s_c; s_c.id = 821;
++    st.add_stream(&s_a);
++    st.add_stream(&s_c);
++
++    // Partial evicted at epoch 5; both s_a and s_c record post-compute events at epoch 6.
++    st.epoch = 5;
++    const uint64_t evict_epoch = st.epoch;
++    st.epoch = 6;
++    CHECK(st.streams[0].ring[0].ev.ensure() && st.streams[0].ring[0].ev.record(&s_a));
++    st.streams[0].ring[0].epoch = 6;
++    st.streams[0].ring[0].valid = true;
++    CHECK(st.streams[1].ring[0].ev.ensure() && st.streams[1].ring[0].ev.record(&s_c));
++    st.streams[1].ring[0].epoch = 6;
++    st.streams[1].ring[0].valid = true;
++    rt.complete_all();
++
++    // Destroy s_a: only s_a's ring event is retired and removed; s_c stays intact and gates drain.
++    CHECK(st.retire_stream(&s_a) == 1);
++    rt.destroy_stream(&s_a);
++    CHECK(st.n_streams == 1);
++    CHECK(!st.had_stream_sync);
++    CHECK(st.streams[0].stream == &s_c);
++    CHECK(st.streams[0].ring[0].ev.owns(&s_c));
++    CHECK(st.drained_past(evict_epoch));
++
++    // Destroy last stream s_c: ring event retired, completed_epoch advances, drained_past stays true.
++    CHECK(st.retire_stream(&s_c) == 1);
++    rt.destroy_stream(&s_c);
++    CHECK(st.n_streams == 0);
++    CHECK(st.had_stream_sync);
++    CHECK(st.completed_epoch == 6);
++    CHECK(st.drained_past(evict_epoch));
++    CHECK(rt.faults == 0);
++}
++
++struct mock_split_cold_slot {
++    mock_stream_event ev[4];
++    bool              reading = false;
++    bool              held    = false;
++
++    bool drained() const {
++        if (reading || held) { return false; }
++        for (int d = 0; d < 4; ++d) {
++            if (ev[d].ev == nullptr || !ev[d].recorded) { continue; }
++            if (!ev[d].query()) { return false; }
++        }
++        return true;
++    }
++};
++
++static void test_fixed_default_stream_record_is_valid() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    // CUDA/HIP default stream is nullptr (0). Recording a pool slot event on the default stream
++    // must succeed (so pool_slot_record_locked never drops the drain guard), while owns/retire
++    // must never treat nullptr as a destroyable backend-context stream.
++    mock_stream_event ev;
++    CHECK(ev.ensure());
++    CHECK(ev.record(nullptr));
++    CHECK(ev.recorded);
++    CHECK(!ev.owns(nullptr));
++    CHECK(!ev.retire(nullptr));
++    CHECK(ev.ev != nullptr);
++    CHECK(rt.record_calls == 1);
++    CHECK(rt.destroy_calls == 0);
++    rt.complete_all();
++    CHECK(ev.query());
++    CHECK(ev.destroy_now());
++    CHECK(rt.destroy_calls == 1);
++    CHECK(rt.faults == 0);
++}
++
++static void test_fixed_split_cold_ring() {
++    mock_runtime rt;
++    g_mock = &rt;
++
++    mock_split_cold_slot sc;
++    mock_stream s_a; s_a.id = 830;
++    mock_stream s_c; s_c.id = 831;
++    CHECK(sc.ev[0].ensure() && sc.ev[0].record(&s_a));
++    CHECK(sc.ev[1].ensure() && sc.ev[1].record(&s_c));
++    rt.complete_all();
++
++    CHECK(sc.ev[0].retire(&s_a));
++    rt.destroy_stream(&s_a);
++    CHECK(sc.ev[0].ev == nullptr);
++    CHECK(sc.ev[1].owns(&s_c));
++
++    const int q_before = rt.query_calls;
++    CHECK(sc.drained());
++    CHECK(rt.query_calls == q_before + 1); // only s_c queried, never retired s_a
++
++    rt.reuse_stream(&s_a, 832);
++    CHECK(sc.ev[0].ensure() && sc.ev[0].record(&s_a));
++    CHECK(sc.ev[0].retire(&s_a));
++    rt.destroy_stream(&s_a);
++    CHECK(sc.ev[1].retire(&s_c));
++    rt.destroy_stream(&s_c);
++    CHECK(rt.faults == 0);
++}
++
++static int run_legacy_span_mode() {
++    mock_runtime rt;
++    g_mock = &rt;
++    mock_stream s1; s1.id = 901;
++    mock_span_buf b;
++    CHECK(mock_span_record(b, /*phys=*/1, &s1));
++    rt.complete_all();
++    rt.destroy_stream(&s1, /*enforce_no_live_event=*/false);
++    const bool ok = mock_span_poll_drained(b);
++    std::printf("LEGACY SPAN: query_ok=%d fault=%s\n", ok ? 1 : 0, rt.last_fault.c_str());
++    return ok ? 0 : 1;
++}
++
++static int run_legacy_pool_slot_mode() {
++    mock_runtime rt;
++    g_mock = &rt;
++    mock_stream s1; s1.id = 902;
++    mock_host_pool pool;
++    CHECK(pool.record_slot(0, 0, &s1));
++    rt.complete_all();
++    rt.destroy_stream(&s1, /*enforce_no_live_event=*/false);
++    const bool ok = pool.slot_drained(0);
++    std::printf("LEGACY POOL_SLOT: query_ok=%d fault=%s\n", ok ? 1 : 0, rt.last_fault.c_str());
++    return ok ? 0 : 1;
++}
++
++static int run_legacy_cold_stream_mode() {
++    mock_runtime rt;
++    g_mock = &rt;
++    mock_stream s1; s1.id = 903;
++    mock_host_pool pool;
++    CHECK(pool.record_cold(0, &s1));
++    rt.complete_all();
++    rt.destroy_stream(&s1, /*enforce_no_live_event=*/false);
++    const bool ok = pool.cold_drained(1u);
++    std::printf("LEGACY COLD_STREAM: query_ok=%d fault=%s\n", ok ? 1 : 0, rt.last_fault.c_str());
++    return ok ? 0 : 1;
++}
++
++static int run_legacy_sink_post_mode() {
++    mock_runtime rt;
++    g_mock = &rt;
++    mock_stream s1; s1.id = 904;
++    mock_sink_dev_state st;
++    st.add_stream(&s1);
++    st.epoch = 2;
++    CHECK(st.streams[0].ring[0].ev.ensure() && st.streams[0].ring[0].ev.record(&s1));
++    st.streams[0].ring[0].epoch = 2;
++    st.streams[0].ring[0].valid = true;
++    rt.complete_all();
++    rt.destroy_stream(&s1, /*enforce_no_live_event=*/false);
++    const bool ok = st.drained_past(1);
++    std::printf("LEGACY SINK_POST: query_ok=%d fault=%s\n", ok ? 1 : 0, rt.last_fault.c_str());
++    return ok ? 0 : 1;
++}
++
++static int run_legacy_split_cold_mode() {
++    mock_runtime rt;
++    g_mock = &rt;
++    mock_stream s1; s1.id = 905;
++    mock_split_cold_slot sc;
++    CHECK(sc.ev[0].ensure() && sc.ev[0].record(&s1));
++    rt.complete_all();
++    rt.destroy_stream(&s1, /*enforce_no_live_event=*/false);
++    const bool ok = sc.drained();
++    std::printf("LEGACY SPLIT_COLD: query_ok=%d fault=%s\n", ok ? 1 : 0, rt.last_fault.c_str());
++    return ok ? 0 : 1;
++}
++
++static int run_legacy_cold_dirty_cross_stream_mode() {
++    mock_runtime rt;
++    g_mock = &rt;
++    mock_host_pool pool;
++    mock_stream s_a; s_a.id = 906;
++    mock_stream s_c; s_c.id = 907;
++    CHECK(pool.record_cold(0, &s_a));
++    pool.mark_cold_dirty(0, &s_c);
++    int cold_ret = 0;
++    // Legacy behavior clears cold_stream_dirty[0] whenever cold_stream[0] == s_a is retired.
++    (void) pool.retire_stream(0, &s_a, &cold_ret, /*legacy_clear_any_dirty=*/true);
++    const bool wrongly_drained = pool.cold_drained(1u);
++    std::printf("LEGACY COLD_DIRTY_CROSS_STREAM: wrongly_drained=%d dirty=%d\n",
++                wrongly_drained ? 1 : 0, pool.cold_stream_dirty[0] ? 1 : 0);
++    return wrongly_drained ? 1 : 0;
++}
++
++static int run_legacy_cold_dirty_multi_stuck_mode() {
++    // Models Stage 7's single-bool multi-stream dirty tracking: once two streams mark dirty,
++    // specific ownership is permanently discarded, so completing BOTH streams via fence record
++    // and stream retirement leaves cold_stream_dirty stuck true and wedges drain.
++    bool dirty = false;
++    mock_stream * dirty_stream = nullptr;
++    bool dirty_multi = false;
++    auto mark = [&](mock_stream * st) {
++        if (!dirty) {
++            dirty = true;
++            dirty_stream = st;
++            dirty_multi = (st == nullptr);
++        } else if (dirty_stream != st) {
++            dirty_multi = true;
++            dirty_stream = nullptr;
++        }
++    };
++    auto clear_if_owned = [&](mock_stream * st) {
++        if (!dirty || (!dirty_multi && dirty_stream == st)) {
++            dirty = false;
++            dirty_stream = nullptr;
++            dirty_multi = false;
++        }
++    };
++
++    mock_stream s_c2; s_c2.id = 908;
++    mock_stream s_d;  s_d.id  = 909;
++    mark(&s_c2);
++    mark(&s_d);
++    // Both streams finish via fence record AND retirement.
++    clear_if_owned(&s_c2);
++    clear_if_owned(&s_d);
++    clear_if_owned(&s_c2);
++    clear_if_owned(&s_d);
++    const bool drained = !dirty;
++    std::printf("LEGACY COLD_DIRTY_MULTI_STUCK: stuck_dirty=%d dirty_multi=%d drained=%d\n",
++                dirty ? 1 : 0, dirty_multi ? 1 : 0, drained ? 1 : 0);
++    return drained ? 0 : 1;
++}
++
++static int run_legacy_cold_fence_cross_overwrite_mode() {
++    // Models Stage 9's single cold_stream_ev[dev]: when {C2, D} are both dirty, re-recording D
++    // overwrites C2's still-pending event, losing C2's completion credential. Once D completes
++    // or is retired while C2 is still pending, cold_drained wrongly returns true.
++    mock_runtime rt;
++    g_mock = &rt;
++    mock_stream_event legacy_ev;
++    mock_stream s_c2; s_c2.id = 910;
++    mock_stream s_d;  s_d.id  = 911;
++    CHECK(legacy_ev.ensure());
++    CHECK(legacy_ev.record(&s_c2)); // C2 pending
++    CHECK(legacy_ev.record(&s_d));  // overwrites C2's pending event!
++    const bool overwrote = (rt.pending_overwrites > 0);
++    rt.complete_stream(&s_d);       // C2 is NOT completed!
++    const bool wrongly_drained_on_complete = (legacy_ev.ev == nullptr || !legacy_ev.recorded || legacy_ev.query());
++
++    mock_stream_event legacy_ev2;
++    mock_stream s_c2b; s_c2b.id = 912;
++    mock_stream s_db;  s_db.id  = 913;
++    CHECK(legacy_ev2.ensure());
++    CHECK(legacy_ev2.record(&s_c2b)); // C2b pending
++    CHECK(legacy_ev2.record(&s_db));  // overwrites C2b's pending event!
++    CHECK(legacy_ev2.retire(&s_db));  // D retired while C2b still pending
++    const bool wrongly_drained_on_retire = (legacy_ev2.ev == nullptr || !legacy_ev2.recorded);
++    std::printf("LEGACY COLD_FENCE_CROSS_OVERWRITE: pending_overwrites=%d wrongly_drained_complete=%d wrongly_drained_retire=%d\n",
++                rt.pending_overwrites, wrongly_drained_on_complete ? 1 : 0, wrongly_drained_on_retire ? 1 : 0);
++    return (overwrote && wrongly_drained_on_complete && wrongly_drained_on_retire) ? 1 : 0;
++}
++
++static int run_legacy_peer_slot_fence_overwrite_mode() {
++    // Models Stage 11's pool_fence_cold_streams_on_slot_locked loop that wrote the same
++    // slot_ev[s, d] for both peer streams {C2, D} without slot_need_cold_drain.
++    mock_runtime rt;
++    g_mock = &rt;
++    mock_host_pool pool;
++    mock_stream s_c2; s_c2.id = 914;
++    mock_stream s_d;  s_d.id  = 915;
++    CHECK(pool.record_slot(0, 1, &s_c2)); // C2 pending in slot_ev[0, 1]
++    CHECK(pool.record_slot(0, 1, &s_d));  // D overwrites pending slot_ev[0, 1]!
++    const bool overwrote = (rt.pending_overwrites > 0);
++    rt.complete_stream(&s_d);             // C2 is NOT completed!
++    const bool wrongly_drained = pool.slot_drained(0);
++    std::printf("LEGACY PEER_SLOT_FENCE_OVERWRITE: pending_overwrites=%d wrongly_drained=%d\n",
++                rt.pending_overwrites, wrongly_drained ? 1 : 0);
++    return (overwrote && wrongly_drained) ? 1 : 0;
++}
++
++int main(int argc, char ** argv) {
++    for (int i = 1; i < argc; ++i) {
++        if (std::strcmp(argv[i], "--legacy") == 0) {
++            return run_legacy_mode();
++        }
++        if (std::strcmp(argv[i], "--legacy-bounce-shared") == 0) {
++            return run_legacy_bounce_mode(true);
++        }
++        if (std::strcmp(argv[i], "--legacy-bounce-table") == 0) {
++            return run_legacy_bounce_mode(false);
++        }
++        if (std::strcmp(argv[i], "--legacy-span") == 0) {
++            return run_legacy_span_mode();
++        }
++        if (std::strcmp(argv[i], "--legacy-pool-slot") == 0) {
++            return run_legacy_pool_slot_mode();
++        }
++        if (std::strcmp(argv[i], "--legacy-cold-stream") == 0) {
++            return run_legacy_cold_stream_mode();
++        }
++        if (std::strcmp(argv[i], "--legacy-cold-dirty-cross-stream") == 0) {
++            return run_legacy_cold_dirty_cross_stream_mode();
++        }
++        if (std::strcmp(argv[i], "--legacy-cold-dirty-multi-stuck") == 0) {
++            return run_legacy_cold_dirty_multi_stuck_mode();
++        }
++        if (std::strcmp(argv[i], "--legacy-cold-fence-cross-overwrite") == 0) {
++            return run_legacy_cold_fence_cross_overwrite_mode();
++        }
++        if (std::strcmp(argv[i], "--legacy-peer-slot-fence-overwrite") == 0) {
++            return run_legacy_peer_slot_fence_overwrite_mode();
++        }
++        if (std::strcmp(argv[i], "--legacy-sink-post") == 0) {
++            return run_legacy_sink_post_mode();
++        }
++        if (std::strcmp(argv[i], "--legacy-split-cold") == 0) {
++            return run_legacy_split_cold_mode();
++        }
++    }
++    test_fixed_reuse_after_stream_destroy();
++    test_fixed_query_success_keeps_stream_owner();
++    test_fixed_active_same_device_contexts();
++    test_fixed_double_destroy_is_safe();
++    test_fixed_many_context_cycles();
++    test_fixed_bounce_ring_stream_destroy(true);
++    test_fixed_bounce_ring_stream_destroy(false);
++    test_fixed_span_ring_shared_row0();
++    test_fixed_pool_slot_and_cold_stream();
++    test_fixed_cold_dirty_cross_stream_isolation();
++    test_fixed_peer_multistream_slot_fence();
++    test_fixed_cold_record_fail_no_leak();
++    test_fixed_sink_post_compute_ring();
++    test_fixed_default_stream_record_is_valid();
++    test_fixed_split_cold_ring();
++    test_legacy_raw_event_fails();
++    test_legacy_bounce_ring_stale_query_fails(true);
++    test_legacy_bounce_ring_stale_query_fails(false);
++    std::printf("ALL MOE EVENT LIFETIME TESTS PASSED\n");
++    return 0;
++}
+diff --git a/tests/test-qsa-multistream-strip.cpp b/tests/test-qsa-multistream-strip.cpp
+new file mode 100644
+index 000000000..45a8fb7ac
+--- /dev/null
++++ b/tests/test-qsa-multistream-strip.cpp
+@@ -0,0 +1,798 @@
++// Deterministic CPU-only host unit test for multi-stream QSA query stripping
++// (OPT-NP2-QSA: qwen4exp_query_strip policy, non-contiguous view byte strides,
++// sliced scoring + indexer top-k oracle equivalence, and balanced strip concat).
++//
++// Zero GPU or external library dependencies. Supports --falsify (returns exit
++// code 1 by corrupting non-contiguous stream stride to contiguous s * n_query).
++
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <limits>
++#include <vector>
++
++#include "ggml.h"
++#include "ggml-backend.h"
++#include "ggml-cpu.h"
++#include "ggml-qsa.h"
++
++namespace {
++
++int64_t eval_query_strip(int64_t n_tokens, int64_t n_stream, int64_t env_strip, bool env_multistream) {
++    if (env_strip <= 0) {
++        return n_tokens;
++    }
++    if (n_stream > 1 && !env_multistream) {
++        return n_tokens;
++    }
++    return std::min<int64_t>(n_tokens, env_strip);
++}
++
++struct StridedView2D {
++    const int32_t * data;
++    int64_t ne0;
++    int64_t ne1;
++    size_t  nb0;
++    size_t  nb1;
++
++    int32_t at(int64_t i0, int64_t i1, bool falsify_contig) const {
++        if (falsify_contig) {
++            return data[i0 + i1 * ne0];
++        }
++        const size_t s1 = nb1 / sizeof(int32_t);
++        return data[static_cast<size_t>(i0) + static_cast<size_t>(i1) * s1];
++    }
++};
++
++struct StridedViewAdd {
++    const float * data;
++    int64_t ne0;
++    int64_t ne1;
++    int64_t ne2;
++    int64_t ne3;
++    size_t  nb0;
++    size_t  nb1;
++    size_t  nb2;
++    size_t  nb3;
++
++    float at(int64_t c, int64_t t, int64_t s, int64_t n_stream, bool falsify_contig) const {
++        if (falsify_contig) {
++            return data[static_cast<size_t>(c) + static_cast<size_t>(t + s * ne1) * static_cast<size_t>(ne0)];
++        }
++        const size_t s1 = nb1 / sizeof(float);
++        const size_t ss = (ne2 == 1 && ne3 == n_stream ? nb3 : nb2) / sizeof(float);
++        return data[static_cast<size_t>(c) + static_cast<size_t>(t) * s1 + static_cast<size_t>(s) * ss];
++    }
++};
++
++struct StridedViewQ4D {
++    const float * data;
++    int64_t ne0;
++    int64_t ne1;
++    int64_t ne2;
++    int64_t ne3;
++    size_t  nb0;
++    size_t  nb1;
++    size_t  nb2;
++    size_t  nb3;
++
++    float at(int64_t d, int64_t h, int64_t t, int64_t s, bool falsify_contig) const {
++        if (falsify_contig) {
++            const size_t s1 = static_cast<size_t>(ne0);
++            const size_t s2 = s1 * static_cast<size_t>(ne1);
++            const size_t s3 = s2 * static_cast<size_t>(ne2);
++            return data[static_cast<size_t>(d) + static_cast<size_t>(h) * s1 +
++                        static_cast<size_t>(t) * s2 + static_cast<size_t>(s) * s3];
++        }
++        const char * base = reinterpret_cast<const char *>(data) +
++                            static_cast<size_t>(s) * nb3 +
++                            static_cast<size_t>(t) * nb2 +
++                            static_cast<size_t>(h) * nb1;
++        return reinterpret_cast<const float *>(base)[d];
++    }
++};
++
++struct StridedViewQ3D {
++    const float * data;
++    int64_t ne0;
++    int64_t ne1;
++    int64_t ne2;
++    size_t  nb0;
++    size_t  nb1;
++    size_t  nb2;
++
++    float at(int64_t d, int64_t ht, int64_t s, bool falsify_contig) const {
++        if (falsify_contig) {
++            const size_t s1 = static_cast<size_t>(ne0);
++            const size_t s2 = s1 * static_cast<size_t>(ne1);
++            return data[static_cast<size_t>(d) + static_cast<size_t>(ht) * s1 + static_cast<size_t>(s) * s2];
++        }
++        const char * base = reinterpret_cast<const char *>(data) +
++                            static_cast<size_t>(s) * nb2 +
++                            static_cast<size_t>(ht) * nb1;
++        return reinterpret_cast<const float *>(base)[d];
++    }
++};
++
++struct TopkStrip {
++    int64_t width;
++    int64_t n_query;
++    int64_t n_stream;
++    std::vector<int32_t> data; // [width, n_query, 1, n_stream]
++};
++
++TopkStrip concat_dim1(const TopkStrip & left, const TopkStrip & right) {
++    TopkStrip out;
++    out.width    = left.width;
++    out.n_query  = left.n_query + right.n_query;
++    out.n_stream = left.n_stream;
++    out.data.resize(static_cast<size_t>(out.width * out.n_query * out.n_stream));
++    for (int64_t s = 0; s < out.n_stream; ++s) {
++        const size_t l_off = static_cast<size_t>(s * left.n_query * left.width);
++        const size_t r_off = static_cast<size_t>(s * right.n_query * right.width);
++        const size_t o_off = static_cast<size_t>(s * out.n_query * out.width);
++        const size_t l_cnt = static_cast<size_t>(left.n_query * left.width);
++        const size_t r_cnt = static_cast<size_t>(right.n_query * right.width);
++        std::memcpy(out.data.data() + o_off, left.data.data() + l_off, l_cnt * sizeof(int32_t));
++        std::memcpy(out.data.data() + o_off + l_cnt, right.data.data() + r_off, r_cnt * sizeof(int32_t));
++    }
++    return out;
++}
++
++// Mirrors qwen4exp.cpp balanced-tail strip concatenation along dim 1.
++TopkStrip concat_strips_qwen4exp(std::vector<TopkStrip> strips) {
++    while (strips.size() > 1) {
++        TopkStrip right = std::move(strips.back());
++        strips.pop_back();
++        TopkStrip left = std::move(strips.back());
++        strips.pop_back();
++        strips.push_back(concat_dim1(left, right));
++    }
++    return std::move(strips.front());
++}
++
++uint32_t hash_u32(uint32_t x) {
++    x ^= x >> 16;
++    x *= 0x7feb352dU;
++    x ^= x >> 15;
++    x *= 0x846ca68bU;
++    x ^= x >> 16;
++    return x;
++}
++
++float det_float(uint32_t seed) {
++    const uint32_t h = hash_u32(seed);
++    return (static_cast<float>(h & 0xFFFFU) / 32768.0f) - 1.0f;
++}
++
++bool check_policy() {
++    const int64_t streams[]    = { 1, 2, 3, 4 };
++    const int64_t env_strips[] = { -1, 0, 256, 1024 };
++    const int64_t tokens[]     = { 1, 2, 4, 8, 9, 127, 128, 255, 256, 257, 1023, 1024, 1025, 2050, 3072, 6144 };
++
++    for (int64_t ns : streams) {
++        for (int64_t es : env_strips) {
++            for (int ms_int = 0; ms_int <= 1; ++ms_int) {
++                const bool ms = ms_int != 0;
++                for (int64_t nt : tokens) {
++                    const int64_t got = eval_query_strip(nt, ns, es, ms);
++                    int64_t expected = nt;
++                    if (es > 0 && (ns == 1 || ms)) {
++                        expected = std::min<int64_t>(nt, es);
++                    }
++                    if (got != expected) {
++                        std::fprintf(stderr, "FAIL policy: nt=%lld ns=%lld es=%lld ms=%d got=%lld expected=%lld\n",
++                                (long long) nt, (long long) ns, (long long) es, ms_int,
++                                (long long) got, (long long) expected);
++                        return false;
++                    }
++                    // Decode/verify band (n_tps <= 8) must remain a single strip under default 1024.
++                    if (nt <= 8 && es == 1024 && got != nt) {
++                        std::fprintf(stderr, "FAIL decode band: nt=%lld ns=%lld got=%lld\n",
++                                (long long) nt, (long long) ns, (long long) got);
++                        return false;
++                    }
++                }
++            }
++        }
++    }
++    return true;
++}
++
++// Verify exact byte-offset / view-stride / balanced-concat ordering at real-silicon
++// divisible (3072 / 1024 = 3) and non-divisible (2050 / 1024 = 3, tail 2) dimensions.
++bool check_real_shapes_stride_and_concat(int64_t n_tps, int64_t strip, int64_t n_stream, bool falsify) {
++    const int64_t idx_dim = 4; // compact dim for fast full-range stride check
++    const int64_t n_idx_h = 4;
++    const int64_t width   = 3;
++
++    std::vector<int32_t> q_vis(static_cast<size_t>(n_tps * n_stream));
++    std::vector<int32_t> q_col(static_cast<size_t>(n_tps * n_stream));
++    std::vector<int32_t> blk_tail(static_cast<size_t>(n_tps * n_stream));
++    std::vector<float>   q(static_cast<size_t>(idx_dim * n_idx_h * n_tps * n_stream));
++
++    for (int64_t s = 0; s < n_stream; ++s) {
++        for (int64_t t = 0; t < n_tps; ++t) {
++            const int32_t tag = static_cast<int32_t>((s + 1) * 100000 + t);
++            q_vis[static_cast<size_t>(t + s * n_tps)]    = tag;
++            q_col[static_cast<size_t>(t + s * n_tps)]    = static_cast<int32_t>((s + t) % 3);
++            blk_tail[static_cast<size_t>(t + s * n_tps)] = tag ^ 0x55AA;
++            for (int64_t h = 0; h < n_idx_h; ++h) {
++                for (int64_t d = 0; d < idx_dim; ++d) {
++                    const size_t idx = static_cast<size_t>(((s * n_tps + t) * n_idx_h + h) * idx_dim + d);
++                    q[idx] = static_cast<float>(tag) + static_cast<float>(h * 16 + d) * 0.01f;
++                }
++            }
++        }
++    }
++
++    const size_t q_nb0 = sizeof(float);
++    const size_t q_nb1 = static_cast<size_t>(idx_dim) * q_nb0;
++    const size_t q_nb2 = static_cast<size_t>(n_idx_h) * q_nb1;
++
++    std::vector<TopkStrip> strips;
++    for (int64_t first = 0; first < n_tps; first += strip) {
++        const int64_t n_query = std::min<int64_t>(strip, n_tps - first);
++
++        const StridedView2D qpos_s {
++            q_vis.data() + first, n_query, n_stream, sizeof(int32_t), static_cast<size_t>(n_tps) * sizeof(int32_t)
++        };
++        const StridedView2D qcol_s {
++            q_col.data() + first, n_query, n_stream, sizeof(int32_t), static_cast<size_t>(n_tps) * sizeof(int32_t)
++        };
++        const StridedView2D tail_s {
++            blk_tail.data() + first, n_query, n_stream, sizeof(int32_t), static_cast<size_t>(n_tps) * sizeof(int32_t)
++        };
++        const StridedViewQ4D query_4d {
++            q.data() + static_cast<size_t>(first * n_idx_h * idx_dim),
++            idx_dim, n_idx_h, n_query, n_stream,
++            q_nb0, q_nb1, q_nb2, q_nb2 * static_cast<size_t>(n_tps)
++        };
++        const StridedViewQ3D query_3d {
++            q.data() + static_cast<size_t>(first * n_idx_h * idx_dim),
++            idx_dim, n_idx_h * n_query, n_stream,
++            q_nb0, q_nb1, q_nb2 * static_cast<size_t>(n_tps)
++        };
++
++        TopkStrip tk;
++        tk.width    = width;
++        tk.n_query  = n_query;
++        tk.n_stream = n_stream;
++        tk.data.resize(static_cast<size_t>(width * n_query * n_stream));
++
++        for (int64_t s = 0; s < n_stream; ++s) {
++            for (int64_t t = 0; t < n_query; ++t) {
++                const int64_t full_t = first + t;
++                const int32_t exp_vis  = q_vis[static_cast<size_t>(full_t + s * n_tps)];
++                const int32_t exp_col  = q_col[static_cast<size_t>(full_t + s * n_tps)];
++                const int32_t exp_tail = blk_tail[static_cast<size_t>(full_t + s * n_tps)];
++
++                const int32_t got_vis  = qpos_s.at(t, s, falsify);
++                const int32_t got_col  = qcol_s.at(t, s, falsify);
++                const int32_t got_tail = tail_s.at(t, s, falsify);
++                if (got_vis != exp_vis || got_col != exp_col || got_tail != exp_tail) {
++                    std::fprintf(stderr,
++                            "FAIL stride check (n_tps=%lld strip=%lld ns=%lld first=%lld s=%lld t=%lld): "
++                            "vis %d!=%d col %d!=%d tail %d!=%d\n",
++                            (long long) n_tps, (long long) strip, (long long) n_stream,
++                            (long long) first, (long long) s, (long long) t,
++                            got_vis, exp_vis, got_col, exp_col, got_tail, exp_tail);
++                    return false;
++                }
++
++                // Check both 4D WMMA and 3D non-WMMA query views match the full tensor.
++                const float exp_q0 = q[static_cast<size_t>(((s * n_tps + full_t) * n_idx_h + 2) * idx_dim + 3)];
++                const float got_q4 = query_4d.at(3, 2, t, s, falsify);
++                const float got_q3 = query_3d.at(3, t * n_idx_h + 2, s, falsify);
++                if (std::memcmp(&got_q4, &exp_q0, sizeof(float)) != 0 ||
++                    std::memcmp(&got_q3, &exp_q0, sizeof(float)) != 0) {
++                    std::fprintf(stderr, "FAIL query view stride mismatch at s=%lld t=%lld\n",
++                            (long long) s, (long long) full_t);
++                    return false;
++                }
++
++                const size_t base = static_cast<size_t>((s * n_query + t) * width);
++                tk.data[base + 0] = got_vis;
++                tk.data[base + 1] = got_col;
++                tk.data[base + 2] = got_tail;
++            }
++        }
++        strips.push_back(std::move(tk));
++    }
++
++    const TopkStrip merged = concat_strips_qwen4exp(std::move(strips));
++    if (merged.n_query != n_tps || merged.n_stream != n_stream || merged.width != width) {
++        std::fprintf(stderr, "FAIL concat shape mismatch\n");
++        return false;
++    }
++    for (int64_t s = 0; s < n_stream; ++s) {
++        for (int64_t t = 0; t < n_tps; ++t) {
++            const size_t base = static_cast<size_t>((s * n_tps + t) * width);
++            if (merged.data[base + 0] != q_vis[static_cast<size_t>(t + s * n_tps)] ||
++                merged.data[base + 1] != q_col[static_cast<size_t>(t + s * n_tps)] ||
++                merged.data[base + 2] != blk_tail[static_cast<size_t>(t + s * n_tps)]) {
++                std::fprintf(stderr, "FAIL concat order mismatch at s=%lld t=%lld\n", (long long) s, (long long) t);
++                return false;
++            }
++        }
++    }
++    return true;
++}
++
++// Full end-to-end 0-ULP scoring + top-k oracle comparison between whole-batch
++// and striped multi-stream execution across derived-vis and uploaded-additive paths.
++bool check_end_to_end_oracle(
++        int64_t n_tps, int64_t strip, int64_t n_stream, int64_t n_blocks, int64_t r,
++        int64_t k, bool use_derived_vis, bool add_4d, bool falsify) {
++    const int64_t idx_dim = 16;
++    const int64_t n_idx_h = 4;
++    const int64_t n_kv    = n_blocks * r;
++    const int64_t n_col   = 2;
++
++    std::vector<float>   q(static_cast<size_t>(idx_dim * n_idx_h * n_tps * n_stream));
++    std::vector<float>   pooled(static_cast<size_t>(idx_dim * n_blocks * n_stream));
++    std::vector<int32_t> cell_blk(static_cast<size_t>(n_kv * n_stream));
++    std::vector<int32_t> cell_vis(static_cast<size_t>(n_kv * n_col * n_stream));
++    std::vector<int32_t> q_vis(static_cast<size_t>(n_tps * n_stream));
++    std::vector<int32_t> q_col(static_cast<size_t>(n_tps * n_stream));
++    std::vector<int32_t> blk_idx(static_cast<size_t>(n_blocks * n_stream));
++    std::vector<int32_t> blk_tail(static_cast<size_t>(n_tps * n_stream));
++    std::vector<float>   additive(static_cast<size_t>(n_kv * n_tps * n_stream));
++    std::vector<float>   bias(static_cast<size_t>(n_blocks * n_tps * n_stream));
++
++    for (size_t i = 0; i < q.size(); ++i) {
++        q[i] = det_float(static_cast<uint32_t>(i + 17));
++    }
++    for (size_t i = 0; i < pooled.size(); ++i) {
++        pooled[i] = det_float(static_cast<uint32_t>(i + 100003));
++    }
++    for (int64_t s = 0; s < n_stream; ++s) {
++        for (int64_t c = 0; c < n_kv; ++c) {
++            cell_blk[static_cast<size_t>(c + s * n_kv)] = static_cast<int32_t>(((c / r) + s * 3) % n_blocks);
++            for (int64_t col = 0; col < n_col; ++col) {
++                const int32_t v = ((c + col + s) % 5 == 0) ? -1 : static_cast<int32_t>((c + s * 7) % n_kv);
++                cell_vis[static_cast<size_t>(c + col * n_kv + s * n_kv * n_col)] = v;
++            }
++        }
++        for (int64_t b = 0; b < n_blocks; ++b) {
++            blk_idx[static_cast<size_t>(b + s * n_blocks)] = (b % 7 == 0) ? -1 : static_cast<int32_t>(b * r);
++        }
++        for (int64_t t = 0; t < n_tps; ++t) {
++            // Make streams strictly distinct so contiguous s*n_query corruption always diverges.
++            q_vis[static_cast<size_t>(t + s * n_tps)]    = static_cast<int32_t>(((t * 5 + s * 19) % n_kv));
++            q_col[static_cast<size_t>(t + s * n_tps)]    = static_cast<int32_t>((t + s) % n_col);
++            blk_tail[static_cast<size_t>(t + s * n_tps)] = static_cast<int32_t>(((t + s * 3) % n_blocks) * r);
++            for (int64_t c = 0; c < n_kv; ++c) {
++                const bool vis = ((c + t + s * 11) % 3) != 0;
++                additive[static_cast<size_t>(c + (t + s * n_tps) * n_kv)] = vis ? 0.0f : -std::numeric_limits<float>::infinity();
++            }
++            for (int64_t b = 0; b < n_blocks; ++b) {
++                bias[static_cast<size_t>(b + (t + s * n_tps) * n_blocks)] =
++                        ((b + t + s) % 11 == 0) ? 1e9f : 0.0f;
++            }
++        }
++    }
++
++    auto run_graph = [&](int64_t use_strip, bool apply_falsify) -> std::pair<std::vector<float>, TopkStrip> {
++        const size_t q_nb0 = sizeof(float);
++        const size_t q_nb1 = static_cast<size_t>(idx_dim) * q_nb0;
++        const size_t q_nb2 = static_cast<size_t>(n_idx_h) * q_nb1;
++
++        std::vector<float> full_scores(static_cast<size_t>(n_blocks * n_tps * n_stream), 0.0f);
++        std::vector<TopkStrip> strips;
++
++        for (int64_t first = 0; first < n_tps; first += use_strip) {
++            const int64_t n_query = std::min<int64_t>(use_strip, n_tps - first);
++            const StridedViewQ4D query_v {
++                q.data() + static_cast<size_t>(first * n_idx_h * idx_dim),
++                idx_dim, n_idx_h, n_query, n_stream,
++                q_nb0, q_nb1, q_nb2, q_nb2 * static_cast<size_t>(n_tps)
++            };
++            const StridedViewQ3D q3_v {
++                q.data() + static_cast<size_t>(first * n_idx_h * idx_dim),
++                idx_dim, n_idx_h * n_query, n_stream,
++                q_nb0, q_nb1, q_nb2 * static_cast<size_t>(n_tps)
++            };
++
++            std::vector<float> sc(static_cast<size_t>(n_blocks * n_query * n_stream), 0.0f);
++            for (int64_t s = 0; s < n_stream; ++s) {
++                for (int64_t t = 0; t < n_query; ++t) {
++                    for (int64_t b = 0; b < n_blocks; ++b) {
++                        float sum_4d = 0.0f;
++                        float sum_3d = 0.0f;
++                        for (int64_t h = 0; h < n_idx_h; ++h) {
++                            float dot4 = 0.0f;
++                            float dot3 = 0.0f;
++                            for (int64_t d = 0; d < idx_dim; ++d) {
++                                const float kv = pooled[static_cast<size_t>((s * n_blocks + b) * idx_dim + d)];
++                                dot4 += query_v.at(d, h, t, s, apply_falsify) * kv;
++                                dot3 += q3_v.at(d, t * n_idx_h + h, s, apply_falsify) * kv;
++                            }
++                            sum_4d += (dot4 > 0.0f ? dot4 : 0.0f);
++                            sum_3d += (dot3 > 0.0f ? dot3 : 0.0f);
++                        }
++                        if (!apply_falsify && std::memcmp(&sum_4d, &sum_3d, sizeof(float)) != 0) {
++                            std::fprintf(stderr, "FAIL 4D vs 3D query score mismatch\n");
++                            std::exit(1);
++                        }
++                        if (!use_derived_vis) {
++                            sum_4d += bias[static_cast<size_t>(b + (first + t + s * n_tps) * n_blocks)];
++                        }
++                        sc[static_cast<size_t>(b + (t + s * n_query) * n_blocks)] = sum_4d;
++                        full_scores[static_cast<size_t>(b + (first + t + s * n_tps) * n_blocks)] = sum_4d;
++                    }
++                }
++            }
++
++            const StridedView2D qpos_s {
++                q_vis.data() + first, n_query, n_stream, sizeof(int32_t), static_cast<size_t>(n_tps) * sizeof(int32_t)
++            };
++            const StridedView2D qcol_s {
++                q_col.data() + first, n_query, n_stream, sizeof(int32_t), static_cast<size_t>(n_tps) * sizeof(int32_t)
++            };
++            const StridedView2D tail_s {
++                blk_tail.data() + first, n_query, n_stream, sizeof(int32_t), static_cast<size_t>(n_tps) * sizeof(int32_t)
++            };
++            const StridedViewAdd add_s {
++                additive.data() + static_cast<size_t>(first * n_kv),
++                n_kv, n_query,
++                add_4d ? 1 : n_stream,
++                add_4d ? n_stream : 1,
++                sizeof(float),
++                static_cast<size_t>(n_kv) * sizeof(float),
++                static_cast<size_t>(n_kv * n_tps) * sizeof(float),
++                static_cast<size_t>(n_kv * n_tps) * sizeof(float)
++            };
++
++            TopkStrip tk;
++            tk.width    = k;
++            tk.n_query  = n_query;
++            tk.n_stream = n_stream;
++            tk.data.resize(static_cast<size_t>(k * n_query * n_stream));
++
++            std::vector<float> vals(static_cast<size_t>(n_kv));
++            for (int64_t s = 0; s < n_stream; ++s) {
++                for (int64_t t = 0; t < n_query; ++t) {
++                    auto cell_val = [&](int64_t c) -> float {
++                        const int32_t b = cell_blk[static_cast<size_t>(c + s * n_kv)];
++                        float v = sc[static_cast<size_t>(b + (t + s * n_query) * n_blocks)];
++                        if (use_derived_vis) {
++                            const int32_t bi   = blk_idx[static_cast<size_t>(b + s * n_blocks)];
++                            const int32_t tail = tail_s.at(t, s, apply_falsify);
++                            v += bi < 0 ? -std::numeric_limits<float>::infinity() : (bi >= tail ? 1e9f : 0.0f);
++                            const int32_t col = qcol_s.at(t, s, apply_falsify);
++                            const int32_t cp  = cell_vis[static_cast<size_t>(c + col * n_kv + s * n_kv * n_col)];
++                            const int32_t qp  = qpos_s.at(t, s, apply_falsify);
++                            return v + (cp >= 0 && cp <= qp ? 0.0f : -std::numeric_limits<float>::infinity());
++                        }
++                        return v + add_s.at(c, t, s, n_stream, apply_falsify);
++                    };
++
++                    for (int64_t c = 0; c < n_kv; ++c) {
++                        vals[static_cast<size_t>(c)] = cell_val(c);
++                    }
++                    std::nth_element(vals.begin(), vals.begin() + (k - 1), vals.end(),
++                            [](float a, float b) { return a > b; });
++                    const float thr = vals[static_cast<size_t>(k - 1)];
++
++                    int32_t * row_dst = tk.data.data() + static_cast<size_t>((s * n_query + t) * k);
++                    int64_t pos = 0;
++                    for (int64_t c = 0; c < n_kv && pos < k; ++c) {
++                        if (cell_val(c) > thr) {
++                            row_dst[pos++] = static_cast<int32_t>(c);
++                        }
++                    }
++                    for (int64_t c = 0; c < n_kv && pos < k; ++c) {
++                        if (cell_val(c) == thr) {
++                            row_dst[pos++] = static_cast<int32_t>(c);
++                        }
++                    }
++                }
++            }
++            strips.push_back(std::move(tk));
++        }
++
++        return { std::move(full_scores), concat_strips_qwen4exp(std::move(strips)) };
++    };
++
++    const auto oracle  = run_graph(n_tps, false);
++    const auto striped = run_graph(strip, falsify);
++
++    if (oracle.first.size() != striped.first.size() ||
++        std::memcmp(oracle.first.data(), striped.first.data(), oracle.first.size() * sizeof(float)) != 0) {
++        std::fprintf(stderr, "FAIL score bit-equivalence (n_tps=%lld strip=%lld ns=%lld derived=%d)\n",
++                (long long) n_tps, (long long) strip, (long long) n_stream, (int) use_derived_vis);
++        return false;
++    }
++    if (oracle.second.data != striped.second.data) {
++        std::fprintf(stderr, "FAIL top-k bit-equivalence (n_tps=%lld strip=%lld ns=%lld derived=%d add4d=%d)\n",
++                (long long) n_tps, (long long) strip, (long long) n_stream, (int) use_derived_vis, (int) add_4d);
++        return false;
++    }
++    return true;
++}
++
++
++// Production oracle: run the real CPU INDEXER_TOPK op on the non-contiguous views the
++// qwen4exp strip graph builds (q_pos/q_col/blk_tail/blk_idx slice views and the 4D/3D
++// additive views) and compare it against the same op on contiguous copies of the same
++// logical inputs.  A stride regression in ggml-cpu/ops.cpp or in the graph views moves
++// the strided result and fails here.
++bool check_cpu_op_strided(int additive_mode) {
++    const int64_t n_blocks = 32, n_kv = 128, n_tps = 5, n_stream = 2, n_col = 2;
++    const int     r = 4, k = 24;
++    const int64_t pad_t = 2, pad_b = 1;
++
++    // deterministic logical inputs ------------------------------------------------------------
++    std::vector<float>   score((size_t) n_blocks * n_tps * n_stream);
++    std::vector<int32_t> cell_blk((size_t) n_kv * n_stream);
++    std::vector<int32_t> cell_pos((size_t) n_kv * n_col * n_stream);
++    std::vector<int32_t> q_pos((size_t) n_tps * n_stream);
++    std::vector<int32_t> q_col((size_t) n_tps * n_stream);
++    std::vector<int32_t> blk_idx((size_t) n_blocks * n_stream);
++    std::vector<int32_t> blk_tail((size_t) n_tps * n_stream);
++    std::vector<int32_t> blk_cells((size_t) r * n_blocks * n_stream);
++    std::vector<float>   additive_f32((size_t) n_kv * n_tps * n_stream);
++
++    for (int64_t b = 0; b < n_blocks; ++b)
++        for (int64_t t = 0; t < n_tps; ++t)
++            for (int64_t s = 0; s < n_stream; ++s)
++                score[b + t*n_blocks + s*n_blocks*n_tps] =
++                        (float) (((b*37 + t*13 + s*29) % 1009) / 1009.0f);
++
++    for (int64_t s = 0; s < n_stream; ++s) {
++        for (int64_t c = 0; c < n_kv; ++c) {
++            cell_blk[c + s*n_kv] = (int32_t) (((c / r) + s*3) % n_blocks);
++            for (int64_t col = 0; col < n_col; ++col) {
++                const bool own = ((c / 2) % n_col) == col;
++                cell_pos[c + col*n_kv + s*n_kv*n_col] = own ? (int32_t) (c % n_kv) : -1;
++            }
++        }
++        for (int64_t t = 0; t < n_tps; ++t) {
++            q_pos[t + s*n_tps]    = (int32_t) ((n_kv/2 + (t*7 + s*13) % (n_kv/2)) % (n_kv + 1));
++            q_col[t + s*n_tps]    = (int32_t) ((t*3 + s) % n_col);
++            blk_tail[t + s*n_tps] = (int32_t) (((t*3 + s*5) % n_blocks) * r);
++            for (int64_t c = 0; c < n_kv; ++c) {
++                const bool inf = ((c*3 + t*5 + s*7) % 17) == 0;
++                additive_f32[c + t*n_kv + s*n_kv*n_tps] = inf ? -INFINITY
++                        : (float) (((c % 9) - 4)*0.125 + (t % 5)*0.25 + s*0.5);
++            }
++        }
++        for (int64_t b = 0; b < n_blocks; ++b) {
++            blk_idx[b + s*n_blocks] = (b % 7 == 0) ? -1 : (int32_t) (b * r);
++        }
++        for (int64_t i = 0; i < r*n_blocks; ++i) {
++            blk_cells[i + s*r*n_blocks] = (int32_t) (i % r);
++        }
++    }
++
++    auto run = [&](bool strided, std::vector<int32_t> & out) -> bool {
++        ggml_init_params ip = { 16u*1024u*1024u, nullptr, true };
++        ggml_context * ctx = ggml_init(ip);
++        if (!ctx) return false;
++
++        auto new_i32 = [&](int64_t ne0, int64_t ne1, int64_t ne2) {
++            return ne2 < 0 ? ggml_new_tensor_2d(ctx, GGML_TYPE_I32, ne0, ne1)
++                           : ggml_new_tensor_3d(ctx, GGML_TYPE_I32, ne0, ne1, ne2);
++        };
++
++        ggml_tensor * score_t = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_blocks, n_tps, n_stream);
++        ggml_tensor * cell_blk_t = new_i32(n_kv, n_stream, -1);
++        ggml_tensor * cell_pos_t = additive_mode == 0 ? new_i32(n_kv, n_col, n_stream) : nullptr;
++        ggml_tensor * blk_cells_t = new_i32(r*n_blocks, n_stream, -1);
++
++        ggml_tensor * q_pos_root = nullptr, * q_pos_t = nullptr;
++        ggml_tensor * q_col_root = nullptr, * q_col_t = nullptr;
++        ggml_tensor * blk_idx_root = nullptr, * blk_idx_t = nullptr;
++        ggml_tensor * blk_tail_root = nullptr, * blk_tail_t = nullptr;
++        ggml_tensor * additive_root = nullptr, * additive_t = nullptr;
++
++        if (strided) {
++            int64_t rows = n_tps + pad_t;
++            q_pos_root = new_i32(rows, n_stream, -1);
++            q_pos_t = ggml_view_2d(ctx, q_pos_root, n_tps, n_stream, q_pos_root->nb[1], pad_t*sizeof(int32_t));
++            if (additive_mode == 0) {
++                q_col_root = new_i32(rows, n_stream, -1);
++                q_col_t = ggml_view_2d(ctx, q_col_root, n_tps, n_stream, q_col_root->nb[1], pad_t*sizeof(int32_t));
++            }
++            blk_idx_root = new_i32(n_blocks + pad_b, n_stream, -1);
++            blk_idx_t = ggml_view_2d(ctx, blk_idx_root, n_blocks, n_stream, blk_idx_root->nb[1], pad_b*sizeof(int32_t));
++            blk_tail_root = new_i32(rows, n_stream, -1);
++            blk_tail_t = ggml_view_2d(ctx, blk_tail_root, n_tps, n_stream, blk_tail_root->nb[1], pad_t*sizeof(int32_t));
++            if (additive_mode == 1) {
++                additive_root = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, n_kv, rows, 1, n_stream);
++                additive_t = ggml_view_4d(ctx, additive_root, n_kv, n_tps, 1, n_stream,
++                        additive_root->nb[1], additive_root->nb[2], additive_root->nb[3], pad_t*additive_root->nb[1]);
++            } else if (additive_mode == 2) {
++                additive_root = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_kv, rows, n_stream);
++                additive_t = ggml_view_3d(ctx, additive_root, n_kv, n_tps, n_stream,
++                        additive_root->nb[1], additive_root->nb[2], pad_t*additive_root->nb[1]);
++            }
++        } else {
++            q_pos_t = new_i32(n_tps, n_stream, -1);
++            if (additive_mode == 0) q_col_t = new_i32(n_tps, n_stream, -1);
++            blk_idx_t = new_i32(n_blocks, n_stream, -1);
++            blk_tail_t = new_i32(n_tps, n_stream, -1);
++            if (additive_mode == 1) {
++                additive_root = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, n_kv, n_tps, 1, n_stream);
++                additive_t = additive_root;
++            }
++            if (additive_mode == 2) {
++                additive_root = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_kv, n_tps, n_stream);
++                additive_t = additive_root;
++            }
++        }
++
++        ggml_tensor * cell_pos_arg = additive_mode == 0 ? cell_pos_t : nullptr;
++        ggml_tensor * q_pos_arg    = additive_mode == 0 ? q_pos_t    : nullptr;
++        ggml_tensor * blk_idx_arg  = additive_mode == 2 ? nullptr    : blk_idx_t;
++        ggml_tensor * blk_tail_arg = additive_mode == 2 ? nullptr    : blk_tail_t;
++        ggml_tensor * out_t = ggml_indexer_top_k(ctx, score_t, cell_blk_t, additive_t,
++                cell_pos_arg, q_pos_arg, blk_idx_arg, blk_tail_arg, blk_cells_t, k);
++        if (additive_mode == 0 && q_col_t != nullptr) {
++            ggml_indexer_top_k_set_vis_col(out_t, q_col_t);
++        }
++        ggml_cgraph * gf = ggml_new_graph(ctx);
++        ggml_build_forward_expand(gf, out_t);
++
++        ggml_backend_t cpu = ggml_backend_cpu_init();
++        if (!cpu) { ggml_free(ctx); return false; }
++        ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, cpu);
++        if (!buf) { ggml_backend_free(cpu); ggml_free(ctx); return false; }
++
++        auto set_f32 = [&](ggml_tensor * t, const std::vector<float> & v) {
++            ggml_backend_tensor_set(t, v.data(), 0, v.size()*sizeof(float));
++        };
++        auto set_i32 = [&](ggml_tensor * t, const std::vector<int32_t> & v) {
++            ggml_backend_tensor_set(t, v.data(), 0, v.size()*sizeof(int32_t));
++        };
++        set_f32(score_t, score);
++        set_i32(cell_blk_t, cell_blk);
++        if (cell_pos_t) set_i32(cell_pos_t, cell_pos);
++        set_i32(blk_cells_t, blk_cells);
++
++        auto fill_tokens = [&](ggml_tensor * root, const std::vector<int32_t> & logical) {
++            std::vector<int32_t> d(ggml_nelements(root), (int32_t) -1);
++            const int64_t rows = root->ne[0];
++            for (int64_t s = 0; s < n_stream; ++s)
++                for (int64_t t = 0; t < rows; ++t) {
++                    const int64_t src = t - pad_t;
++                    d[t + s*rows] = (src >= 0 && src < n_tps) ? logical[src + s*n_tps] : (int32_t) -1;
++                }
++            set_i32(root, d);
++        };
++        auto fill_blocks = [&](ggml_tensor * root, const std::vector<int32_t> & logical) {
++            std::vector<int32_t> d(ggml_nelements(root), (int32_t) -1);
++            const int64_t rows = root->ne[0];
++            for (int64_t s = 0; s < n_stream; ++s)
++                for (int64_t b = 0; b < rows; ++b) {
++                    const int64_t src = b - pad_b;
++                    d[b + s*rows] = (src >= 0 && src < n_blocks) ? logical[src + s*n_blocks] : (int32_t) -1;
++                }
++            set_i32(root, d);
++        };
++        if (strided) {
++            fill_tokens(q_pos_root, q_pos);
++            if (q_col_root) fill_tokens(q_col_root, q_col);
++            fill_blocks(blk_idx_root, blk_idx);
++            fill_tokens(blk_tail_root, blk_tail);
++        } else {
++            set_i32(q_pos_t, q_pos);
++            if (q_col_t) set_i32(q_col_t, q_col);
++            set_i32(blk_idx_t, blk_idx);
++            set_i32(blk_tail_t, blk_tail);
++        }
++        if (additive_mode == 1) {
++            std::vector<ggml_fp16_t> d(ggml_nelements(additive_root));
++            const int64_t rows = n_tps + (strided ? pad_t : 0);
++            for (int64_t s = 0; s < n_stream; ++s)
++                for (int64_t t = 0; t < rows; ++t)
++                    for (int64_t c = 0; c < n_kv; ++c) {
++                        const int64_t src = strided ? t - pad_t : t;
++                        const bool inf = src < 0 || src >= n_tps || ((c*3 + src*5 + s*7) % 17) == 0;
++                        d[c + t*n_kv + s*n_kv*rows] = ggml_fp32_to_fp16(inf ? -INFINITY : additive_f32[c + src*n_kv + s*n_kv*n_tps]);
++                    }
++            ggml_backend_tensor_set(additive_root, d.data(), 0, d.size()*sizeof(ggml_fp16_t));
++        } else if (additive_mode == 2) {
++            std::vector<float> d(ggml_nelements(additive_root));
++            const int64_t rows = n_tps + (strided ? pad_t : 0);
++            for (int64_t s = 0; s < n_stream; ++s)
++                for (int64_t t = 0; t < rows; ++t)
++                    for (int64_t c = 0; c < n_kv; ++c) {
++                        const int64_t src = strided ? t - pad_t : t;
++                        d[c + t*n_kv + s*n_kv*rows] = (src < 0 || src >= n_tps) ? -INFINITY : additive_f32[c + src*n_kv + s*n_kv*n_tps];
++                    }
++            set_f32(additive_root, d);
++        }
++
++        const ggml_status st = ggml_backend_graph_compute(cpu, gf);
++        if (st != GGML_STATUS_SUCCESS) {
++            ggml_backend_buffer_free(buf);
++            ggml_backend_free(cpu);
++            ggml_free(ctx);
++            return false;
++        }
++        out.resize((size_t) ggml_nelements(out_t));
++        ggml_backend_tensor_get(out_t, out.data(), 0, out.size()*sizeof(int32_t));
++
++        ggml_backend_buffer_free(buf);
++        ggml_backend_free(cpu);
++        ggml_free(ctx);
++        return true;
++    };
++
++    std::vector<int32_t> ref, strided;
++    if (!run(false, ref) || !run(true, strided)) {
++        std::fprintf(stderr, "FAIL: CPU INDEXER_TOPK graph run failed (additive_mode=%d)\n", additive_mode);
++        return false;
++    }
++    if (ref != strided) {
++        std::fprintf(stderr, "FAIL: strided-view CPU INDEXER_TOPK differs from contiguous logical input (additive_mode=%d)\n", additive_mode);
++        return false;
++    }
++    return true;
++}
++
++} // namespace
++
++int main(int argc, char ** argv) {
++    bool falsify = false;
++    for (int i = 1; i < argc; ++i) {
++        if (std::strcmp(argv[i], "--falsify") == 0) {
++            falsify = true;
++        }
++    }
++
++    if (!check_policy()) {
++        return 1;
++    }
++
++    // Real-silicon divisible (3072 / 1024 = 3) and non-divisible (2050 / 1024 = 3, tail 2) shapes.
++    if (!check_real_shapes_stride_and_concat(3072, 1024, 2, falsify)) {
++        return 1;
++    }
++    if (!check_real_shapes_stride_and_concat(2050, 1024, 2, falsify)) {
++        return 1;
++    }
++    if (!check_real_shapes_stride_and_concat(2050, 1024, 3, falsify)) {
++        return 1;
++    }
++
++    // End-to-end 0-ULP scoring + top-k oracle across derived-vis, 4D additive, and 3D additive paths.
++    const bool paths[][2] = { { true, false }, { false, true }, { false, false } };
++    for (const auto & p : paths) {
++        // Divisible (24 / 8 = 3 strips, n_stream = 2)
++        if (!check_end_to_end_oracle(24, 8, 2, 16, 4, 12, p[0], p[1], falsify)) {
++            return 1;
++        }
++        // Non-divisible tail strip (18 / 8 = 3 strips, tail 2, n_stream = 2 and 3)
++        if (!check_end_to_end_oracle(18, 8, 2, 16, 4, 12, p[0], p[1], falsify)) {
++            return 1;
++        }
++        if (!check_end_to_end_oracle(18, 8, 3, 16, 4, 12, p[0], p[1], falsify)) {
++            return 1;
++        }
++        // Single-strip decode/verify band (n_tps = 4 <= strip)
++        if (!check_end_to_end_oracle(4, 1024, 2, 16, 4, 12, p[0], p[1], false)) {
++            return 1;
++        }
++    }
++
++    for (int additive_mode = 0; additive_mode <= 2; ++additive_mode) {
++        if (!check_cpu_op_strided(additive_mode)) {
++            return 1;
++        }
++    }
++
++    if (falsify) {
++        std::fprintf(stderr, "FAIL: --falsify did not trigger a mismatch\n");
++        return 1;
++    }
++
++    std::printf("test-qsa-multistream-strip: PASS\n");
++    return 0;
++}
+diff --git a/tests/test-sched-step3-gather.cpp b/tests/test-sched-step3-gather.cpp
+new file mode 100644
+index 000000000..2b27f99af
+--- /dev/null
++++ b/tests/test-sched-step3-gather.cpp
+@@ -0,0 +1,414 @@
++// tests/test-sched-step3-gather.cpp
++//
++// STEP3 tail-gather scheduler guard regression, CPU-only:
++//   * decode/verify-band declined host-expert updates must not call device gather;
++//   * the same guard must respect GGML_SCHED_DEVGATHER=0 and force/mode-2;
++//   * an above-band prefetch/tail path must still be able to use STEP3 gather.
++//
++// A small mock device backend supplies the MoE scheduler hooks and records
++// gather calls. No GPU is required.
++
++#include "ggml.h"
++#include "ggml-alloc.h"
++#include "ggml-backend.h"
++#include "ggml-cpp.h"
++
++#include "../ggml/src/ggml-backend-impl.h"
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++
++#ifdef _WIN32
++#include <malloc.h>
++static void set_env(const char * name, const char * value) {
++    _putenv_s(name, value);
++}
++static void unset_env(const char * name) {
++    _putenv_s(name, "");
++}
++#else
++#include <sys/wait.h>
++#include <unistd.h>
++static void set_env(const char * name, const char * value) {
++    setenv(name, value, 1);
++}
++static void unset_env(const char * name) {
++    unsetenv(name);
++}
++#endif
++
++static int g_failures = 0;
++
++static void check(bool ok, const char * case_name, const char * what) {
++    if (!ok) {
++        g_failures++;
++        printf("[FAIL] %s: %s\n", case_name, what);
++    }
++}
++
++static void pass(const char * case_name, const char * detail) {
++    printf("[PASS] %s: %s\n", case_name, detail);
++}
++
++struct case_spec_t {
++    const char * name;
++    const char * devgather;
++    int64_t      band;
++    int64_t      n_tok;
++    bool         pool_backed;
++    bool         first_gather_fails;
++    int          expected_gather_calls;
++};
++
++static const case_spec_t k_cases[] = {
++    { "band-mode1-blocked",      nullptr, 8,  4, true, false, 0 },
++    { "band-mode0-kill-switch",  "0",    8,  4, true, false, 0 },
++    { "band-mode2-blocked",      "force", 8,  4, true, false, 0 },
++    { "above-band-mode1-tail",   nullptr, 8, 16, true, true,  2 },
++    { "above-band-mode2-tail",   "force", 8, 16, true, true,  2 },
++};
++
++static const case_spec_t * find_case(const char * name) {
++    for (const case_spec_t & c : k_cases) {
++        if (strcmp(c.name, name) == 0) {
++            return &c;
++        }
++    }
++    return nullptr;
++}
++
++// ---- mock device backend -------------------------------------------------------------------------------------------
++
++static ggml_backend_t g_cpu = nullptr;
++
++struct mock_state_t {
++    int64_t band = 8;
++    bool    pool_backed = true;
++    bool    update_ok = false;
++    bool    first_gather_fails = false;
++    int     gather_calls = 0;
++    int     update_calls = 0;
++    int64_t last_update_n_tok = 0;
++};
++static mock_state_t g_mock_state;
++
++static ggml_guid         g_mock_guid = { 0x53, 0x54, 0x45, 0x50, 0x33, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xab };
++static ggml_backend_buffer_type g_mock_buft;
++static ggml_backend_device      g_mock_dev;
++static ggml_backend             g_mock_backend;
++
++static void * mock_aligned_alloc(size_t size) {
++#ifdef _WIN32
++    return _aligned_malloc(size ? size : 1, 64);
++#else
++    void * p = nullptr;
++    if (posix_memalign(&p, 64, size ? size : 1) != 0) {
++        return nullptr;
++    }
++    return p;
++#endif
++}
++
++static void mock_aligned_free(void * p) {
++#ifdef _WIN32
++    _aligned_free(p);
++#else
++    free(p);
++#endif
++}
++
++static void mock_buffer_free(ggml_backend_buffer_t buffer) {
++    mock_aligned_free(buffer->context);
++}
++
++static void * mock_buffer_base(ggml_backend_buffer_t buffer) {
++    return buffer->context;
++}
++
++static void mock_buffer_memset(ggml_backend_buffer_t, struct ggml_tensor * tensor, uint8_t value, size_t offset, size_t size) {
++    memset((char *) tensor->data + offset, value, size);
++}
++
++static void mock_buffer_set(ggml_backend_buffer_t, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
++    memcpy((char *) tensor->data + offset, data, size);
++}
++
++static void mock_buffer_get(ggml_backend_buffer_t, const struct ggml_tensor * tensor, void * data, size_t offset, size_t size) {
++    memcpy(data, (const char *) tensor->data + offset, size);
++}
++
++static void mock_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
++    memset(buffer->context, value, buffer->size);
++}
++
++static ggml_backend_buffer_t mock_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
++    void * data = mock_aligned_alloc(size);
++    if (data == nullptr) {
++        return nullptr;
++    }
++    ggml_backend_buffer_i iface = {};
++    iface.free_buffer   = mock_buffer_free;
++    iface.get_base      = mock_buffer_base;
++    iface.memset_tensor = mock_buffer_memset;
++    iface.set_tensor    = mock_buffer_set;
++    iface.get_tensor    = mock_buffer_get;
++    iface.clear         = mock_buffer_clear;
++    return ggml_backend_buffer_init(buft, iface, data, size);
++}
++
++static const char * mock_buft_name(ggml_backend_buffer_type_t) { return "MOCK"; }
++static size_t mock_buft_alignment(ggml_backend_buffer_type_t) { return 64; }
++static bool mock_buft_is_host(ggml_backend_buffer_type_t) { return false; }
++
++static const char * mock_be_name(ggml_backend_t) { return "MOCK"; }
++static void mock_be_free(ggml_backend_t) {}
++
++static enum ggml_status mock_be_graph_compute(ggml_backend_t, struct ggml_cgraph *) {
++    return GGML_STATUS_SUCCESS;
++}
++
++static bool mock_be_moe_cache_update(ggml_backend_t, const struct ggml_tensor *, const struct ggml_tensor *,
++        const int32_t *, int64_t, int64_t n_tok, size_t, size_t, size_t, int,
++        const struct ggml_backend_moe_slice *, int) {
++    g_mock_state.update_calls++;
++    g_mock_state.last_update_n_tok = n_tok;
++    return g_mock_state.update_ok;
++}
++
++static bool mock_be_moe_cache_gather(ggml_backend_t, const struct ggml_tensor *, const struct ggml_tensor *,
++        const struct ggml_tensor *, size_t, int) {
++    g_mock_state.gather_calls++;
++    if (g_mock_state.first_gather_fails && g_mock_state.gather_calls == 1) {
++        return false;
++    }
++    return true;
++}
++
++static int64_t mock_be_moe_cache_band(ggml_backend_t) {
++    return g_mock_state.band;
++}
++
++static bool mock_be_moe_cache_pool_backed(ggml_backend_t, const struct ggml_tensor *) {
++    return g_mock_state.pool_backed;
++}
++
++static const char * mock_dev_name(ggml_backend_dev_t) { return "MOCK0"; }
++static const char * mock_dev_desc(ggml_backend_dev_t) { return "mock backend for STEP3 scheduler guard test"; }
++static void mock_dev_memory(ggml_backend_dev_t, size_t * free_mem, size_t * total_mem) { *free_mem = 0; *total_mem = 0; }
++static enum ggml_backend_dev_type mock_dev_type(ggml_backend_dev_t) { return GGML_BACKEND_DEVICE_TYPE_GPU; }
++
++static void mock_dev_props(ggml_backend_dev_t dev, struct ggml_backend_dev_props * props) {
++    props->name        = mock_dev_name(dev);
++    props->description = mock_dev_desc(dev);
++    props->type        = mock_dev_type(dev);
++}
++
++static ggml_backend_buffer_type_t mock_dev_buffer_type(ggml_backend_dev_t) { return &g_mock_buft; }
++
++static bool mock_dev_supports_op(ggml_backend_dev_t, const struct ggml_tensor * op) {
++    return op->op == GGML_OP_MUL_MAT_ID || op->op == GGML_OP_MUL_MAT ||
++           op->op == GGML_OP_NONE || op->op == GGML_OP_VIEW ||
++           op->op == GGML_OP_RESHAPE || op->op == GGML_OP_PERMUTE ||
++           op->op == GGML_OP_TRANSPOSE;
++}
++
++static bool mock_dev_supports_buft(ggml_backend_dev_t, ggml_backend_buffer_type_t buft) {
++    return buft == &g_mock_buft;
++}
++
++static bool mock_dev_offload_op(ggml_backend_dev_t, const struct ggml_tensor * op) {
++    return op->op == GGML_OP_MUL_MAT_ID;
++}
++
++static void mock_init(void) {
++    g_mock_buft = {};
++    g_mock_buft.iface.get_name      = mock_buft_name;
++    g_mock_buft.iface.alloc_buffer  = mock_buft_alloc_buffer;
++    g_mock_buft.iface.get_alignment = mock_buft_alignment;
++    g_mock_buft.iface.is_host       = mock_buft_is_host;
++    g_mock_buft.device              = &g_mock_dev;
++
++    g_mock_dev = {};
++    g_mock_dev.iface.get_name        = mock_dev_name;
++    g_mock_dev.iface.get_description = mock_dev_desc;
++    g_mock_dev.iface.get_memory      = mock_dev_memory;
++    g_mock_dev.iface.get_type        = mock_dev_type;
++    g_mock_dev.iface.get_props       = mock_dev_props;
++    g_mock_dev.iface.get_buffer_type = mock_dev_buffer_type;
++    g_mock_dev.iface.supports_op     = mock_dev_supports_op;
++    g_mock_dev.iface.supports_buft   = mock_dev_supports_buft;
++    g_mock_dev.iface.offload_op      = mock_dev_offload_op;
++
++    g_mock_backend = {};
++    g_mock_backend.guid = &g_mock_guid;
++    g_mock_backend.iface.get_name = mock_be_name;
++    g_mock_backend.iface.free = mock_be_free;
++    g_mock_backend.iface.graph_compute = mock_be_graph_compute;
++    g_mock_backend.iface.moe_cache_update = mock_be_moe_cache_update;
++    g_mock_backend.iface.moe_cache_gather = mock_be_moe_cache_gather;
++    g_mock_backend.iface.moe_cache_band = mock_be_moe_cache_band;
++    g_mock_backend.iface.moe_cache_pool_backed = mock_be_moe_cache_pool_backed;
++    g_mock_backend.device = &g_mock_dev;
++}
++
++// ---- single child case ---------------------------------------------------------------------------------------------
++
++static int run_case(const case_spec_t & spec) {
++    g_mock_state = {};
++    g_mock_state.band = spec.band;
++    g_mock_state.pool_backed = spec.pool_backed;
++    g_mock_state.update_ok = false;
++    g_mock_state.first_gather_fails = spec.first_gather_fails;
++
++    const int k_embd = 8;
++    const int k_ff = 4;
++    const int k_experts = 4;
++    const int k_used = 2;
++    const int k_tok = (int) spec.n_tok;
++
++    ggml_init_params params = {
++        /* .mem_size   = */ (size_t) (ggml_tensor_overhead() * 8 + ggml_graph_overhead_custom(16, false)),
++        /* .mem_buffer = */ nullptr,
++        /* .no_alloc   = */ true,
++    };
++    ggml_context * ctx = ggml_init(params);
++    if (ctx == nullptr) {
++        printf("[FAIL] %s: ggml_init failed\n", spec.name);
++        return 1;
++    }
++
++    ggml_tensor * w = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k_embd, k_ff, k_experts);
++    ggml_tensor * b = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k_embd, k_used, k_tok);
++    ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, k_used, k_tok);
++    ggml_set_name(w, "blk.0.ffn_gate_exps.weight");
++    ggml_tensor * out = ggml_mul_mat_id(ctx, w, b, ids);
++    ggml_set_name(out, "out");
++
++    ggml_cgraph * gf = ggml_new_graph_custom(ctx, 16, false);
++    ggml_build_forward_expand(gf, out);
++
++    ggml_backend_buffer_t wbuf = ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), ggml_nbytes(w));
++    ggml_backend_buffer_t dbuf = ggml_backend_buft_alloc_buffer(&g_mock_buft,
++        ((ggml_nbytes(b) + 63) & ~(size_t) 63) + ggml_nbytes(ids));
++    bool alloc_ok = wbuf != nullptr && dbuf != nullptr;
++    if (alloc_ok) {
++        ggml_backend_buffer_set_usage(wbuf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++        alloc_ok = ggml_backend_tensor_alloc(wbuf, w, ggml_backend_buffer_get_base(wbuf)) == GGML_STATUS_SUCCESS &&
++                   ggml_backend_tensor_alloc(dbuf, b, ggml_backend_buffer_get_base(dbuf)) == GGML_STATUS_SUCCESS &&
++                   ggml_backend_tensor_alloc(dbuf, ids, (char *) ggml_backend_buffer_get_base(dbuf) +
++                       ((ggml_nbytes(b) + 63) & ~(size_t) 63)) == GGML_STATUS_SUCCESS;
++    }
++    if (alloc_ok) {
++        memset(w->data, 0, ggml_nbytes(w));
++        memset(b->data, 0, ggml_nbytes(b));
++        for (int t = 0; t < k_tok; ++t) {
++            ((int32_t *) ids->data)[2 * t + 0] = 0;
++            ((int32_t *) ids->data)[2 * t + 1] = k_experts - 1;
++        }
++    }
++
++    ggml_backend_t backends[2] = { &g_mock_backend, g_cpu };
++    ggml_backend_buffer_type_t bufts[2] = { &g_mock_buft, ggml_backend_get_default_buffer_type(g_cpu) };
++    ggml_backend_sched_t sched = ggml_backend_sched_new(backends, bufts, 2, 16, false, false);
++    if (sched != nullptr) {
++        ggml_backend_sched_set_tensor_backend(sched, b, &g_mock_backend);
++        ggml_backend_sched_set_tensor_backend(sched, ids, &g_mock_backend);
++        ggml_backend_sched_set_tensor_backend(sched, out, &g_mock_backend);
++    }
++
++    bool allocated = alloc_ok && sched != nullptr && ggml_backend_sched_alloc_graph(sched, gf);
++    enum ggml_status status = allocated ? ggml_backend_sched_graph_compute(sched, gf) : GGML_STATUS_FAILED;
++
++    const bool ok = allocated && status == GGML_STATUS_SUCCESS &&
++                    g_mock_state.update_calls >= 1 &&
++                    g_mock_state.last_update_n_tok == spec.n_tok &&
++                    g_mock_state.gather_calls == spec.expected_gather_calls;
++    check(allocated, spec.name, "alloc_graph failed");
++    check(status == GGML_STATUS_SUCCESS, spec.name, "graph_compute failed");
++    check(g_mock_state.update_calls >= 1, spec.name, "moe_cache_update was not called");
++    check(g_mock_state.gather_calls == spec.expected_gather_calls, spec.name,
++          "unexpected device gather call count");
++    if (ok) {
++        char detail[160];
++        snprintf(detail, sizeof(detail), "n_tok=%lld band=%lld devgather=%s gather_calls=%d (expected %d)",
++                 (long long) spec.n_tok, (long long) spec.band,
++                 spec.devgather ? spec.devgather : "default",
++                 g_mock_state.gather_calls, spec.expected_gather_calls);
++        pass(spec.name, detail);
++    }
++
++    if (sched != nullptr) {
++        ggml_backend_sched_free(sched);
++    }
++    if (wbuf != nullptr) {
++        ggml_backend_buffer_free(wbuf);
++    }
++    if (dbuf != nullptr) {
++        ggml_backend_buffer_free(dbuf);
++    }
++    ggml_free(ctx);
++    return g_failures == 0 ? 0 : 1;
++}
++
++static int run_child(const char * case_name) {
++    const case_spec_t * spec = find_case(case_name);
++    if (spec == nullptr) {
++        printf("[FAIL] unknown case: %s\n", case_name);
++        return 2;
++    }
++    ggml_backend_load_all();
++    ggml_backend_dev_t cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
++    if (cpu_dev == nullptr) {
++        printf("[FAIL] %s: no CPU backend device\n", case_name);
++        return 1;
++    }
++    g_cpu = ggml_backend_dev_init(cpu_dev, nullptr);
++    if (g_cpu == nullptr) {
++        printf("[FAIL] %s: CPU backend init failed\n", case_name);
++        return 1;
++    }
++    mock_init();
++    const int rc = run_case(*spec);
++    ggml_backend_free(g_cpu);
++    return rc;
++}
++
++static int spawn_case(const char * self_exe, const case_spec_t & spec) {
++    set_env("LLAMA_NEMOCHONK_STEP3", "3");
++    set_env("GGML_SCHED_STAGE_MIN_TOKENS", "64");
++    if (spec.devgather != nullptr) {
++        set_env("GGML_SCHED_DEVGATHER", spec.devgather);
++    } else {
++        unset_env("GGML_SCHED_DEVGATHER");
++    }
++    const std::string cmd = std::string("\"") + self_exe + "\" --child " + spec.name;
++    int rc = std::system(cmd.c_str());
++#ifndef _WIN32
++    if (rc != -1 && WIFEXITED(rc)) {
++        rc = WEXITSTATUS(rc);
++    }
++#endif
++    unset_env("GGML_SCHED_DEVGATHER");
++    return rc;
++}
++
++int main(int argc, char ** argv) {
++    if (argc == 3 && strcmp(argv[1], "--child") == 0) {
++        return run_child(argv[2]);
++    }
++
++    for (const case_spec_t & spec : k_cases) {
++        const int rc = spawn_case(argv[0], spec);
++        if (rc != 0) {
++            printf("[FAIL] %s: child exited with %d\n", spec.name, rc);
++            g_failures++;
++        }
++    }
++    if (g_failures == 0) {
++        printf("ALL STEP3 SCHEDULER GUARD TESTS PASSED\n");
++    }
++    return g_failures == 0 ? 0 : 1;
 +}
 diff --git a/tools/cli/README.md b/tools/cli/README.md
 index 9c3c8c863..f4737bade 100644

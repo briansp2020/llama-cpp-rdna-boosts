@@ -1,4 +1,4 @@
-From b90361cfa849e1190db0f41fba0d65ba186a00e5 Mon Sep 17 00:00:00 2001
+From d3877cec09192da824776b2421ed93b047a8c5a9 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:54 -0600
 Subject: [PATCH 14/20] rdna-boosts: block 0014: the streamed KV: the growable
@@ -93,7 +93,7 @@ r658 (block split for contributor PR #665): `cells_move()` also calls `kv_pool_i
  common/speculative.cpp                        |  380 +-
  .../speculative-simple/speculative-simple.cpp |    8 +-
  ggml/cmake/common.cmake                       |    1 +
- ggml/src/ggml-cuda/common-context.cuh         |   53 +-
+ ggml/src/ggml-cuda/common-context.cuh         |   92 +-
  ggml/src/ggml-cuda/fattn-tile-gqa6-fold.cuh   |    3 +
  ggml/src/ggml-cuda/fattn-vec.cuh              |    2 +
  ggml/src/ggml-cuda/fattn.cu                   |   52 +-
@@ -101,17 +101,19 @@ r658 (block split for contributor PR #665): `cells_move()` also calls `kv_pool_i
  ggml/src/ggml-cuda/ggml-cuda-vmm-region.h     |    7 +
  ggml/src/ggml-cuda/ggml-cuda.cu               | 5126 ++++++++++++++++-
  ggml/src/ggml-cuda/kv-pool.cu                 |    5 +
- ggml/src/ggml-cuda/mmvq.cu                    |  565 +-
+ ggml/src/ggml-cuda/mmvq.cu                    |  619 +-
+ ggml/src/ggml-cuda/mmvq.cuh                   |    3 +
  ggml/src/ggml-cuda/moe-weighted-reduction.cu  |   88 +-
  .../template-instances/generate_cu_files.py   |   50 +-
+ ggml/src/ggml-cuda/topk-moe.cu                |   15 +-
  ggml/src/ggml-hip/CMakeLists.txt              |   10 +
  ggml/src/ggml.c                               |   26 +-
  src/llama-expert-gtt.cpp                      |   51 +
  src/llama-expert-tier.cpp                     |  367 ++
  src/llama-graph.cpp                           |   92 +-
- src/llama-kv-cache.cpp                        |   44 +-
+ src/llama-kv-cache.cpp                        |   79 +-
  src/llama-kv-cache.h                          |   25 +-
- src/llama-kv-park.cpp                         |    6 +
+ src/llama-kv-park.cpp                         |   37 +-
  src/llama-kv-region.cpp                       |  758 +++
  src/llama-kv-region.h                         |   49 +
  src/llama-memory-hybrid-idx.cpp               |   41 +
@@ -126,7 +128,7 @@ r658 (block split for contributor PR #665): `cells_move()` also calls `kv_pool_i
  tests/test-recurrent-state-depth.cpp          |    1 +
  tests/test-spec-type-exclusion.cpp            |   83 +
  tests/test-speculative-adaptive.cpp           |  235 +
- 43 files changed, 10649 insertions(+), 577 deletions(-)
+ 45 files changed, 10763 insertions(+), 640 deletions(-)
  create mode 100644 common/fit-draft-balance.h
  create mode 100644 tests/test-fit-draft-balance.cpp
 
@@ -4062,10 +4064,18 @@ index d7f79f501..ad7f13734 100644
              message(FATAL_ERROR "FlashAttention: no tile instance TU for ${COMBINATION}")
          endif()
 diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
-index 3db299546..59f56abe9 100644
+index 3db299546..089ce3e27 100644
 --- a/ggml/src/ggml-cuda/common-context.cuh
 +++ b/ggml/src/ggml-cuda/common-context.cuh
-@@ -124,11 +124,33 @@ void     ggml_cuda_graph_mem_freed(int device);
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "common.cuh"
++#include "ggml-host-alloc.h"
+ 
+ #include <array>
+ #include <memory>
+@@ -124,11 +125,33 @@ void     ggml_cuda_graph_mem_freed(int device);
  //               KV layer (the §2.2 protocol).
  //   capture_close() -- see the definition: ROCm refuses a capture whose forked copy stream was never
  //               RE-JOINED, and the last fill's reader is the next step.
@@ -4099,7 +4109,26 @@ index 3db299546..59f56abe9 100644
      virtual bool set_wide_routing(bool /*on*/) { return true; }
  };
  
-@@ -666,6 +688,7 @@ struct ggml_backend_cuda_context {
+@@ -437,6 +460,10 @@ struct ggml_backend_cuda_context {
+     int device;
+     std::string name;
+     cudaEvent_t copy_event = nullptr;
++    // Per-context staging order guard: the event must not outlive this context's streams.
++    cudaEvent_t moe_stage_order_ev = nullptr;
++    uint64_t    moe_stage_order_seq = 0;
++    bool        moe_stage_order_valid = false;
+ 
+     // Host-pinned ring for the strided splice H2D (see `ggml_backend_cuda_set_tensor_2d_async`,
+     // `stride_tensor == size && n_copies > 1`).  Owned by the context so the events and pinned
+@@ -445,6 +472,7 @@ struct ggml_backend_cuda_context {
+     // frees it after the load -- so a later decode reuse of a slot recorded by that backend failed
+     // `hipEventSynchronize` with `hipErrorUnknown`.
+     struct splice_pin_slot {
++        ggml_host_alloc_t alloc = nullptr;
+         void *      buf = nullptr;
+         size_t      sz  = 0;
+         cudaEvent_t ev  = nullptr;
+@@ -666,6 +694,7 @@ struct ggml_backend_cuda_context {
      // moe-weighted-reduction.cu) at ARM time and carried here so the mmvq launcher, in F2, never names a kernel-family
      // symbol (patch-restructure T4, LAYER-MAP.md §5.2).  Valid exactly when `mwr_fold_experts` is the launched node.
      bool                mwr_fold_contract = false;  // the reduction's arithmetic: contract the fold's MUL+ADD or not
@@ -4107,7 +4136,7 @@ index 3db299546..59f56abe9 100644
      bool                mwr_fold_log      = false;  // the MWR_DEBUG census lines for this fold
      const ggml_cgraph * mwr_done_graph   = nullptr;
      int                 mwr_done_idx     = -1;
-@@ -871,14 +894,27 @@ struct ggml_backend_cuda_context {
+@@ -871,14 +900,27 @@ struct ggml_backend_cuda_context {
          }
          found = false;
          if (q8_1_arena_pos + size > q8_1_arena_size) {
@@ -4136,7 +4165,63 @@ index 3db299546..59f56abe9 100644
                  // Captured CUDA/HIP graphs keep pointers into the old arena, and the multi-token graph that
                  // grows it is never captured, so the next decode replay would write to freed memory (page fault
                  // in quantize_q8_1 under -sm tensor -ub 2048).  Keep it until the context is destroyed.
-@@ -1747,12 +1783,23 @@ struct ggml_backend_cuda_context {
+@@ -1581,10 +1623,11 @@ struct ggml_backend_cuda_context {
+                 h2d_stage_size[s] = 0;
+                 h2d_stage_slab[s] = false;
+             }
+-            if (h2d_pin[s] != nullptr) {
+-                CUDA_CHECK(cudaFreeHost(h2d_pin[s]));
+-                h2d_pin[s]      = nullptr;
+-                h2d_pin_size[s] = 0;
++            if (h2d_pin_alloc[s] != nullptr) {
++                ggml_host_alloc_free(h2d_pin_alloc[s]);
++                h2d_pin_alloc[s] = nullptr;
++                h2d_pin[s]       = nullptr;
++                h2d_pin_size[s]  = 0;
+             }
+             if (h2d_pin_ev[s] != nullptr) {
+                 CUDA_CHECK(cudaEventDestroy(h2d_pin_ev[s]));
+@@ -1609,23 +1652,31 @@ struct ggml_backend_cuda_context {
+     // 1-D H2D'd on the copy stream.  A pageable buffer would make that copy block the host (so it could
+     // not be queued); the per-slot event guards reuse until the copy that read it has completed.
+     void * h2d_pin[H2D_STAGE_SLOTS]         = {};
++    ggml_host_alloc_t h2d_pin_alloc[H2D_STAGE_SLOTS] = {};
+     size_t h2d_pin_size[H2D_STAGE_SLOTS]    = {};
+     cudaEvent_t h2d_pin_ev[H2D_STAGE_SLOTS] = {};
+ 
+     void * h2d_pin_buffer(int slot, size_t size) {
+         GGML_ASSERT(slot >= 0 && slot < H2D_STAGE_SLOTS);
+         if (size > h2d_pin_size[slot]) {
+-            if (h2d_pin[slot] != nullptr) {
+-                CUDA_CHECK(cudaFreeHost(h2d_pin[slot]));
+-                h2d_pin[slot]      = nullptr;
+-                h2d_pin_size[slot] = 0;
++            if (h2d_pin_alloc[slot] != nullptr) {
++                ggml_host_alloc_free(h2d_pin_alloc[slot]);
++                h2d_pin_alloc[slot] = nullptr;
++                h2d_pin[slot]       = nullptr;
++                h2d_pin_size[slot]  = 0;
+             }
+-            void * p = nullptr;
+-            if (cudaMallocHost(&p, size) != cudaSuccess) {
+-                (void) cudaGetLastError(); // clear the sticky error
++            ggml_host_alloc_desc desc{};
++            desc.scope     = GGML_HOST_ALLOC_SCOPE_DEVICE;
++            desc.size      = size;
++            desc.alignment = 4096;
++            desc.portable  = true;
++            desc.mapped    = true;
++            desc.tag       = "h2d-pin";
++            h2d_pin_alloc[slot] = ggml_host_alloc_new(&desc);
++            if (h2d_pin_alloc[slot] == nullptr) {
+                 return nullptr;
+             }
+-            h2d_pin[slot]      = p;
++            h2d_pin[slot]      = ggml_host_alloc_host_ptr(h2d_pin_alloc[slot]);
+             h2d_pin_size[slot] = size;
+         }
+         if (h2d_pin_ev[slot] == nullptr) {
+@@ -1747,12 +1798,23 @@ struct ggml_backend_cuda_context {
      // `obj` is the host-side wrapper the `del` callback destroys; `dev` is the DEVICE buffer inside it, which is
      // what the pool's LIFO is about (the two are different address spaces -- handing the wrapper to the pool would
      // compare a heap pointer against a device VA and defer every release).
@@ -4160,7 +4245,7 @@ index 3db299546..59f56abe9 100644
          while (!pool_stack.empty() && pool_stack.back().dead) {
              // A kill only frees the block when it is REALLY the pool's newest allocation.  `pool_stack` holds
              // the cached blocks and cannot see the plain `ggml_cuda_pool_alloc` temporaries of every caller, so
-@@ -1761,6 +1808,9 @@ struct ggml_backend_cuda_context {
+@@ -1761,6 +1823,9 @@ struct ggml_backend_cuda_context {
              // three plain blocks above it, and the clear at ITS exit would then free offset 0 below them -- the
              // r414 class again, measured on gfx1201 as TODO #444's `pool free OUT OF ORDER` abort.  A block that
              // is not the newest stays dead and is drained (top first) by `pool_stack_release_all` at graph end.
@@ -4170,7 +4255,7 @@ index 3db299546..59f56abe9 100644
              pool_stack.back().del(pool_stack.back().obj);
              pool_stack.pop_back();
          }
-@@ -1866,6 +1916,7 @@ struct ggml_backend_cuda_context {
+@@ -1866,6 +1931,7 @@ struct ggml_backend_cuda_context {
          }
          bf16_src1_cache_clear();
          auto * buf = new ggml_cuda_pool_alloc<nv_bfloat16>(pool(), n);
@@ -9847,7 +9932,7 @@ index b631b36bc..7ccf860ec 100644
      GGML_ASSERT(mirror_v->nb[1] % 4 == 0 && pool_v->nb[1] % 4 == 0);
  
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 6ccbe69ca..261fb8727 100644
+index 6ccbe69ca..8eee32cf6 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -16,6 +16,7 @@
@@ -10347,7 +10432,16 @@ index 6ccbe69ca..261fb8727 100644
                      return;
                  }
              }
-@@ -1733,10 +1786,10 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1727,16 +1780,16 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+     }
+     if (fusion.gdn_gate_seg >= 0) {
+         // row concat with the GDN gate / beta epilogue: decode (alpha, beta and z), the verify band (alpha and beta) and the
+-        // RDNA4 verify row concat (wg | alpha | beta at 2..4 tokens)
+-        // Q8_0 at 2..4 columns: the RDNA4 verify row concat (never small_m there; long-K declined by its matcher)
+-        if constexpr (mmvq_gdn_epi_direct_type(type) && (type != GGML_TYPE_Q8_0 || c_ncols_dst == 1 || (c_ncols_dst <= 4 && !small_m && !long_k)) && !small_k && !halve_iters &&
++        // RDNA4 verify row concat (wg | alpha | beta at 2..8 tokens)
++        // Q8_0 at 2..8 columns: the RDNA4 verify row concat (never small_m there; long-K declined by its matcher)
++        if constexpr (mmvq_gdn_epi_direct_type(type) && (type != GGML_TYPE_Q8_0 || c_ncols_dst == 1 || (c_ncols_dst <= MMVQ_MAX_BATCH_SIZE && !small_m && !long_k)) && !small_k && !halve_iters &&
                        c_ncols_dst <= MMVQ_MAX_BATCH_SIZE) {
              GGML_ASSERT(!has_fusion && fusion.cat2_k < 0 && fusion.cat_dst[0] != nullptr);
              const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
@@ -10360,7 +10454,7 @@ index 6ccbe69ca..261fb8727 100644
              return;
          }
          GGML_ABORT("GDN epilogue: unsupported launch");
-@@ -1752,24 +1805,24 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1752,38 +1805,38 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
                          ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit_cat2<type, GGML_TYPE_Q6_K, rows_per_block, long_k, small_m>, launch_params,
                               vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
                               channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
@@ -10390,8 +10484,13 @@ index 6ccbe69ca..261fb8727 100644
              return;
          }
      }
-@@ -1780,10 +1833,10 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
-         if constexpr ((type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q6_K) && c_ncols_dst >= 2 && c_ncols_dst <= 4 && !small_k && !halve_iters) {
+ 
+     if (fusion.cat_dst[0] != nullptr) {
+-        // dense row concat at the verify width (RDNA3_0 Q8_0, RDNA4 Q6_K / Q8_0, 2..4 tokens; ggml_cuda_mul_mat_row_concat_try_fuse):
++        // dense row concat at the verify width (RDNA3_0 Q8_0, RDNA4 Q6_K / Q8_0, 2..4 tokens, RDNA4 Q8_0 2..8; ggml_cuda_mul_mat_row_concat_try_fuse):
+         // every segment has the launch's launch configuration, each row its own unchanged dot product
+-        if constexpr ((type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q6_K) && c_ncols_dst >= 2 && c_ncols_dst <= 4 && !small_k && !halve_iters) {
++        if constexpr (((type == GGML_TYPE_Q8_0 && c_ncols_dst <= (long_k || small_m ? 4 : MMVQ_MAX_BATCH_SIZE)) || (type == GGML_TYPE_Q6_K && c_ncols_dst <= 4)) && c_ncols_dst >= 2 && !small_k && !halve_iters) {
              GGML_ASSERT(!has_fusion && fusion.cat2_k < 0);
              const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
 -            ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit<type, c_ncols_dst, false, false, false, rows_per_block, long_k, small_m, true>, launch_params,
@@ -10403,6 +10502,15 @@ index 6ccbe69ca..261fb8727 100644
              return;
          }
          GGML_ABORT("row concat: unsupported verify-width launch");
+@@ -1792,7 +1845,7 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+     GGML_ASSERT(!has_fusion && "fusion only supported for ncols_dst=1");
+ 
+     if constexpr ((type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q5_0 || type == GGML_TYPE_IQ4_NL) &&
+-                  c_ncols_dst >= 1 && c_ncols_dst <= 4 && !small_k && !halve_iters && !small_m) {
++                  c_ncols_dst >= 1 && c_ncols_dst <= 4 && !small_k && !halve_iters && (!small_m || type == GGML_TYPE_Q8_0)) {
+         // the shexp down projection with the router + topk launch it precedes (ggml_cuda_router_shexp_down_try_fuse)
+         static const bool shexp_down_ext = [] { const char * e = getenv("GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN_EXT"); return e == nullptr || atoi(e) != 0; }();
+         const ggml_cuda_router_topk_launch * L = ggml_cuda_router_shexp_req.L;
 @@ -1815,16 +1868,18 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
              }
              const ggml_cuda_kernel_launch_params lp = ggml_cuda_kernel_launch_params(grid, co_block_dims, 0, stream);
@@ -10415,7 +10523,7 @@ index 6ccbe69ca..261fb8727 100644
 +                using r_Ty = typename decltype(ry_tag)::type;
                  ggml_cuda_kernel_launch(
 -                    mul_mat_vec_q_ksplit_router_topk<type, c_ncols_dst, small_k, halve_iters, rows_per_block, eff_long_k, false, NE, r_T>, lp,
-+                    mul_mat_vec_q_ksplit_router_topk<type, c_ncols_dst, small_k, halve_iters, rows_per_block, eff_long_k, false, NE, HAS_BIAS, r_T, r_Ty>, lp,
++                    mul_mat_vec_q_ksplit_router_topk<type, c_ncols_dst, small_k, halve_iters, rows_per_block, eff_long_k, small_m, NE, HAS_BIAS, r_T, r_Ty>, lp,
                      vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
                      channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
                      sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, nrows_loop,
@@ -10875,6 +10983,15 @@ index 6ccbe69ca..261fb8727 100644
  
      ggml_cuda_mm_fusion_args_device fusion_local{};
      int64_t nrows_launch = ne01;   // + the row-concat weights
+@@ -2812,7 +2913,7 @@ void ggml_cuda_mul_mat_vec_q(
+         GGML_ASSERT( !ids || dst->ne[2] <= get_mmvq_mmid_max_batch(src0->type, cc));
+         GGML_ASSERT(  ids || dst->ne[1] == 1 || (fusion->gdn_gate_seg >= 0 && dst->ne[1] <= MMVQ_MAX_BATCH_SIZE) ||
+                   // dense row concat at the verify width (ggml_cuda_mul_mat_row_concat_try_fuse)
+-                  (fusion->cat_x[0] != nullptr && fusion->gdn_gate_seg < 0 && dst->ne[1] <= 4));
++                  (fusion->cat_x[0] != nullptr && fusion->gdn_gate_seg < 0 && dst->ne[1] <= (src0->type == GGML_TYPE_Q8_0 ? MMVQ_MAX_BATCH_SIZE : 4)));
+         // Scale fusion is only allowed for NVFP4 currently as the cost of checking this at run-time in the prologue is
+         // non-negligible for some models such as gpt-oss-20b. The per-token MoE scale is a second exception.
+         GGML_ASSERT((fusion->x_scale == nullptr && fusion->gate_scale == nullptr) || src0->type == GGML_TYPE_NVFP4 || fusion->x_scale_channel_dst);
 @@ -2826,19 +2927,22 @@ void ggml_cuda_mul_mat_vec_q(
              GGML_ASSERT(ggml_is_contiguous(fusion->shared_up) && ggml_is_contiguous(fusion->shared_gate));
              GGML_ASSERT(fusion->shared_up->ne[0] == ne00 && fusion->shared_up->ne[1] == ne01);
@@ -11050,7 +11167,27 @@ index 6ccbe69ca..261fb8727 100644
      const auto view_of = [&](const ggml_tensor * t) {
          for (int k = 0; k < n_mm; ++k) {
              if (view[k] != nullptr && t == view[k]) {
-@@ -4085,11 +4233,12 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -4061,13 +4209,15 @@ int mmvq_gdn_epi_find(const ggml_cgraph * cgraph, const int first, const int las
+     return end;
+ }
+ 
+-// GGML_CUDA_GDN_EPI_LOG=1: one line the first time each epilogue launch runs (proves the fusion fires).
++// GGML_CUDA_GDN_EPI_LOG=1: one line the first time each epilogue launch runs at each token width (proves the fusion
++// fires, and shows the 5..8-token verify band separately from the 2..4 band).
+ void mmvq_gdn_epi_log(const char * what, const ggml_tensor * x, const int ncols) {
+     static const bool on = getenv("GGML_CUDA_GDN_EPI_LOG") != nullptr;
+-    static bool seen[3] = { false, false, false };
++    static bool seen[3][MMVQ_MAX_BATCH_SIZE + 1] = {};
+     const int w = ncols == 1 ? 0 : strcmp(what, "verify concat") == 0 ? 2 : 1;   // the row-concat verify fold has its own line
+-    if (on && !seen[w]) {
+-        seen[w] = true;
++    const int k = ncols >= 1 && ncols <= MMVQ_MAX_BATCH_SIZE ? ncols : MMVQ_MAX_BATCH_SIZE;
++    if (on && !seen[w][k]) {
++        seen[w][k] = true;
+         fprintf(stderr, "gdn_epi: %s %s rows %d K %d tokens %d\n", what, ggml_type_name(x->src[0]->type), (int) x->ne[0],
+                 (int) x->src[0]->ne[0], ncols);
+     }
+@@ -4085,11 +4235,12 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
      static const bool on = [] { const char * e = getenv("GGML_CUDA_MMVQ_ROW_CONCAT"); return e == nullptr || atoi(e) != 0; }();
      static const bool on_rdna4 = [] { const char * e = getenv("GGML_CUDA_MMVQ_ROW_CONCAT_RDNA4"); return e == nullptr || atoi(e) != 0; }();
      ggml_tensor * node = cgraph->nodes[i];
@@ -11065,9 +11202,15 @@ index 6ccbe69ca..261fb8727 100644
          return 0;
      }
      const int cc_cat = ggml_cuda_info().devices[ctx.device].cc;
-@@ -4105,9 +4254,9 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -4103,11 +4254,14 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+     // Q8_0 too (NemoChonk GDN q / k / v and wg / alpha / beta; RDNA3_0 Q8_0 verify row concat): GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_Q8=0:
+     // Q6_K only on RDNA4, and no verify row concat on RDNA3_0.
      static const bool on_verify_q8 = [] { const char * e = getenv("GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_Q8"); return e == nullptr || atoi(e) != 0; }();
-     const bool verify_rdna4 = T > 1 && T <= 4 && on_verify && table_id == MMVQ_PARAMETERS_RDNA4 &&
+-    const bool verify_rdna4 = T > 1 && T <= 4 && on_verify && table_id == MMVQ_PARAMETERS_RDNA4 &&
++    // 5..8 tokens (two sequences' verify batches in one pass): Q8_0 at short K only, see ggml_cuda_verify_folds_wide
++    const bool wide_ok = T <= MMVQ_MAX_BATCH_SIZE && node->src[0]->type == GGML_TYPE_Q8_0 && node->src[0]->ne[0] < 4096 &&
++        ggml_cuda_verify_folds_wide(cc_cat);
++    const bool verify_rdna4 = T > 1 && (T <= 4 || wide_ok) && on_verify && table_id == MMVQ_PARAMETERS_RDNA4 &&
          (node->src[0]->type == GGML_TYPE_Q6_K || (on_verify_q8 && node->src[0]->type == GGML_TYPE_Q8_0));
 -    // RDNA3_0: Q8_0 only, every matmul of the group the same type, K, row stride and output shape (one column
 +    // RDNA3_0/RDNA3_5: Q8_0 only, every matmul of the group the same type, K, row stride and output shape (one column
@@ -11077,7 +11220,16 @@ index 6ccbe69ca..261fb8727 100644
          node->src[0]->type == GGML_TYPE_Q8_0;
      if (T > 1 && !verify_rdna4 && !verify_rdna3) {
          return 0;
-@@ -4222,11 +4371,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -4205,7 +4359,7 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+         total += mm[k]->ne[0];
+     }
+     if (verify_rdna4) {
+-        // the launcher picks 1, 2 or GGML_MMVQ_RDNA4_WEIGHT_RPB (4) rows per block for Q6_K and Q8_0 at 2..4 columns
++        // the launcher picks 1, 2 or GGML_MMVQ_RDNA4_WEIGHT_RPB (4) rows per block for Q6_K and Q8_0 at 2..8 columns
+         constexpr int rpb = 4;
+         bool all_small = true;
+         for (int k = 0; k < n_mm; ++k) {
+@@ -4222,11 +4376,13 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
          // the verify-width launch configuration of the launcher (ksplit dispatch): nwarps and small_m from the row count,
          // rows per block from nwarps, one row per block when the rows are not a multiple of it or too few blocks; every
          // segment's own launch must take what the concatenated launch takes
@@ -11095,7 +11247,7 @@ index 6ccbe69ca..261fb8727 100644
          };
          // the launcher's one-row fallback above is compiled only where a multi-row Q8_0 block exists at these widths
          static_assert(calc_rows_per_block_weight(GGML_TYPE_Q8_0, 2, MMVQ_PARAMETERS_RDNA4, false, 1) > 1 &&
-@@ -4242,9 +4393,9 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -4242,9 +4398,9 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
          }
          // a concatenated grid in gfx1100's second dispatch-stall band (ggml_cuda_rdna3_wave_stall_pad: the last 32 waves
          // below two full loads, not padded) would stall where the two launches did not: keep them apart
@@ -11107,7 +11259,7 @@ index 6ccbe69ca..261fb8727 100644
              if (waves >= 2*slots - 32 && waves <= 2*slots) {
                  return 0;
              }
-@@ -4259,7 +4410,8 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -4259,7 +4415,8 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
          // the launcher may take two rows per block for a short-K Q8_0 GEMV on RDNA3_0 too (GGML_MMVQ_RDNA3_TWO_ROWS),
          // chosen from the concatenated row count (even, 2*GGML_MMVQ_RDNA4_WEIGHT_MIN_BLOCKS..4096): every segment
          // boundary must then be even
@@ -11117,7 +11269,7 @@ index 6ccbe69ca..261fb8727 100644
                  total >= 2*GGML_MMVQ_RDNA4_WEIGHT_MIN_BLOCKS && total <= 4096) {
              for (int k = 0; k < n_mm; ++k) {
                  if (mm[k]->ne[0] % 2 != 0) {
-@@ -4267,13 +4419,16 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -4267,13 +4424,16 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
                  }
              }
          }
@@ -11139,7 +11291,40 @@ index 6ccbe69ca..261fb8727 100644
                  return 0;
              }
          }
-@@ -4346,7 +4501,8 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+@@ -4285,7 +4445,7 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+     for (int k = 0; k < n_mm; ++k) {
+         same_type = same_type && mm[k]->src[0]->type == type;
+     }
+-    // RDNA4 verify width (2..4 tokens, Q8_0, short K: the kernels the launch switch instantiates): the direct-form epilogue and
++    // RDNA4 verify width (2..8 tokens, Q8_0, short K: the kernels the launch switch instantiates): the direct-form epilogue and
+     // the concat elision below also run at T > 1.  GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_FOLDS=0: one token only, as before.
+     static const bool verify_folds_on = [] { const char * e = getenv("GGML_CUDA_MMVQ_ROW_CONCAT_VERIFY_FOLDS"); return e == nullptr || atoi(e) != 0; }();
+     const bool verify_folds = T > 1 && verify_rdna4 && verify_folds_on && type == GGML_TYPE_Q8_0 && !long_k;
+@@ -4324,10 +4484,11 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+     }
+     if (T > 1) {
+         static const bool log = getenv("GGML_CUDA_GDN_EPI_LOG") != nullptr;
+-        static bool seen[2] = { false, false };
++        static bool seen[2][MMVQ_MAX_BATCH_SIZE + 1] = {};
+         const int li = type == GGML_TYPE_Q6_K ? 0 : type == GGML_TYPE_Q8_0 ? 1 : -1;
+-        if (log && li >= 0 && !seen[li]) {
+-            seen[li] = true;
++        const int tk = T <= MMVQ_MAX_BATCH_SIZE ? (int) T : MMVQ_MAX_BATCH_SIZE;
++        if (log && li >= 0 && !seen[li][tk]) {
++            seen[li][tk] = true;
+             fprintf(stderr, "row_concat_verify: %s rows", ggml_type_name(type));
+             for (int k = 0; k < n_mm; ++k) {
+                 fprintf(stderr, " %d", (int) mm[k]->ne[0]);
+@@ -4335,7 +4496,7 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+             fprintf(stderr, " tokens %d\n", (int) T);
+         }
+     }
+-    // Concat elision (one token, and 2..4 tokens with verify_folds; GGML_CUDA_MMVQ_ROW_CONCAT_CAT=0: off): a same-type group of three followed directly by
++    // Concat elision (one token, and 2..8 tokens with verify_folds; GGML_CUDA_MMVQ_ROW_CONCAT_CAT=0: off): a same-type group of three followed directly by
+     // CONCAT(mm0, mm1, dim 0) and CONCAT(that, mm2, dim 0), with nothing else reading the matmuls or the first concat
+     // (NemoChonk's GDN q | k | v), writes its rows straight into the second concat's buffer at their offsets; the two
+     // concats do not run.  Only the nodes of the group and views / no-ops lie between the launch and the second concat, so
+@@ -4346,7 +4507,8 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
      ggml_tensor out_cat[3];
      int cat_end = 0;
      int ci[2] = { -1, -1 };
@@ -11149,7 +11334,21 @@ index 6ccbe69ca..261fb8727 100644
          for (int j = last + 1, c = 0; j < std::min(cgraph->n_nodes, last + 12) && c < 2; ++j) {
              if (!ggml_cuda_is_view_or_noop(cgraph->nodes[j])) {
                  ci[c++] = j;
-@@ -4436,6 +4592,18 @@ int ggml_cuda_moe_down_fold_try_fuse(ggml_backend_cuda_context & ctx, const ggml
+@@ -4405,9 +4567,10 @@ int ggml_cuda_mul_mat_row_concat_try_fuse(ggml_backend_cuda_context & ctx, const
+                 }
+                 cat_end = ci[1];
+                 static const bool log = getenv("GGML_CUDA_GDN_EPI_LOG") != nullptr;
+-                static bool seen[2] = { false, false };
+-                if (log && !seen[T > 1]) {
+-                    seen[T > 1] = true;
++                static bool seen[MMVQ_MAX_BATCH_SIZE + 1] = { false };
++                const int tk = T <= MMVQ_MAX_BATCH_SIZE ? (int) T : MMVQ_MAX_BATCH_SIZE;
++                if (log && !seen[tk]) {
++                    seen[tk] = true;
+                     fprintf(stderr, "row_concat_cat: rows %d %d %d into one concat, tokens %d\n", (int) mm[0]->ne[0], (int) mm[1]->ne[0],
+                             (int) mm[2]->ne[0], (int) T);
+                 }
+@@ -4436,6 +4599,18 @@ int ggml_cuda_moe_down_fold_try_fuse(ggml_backend_cuda_context & ctx, const ggml
      ggml_tensor * mm_node  = cgraph->nodes[i];
      ggml_tensor * mul_node = cgraph->nodes[i + 1];
  
@@ -11168,7 +11367,7 @@ index 6ccbe69ca..261fb8727 100644
      // The down + weighted-reduction fold covers this MUL and the reduction's ADDs in one launch; folding only the
      // MUL here sets x_scale, which disqualifies that fold and leaves the reduction to a second launch per MoE
      // layer.  ggml_cuda_mwr_fold_mark only ARMS a node ggml_cuda_mwr_fold_serve_ok() answers yes for, so an armed
-@@ -4551,8 +4719,9 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
+@@ -4551,8 +4726,9 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
      const int64_t T = y->ne[1];
      const auto f32c = [](const ggml_tensor * t) { return t->type == GGML_TYPE_F32 && ggml_is_contiguous(t); };
      // ba = [beta rows | alpha rows] per token; the alpha view starts H elements in, the beta view at 0, both [H] per token
@@ -11179,7 +11378,7 @@ index 6ccbe69ca..261fb8727 100644
              !f32c(ba) || ba->ne[0] != 2*H || ba->ne[1] != T ||
              av->view_offs != (size_t) H*sizeof(float) || av->ne[0] != H || av->nb[1] != ba->nb[1] || ggml_nelements(av) != H*T ||
              bv->view_offs != 0 || ggml_nelements(bv) != H*T || bv->nb[0] != sizeof(float) ||
-@@ -4579,7 +4748,7 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
+@@ -4579,7 +4755,7 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
      const bool verify   = T > 1;
      const char * what   = nullptr;
  
@@ -11188,7 +11387,7 @@ index 6ccbe69ca..261fb8727 100644
                               ggml_cuda_mmvf_block_size(W->ne[0], cc, warp_size) != 256)) {
          return 0;
      }
-@@ -4594,14 +4763,15 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
+@@ -4594,14 +4770,15 @@ int ggml_cuda_gate_beta_merged_try_fuse(ggml_backend_cuda_context & ctx, const g
              return 0;
          }
          if (defer_q8 != nullptr) {
@@ -11210,7 +11409,19 @@ index 6ccbe69ca..261fb8727 100644
                  return 0;
              }
              ggml_cuda_op_ssm_gate_beta(ctx, &w_alpha, &w_beta, y, dt, ssm_a, mul, sg, /*m_rows =*/ W->ne[1], defer_q8);
-@@ -4818,11 +4988,12 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool
+@@ -4800,6 +4977,11 @@ int ggml_cuda_shexp_down_gate_try_fuse(ggml_backend_cuda_context & ctx, const gg
+ }
+ 
+ 
++bool ggml_cuda_verify_folds_wide(const int cc) {
++    static const bool on = [] { const char * e = getenv("GGML_CUDA_VERIFY_FOLDS_WIDE"); return e == nullptr || atoi(e) != 0; }();
++    return on && GGML_CUDA_CC_IS_RDNA4(cc);
++}
++
+ // moved out of ggml-cuda.cu (Phase-2 self-contained extraction)
+ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool verify_band, const bool scale_arm) {
+     // the weight scale is a matmul operand now, and the MUL / gate / GLU / bias arms do not apply it (#405); the
+@@ -4818,11 +5000,12 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool
                                     src0->view_src;
  
      const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
@@ -11227,7 +11438,7 @@ index 6ccbe69ca..261fb8727 100644
  
      // fusion is not universally faster on Pascal (and older)
      if (cc < GGML_CUDA_CC_VOLTA) {
-@@ -4830,7 +5001,7 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool
+@@ -4830,7 +5013,7 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool
      }
      //we only support fusion for ncols_dst = 1 (the RDNA4/RDNA3_0 verify band too for verify_band callers)
      static const bool q8_1_verify = getenv("GGML_CUDA_FUSE_Q8_1_VERIFY") == nullptr || atoi(getenv("GGML_CUDA_FUSE_Q8_1_VERIFY")) != 0;
@@ -11236,7 +11447,7 @@ index 6ccbe69ca..261fb8727 100644
      if (tensor->op == GGML_OP_MUL_MAT && dst->ne[1] != 1 &&
              !(verify_band && q8_1_verify && verify_band_arch && dst->ne[1] <= MMVQ_MAX_BATCH_SIZE)) {
          return false;
-@@ -4955,14 +5126,14 @@ int ggml_cuda_match_shared_expert_try_fuse(ggml_backend_cuda_context & ctx, cons
+@@ -4955,14 +5138,14 @@ int ggml_cuda_match_shared_expert_try_fuse(ggml_backend_cuda_context & ctx, cons
  // MMVQ band check does not apply.
  bool ggml_cuda_glu_q8_1_mmid_ok(const ggml_tensor * mm) {
      const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
@@ -11254,7 +11465,7 @@ index 6ccbe69ca..261fb8727 100644
      static const bool fuse_glu_q8_1 = [] { const char * e = getenv("GGML_CUDA_FUSE_GLU_Q8_1"); return e == nullptr || atoi(e) != 0; }();
      ggml_tensor * node = cgraph->nodes[i];
      ctx.glu_q8_1_node = nullptr;
-@@ -4974,21 +5145,37 @@ void ggml_cuda_glu_q8_1_mark(ggml_backend_cuda_context & ctx, const ggml_cgraph
+@@ -4974,21 +5157,37 @@ void ggml_cuda_glu_q8_1_mark(ggml_backend_cuda_context & ctx, const ggml_cgraph
      const ggml_tensor * mm = nullptr;
      if (i + 1 < cgraph->n_nodes && cgraph->nodes[i + 1]->op == GGML_OP_MUL_MAT) {
          mm = cgraph->nodes[i + 1];
@@ -11294,6 +11505,20 @@ index 6ccbe69ca..261fb8727 100644
 +        }
      }
  }
+diff --git a/ggml/src/ggml-cuda/mmvq.cuh b/ggml/src/ggml-cuda/mmvq.cuh
+index 55d14b9dc..29397dec1 100644
+--- a/ggml/src/ggml-cuda/mmvq.cuh
++++ b/ggml/src/ggml-cuda/mmvq.cuh
+@@ -112,6 +112,9 @@ void ggml_cuda_mul_mat_id_weighted_rdna3_5(
+ 
+ // scale_arm: the caller's only fusion is the weight-scale fold (fusion.x_scale), which the MMVQ epilogue applies itself
+ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor, const bool verify_band = false, const bool scale_arm = false);
++// The verify-width folds that stop at 4 tokens (Q8_0 row concat, NemoChonk GDN tail, router + top-k) at 5..8 tokens too: a pass
++// that verifies the drafts of two sequences.  RDNA4 only.  GGML_CUDA_VERIFY_FOLDS_WIDE=0: 4 tokens, as before.
++bool ggml_cuda_verify_folds_wide(int cc);
+ // a MUL_MAT_ID whose src1 the MoE MMVQ path quantizes through the Q8_1 cache (src1->ne[1] = the expert count)
+ bool ggml_cuda_glu_q8_1_mmid_ok(const ggml_tensor * mm);
+ 
 diff --git a/ggml/src/ggml-cuda/moe-weighted-reduction.cu b/ggml/src/ggml-cuda/moe-weighted-reduction.cu
 index a845c7a8d..469178368 100644
 --- a/ggml/src/ggml-cuda/moe-weighted-reduction.cu
@@ -11560,6 +11785,67 @@ index a3f4052f6..0feedf2c9 100755
                              continue
                          head_size_v = HEAD_SIZES_V_OVERRIDE.get(head_size_kq, head_size_kq)
                          f.write(SOURCE_FATTN_MMA_CASE.format(ncols1=ncols1, ncols2=ncols2,
+diff --git a/ggml/src/ggml-cuda/topk-moe.cu b/ggml/src/ggml-cuda/topk-moe.cu
+index 2a585cb38..7784e70bc 100644
+--- a/ggml/src/ggml-cuda/topk-moe.cu
++++ b/ggml/src/ggml-cuda/topk-moe.cu
+@@ -5,6 +5,7 @@
+ #include "ggml.h"
+ #include "topk-moe.cuh"
+ #include "mmvf.cuh"
++#include "mmvq.cuh"
+ #include "mmb.cuh"
+ #include "common-rdna-host.cuh"
+ 
+@@ -265,7 +266,7 @@ bool ggml_cuda_should_use_topk_moe(const ggml_tensor * gating_op,
+     return true;
+ }
+ 
+-// Router MUL_MAT (1..4 token columns) + topk-moe in one launch (see topk_moe_cuda's router mode): only where the unfused
++// Router MUL_MAT (1..4 token columns, RDNA4 1..8) + topk-moe in one launch (see topk_moe_cuda's router mode): only where the unfused
+ // router is mul_mat_vec_f with a 256-thread block, so every logit keeps its bits, and the topk has no bias and no delayed
+ // softmax.  F32 weights with 64/128/256 experts and 1 token on every 32-wide arch, and 2..4 token columns on RDNA3 too;
+ // BF16 weights, 512 experts and the 1..4-token verify columns (MTP) on RDNA4 and RDNA3 (RDNA3_5 + RDNA3_0).
+@@ -290,7 +291,7 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
+             (y->type != GGML_TYPE_F32 && !(y->type == GGML_TYPE_BF16 && (x->type == GGML_TYPE_F32 || x->type == GGML_TYPE_BF16))) ||
+             router->type != GGML_TYPE_F32 ||
+             !ggml_is_contiguous(x) || !ggml_is_matrix(x) || x->ne[0] % 2 != 0 || !ggml_is_contiguous(y) ||
+-            !ggml_is_contiguous(router) || y->ne[1] < 1 || y->ne[1] > 4 || y->ne[2] != 1 || y->ne[3] != 1 ||
++            !ggml_is_contiguous(router) || y->ne[1] < 1 || y->ne[1] > TOPK_MOE_ROWS_PER_BLOCK || y->ne[2] != 1 || y->ne[3] != 1 ||
+             (x->ne[1] != 64 && x->ne[1] != 128 && x->ne[1] != 256 && x->ne[1] != 512)) {
+         return false;
+     }
+@@ -301,6 +302,10 @@ bool ggml_cuda_router_topk_moe_ok(const ggml_backend_cuda_context & ctx, const g
+             !ggml_cuda_should_use_mmvf(x, y->type, dev.cc, dev.warp_size, 1, /*mul_mat_id =*/ false)) {
+         return false;
+     }
++    // 5..8 columns: two sequences' verify batches in one pass
++    if (y->ne[1] > 4 && !ggml_cuda_verify_folds_wide(dev.cc)) {
++        return false;
++    }
+     // the BF16 router and 1..4 token columns: RDNA4 and RDNA3 (512 experts; the RDNA4-only BF16 cluster
+     // was the old gate; the RDNA3 512-expert verify fold is exact, and the BF16 router arm uses the same
+     // generic mmvf dot/reduce helpers)
+@@ -350,7 +355,7 @@ void ggml_cuda_router_topk_moe_prepare(ggml_backend_cuda_context &     ctx,
+     const int n_experts = x->ne[1];
+     const int n_tokens  = router->ne[1];   // token columns: logits [n_experts, n_tokens], one selection row each
+     GGML_ASSERT(ids->nb[1] / ggml_type_size(ids->type) == (size_t) n_experts);
+-    GGML_ASSERT(n_tokens >= 1 && n_tokens <= 4 && ggml_nrows(router) == n_tokens);
++    GGML_ASSERT(n_tokens >= 1 && n_tokens <= TOPK_MOE_ROWS_PER_BLOCK && ggml_nrows(router) == n_tokens);
+     L.n_expert_used = weights->ne[1];
+     L.scale_val = scale ? ggml_get_op_params_f32(scale, 0) : 1.0f;
+     L.clamp_val = -INFINITY;
+@@ -409,6 +414,10 @@ void ggml_cuda_router_topk_moe_launch(ggml_backend_cuda_context & ctx, const ggm
+             case 2: launch_t(ne_c, x_c, std::integral_constant<int, 2>{}, y_c); break;
+             case 3: launch_t(ne_c, x_c, std::integral_constant<int, 3>{}, y_c); break;
+             case 4: launch_t(ne_c, x_c, std::integral_constant<int, 4>{}, y_c); break;
++            case 5: launch_t(ne_c, x_c, std::integral_constant<int, 5>{}, y_c); break;
++            case 6: launch_t(ne_c, x_c, std::integral_constant<int, 6>{}, y_c); break;
++            case 7: launch_t(ne_c, x_c, std::integral_constant<int, 7>{}, y_c); break;
++            case 8: launch_t(ne_c, x_c, std::integral_constant<int, 8>{}, y_c); break;
+             default: GGML_ABORT("fatal error");
+         }
+     };
 diff --git a/ggml/src/ggml-hip/CMakeLists.txt b/ggml/src/ggml-hip/CMakeLists.txt
 index 30ae812d3..cba51f259 100644
 --- a/ggml/src/ggml-hip/CMakeLists.txt
@@ -12266,7 +12552,7 @@ index cb1bdb335..2c505e716 100644
  
      auto * kq_mask = mask ? mask : inp->self_attn_mask.raw;
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 4edd0fee8..6e0aadefd 100644
+index 4edd0fee8..0d59ab72d 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -423,6 +423,7 @@ llama_kv_cache::llama_kv_cache(
@@ -12324,7 +12610,49 @@ index 4edd0fee8..6e0aadefd 100644
      GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
  
      int32_t * data = (int32_t *) dst->data;
-@@ -3028,6 +3036,21 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
+@@ -1972,6 +1980,41 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T *
+                 }
+             }
+ 
++            // the first row of a sequence, columns = cells: from the sequence's cell bitmap, then the cells near the batch's
++            // positions from its position index (the loop below reads every cell).  LLAMA_KV_MASK_BITS=0: the loop
++            static const bool from_bits = [] { const char * e = getenv("LLAMA_KV_MASK_BITS"); return e == nullptr || atoi(e) != 0; }();
++            if (!alibi && !swa && !is_2d && !prev && rows == nullptr && from_bits) {
++                T * row = data + idst;
++                std::fill(row, row + n_kv, mask_drop);
++
++                const auto & bits = cells.seq_bits_get(seq_id);
++                const int64_t n_words = std::min<int64_t>(bits.size(), (n_kv + 63)/64);
++                for (int64_t w = 0; w < n_words; ++w) {
++                    const uint64_t word = bits[w];
++                    const int64_t  n    = std::min<int64_t>(64, n_kv - 64*w);
++                    if (word == ~0ull) {
++                        std::fill(row + 64*w, row + 64*w + n, mask_keep);
++                    } else if (word != 0) {
++                        for (int64_t b = 0; b < n; ++b) {
++                            if ((word >> b) & 1) {
++                                row[64*w + b] = mask_keep;
++                            }
++                        }
++                    }
++                }
++
++                const auto & sp = cells.seq_pos_get(seq_id);
++                for (auto it = sp.rbegin(); it != sp.rend() && it->first + (int32_t) (n_swa + 32) >= seq_pos_min[seq_id]; ++it) {
++                    if (it->second < n_kv) {
++                        idxs.push_back(it->second);
++                        if (causal && it->first > p1) {
++                            row[it->second] = mask_drop;
++                        }
++                    }
++                }
++                continue;
++            }
++
+             for (uint32_t jj = 0; jj < n_kv; ++jj) {
+                 // column of the mask
+                 uint32_t c = jj;
+@@ -3028,6 +3071,21 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
  bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo) {
      auto & cells = v_cells[strm];
  
@@ -12346,7 +12674,7 @@ index 4edd0fee8..6e0aadefd 100644
      // batch the scatter reads per contiguous run of destination indices
      // from inclusive, to exclusive - same convention as cell_ranges_t
      // contiguous cells yield a single run covering the whole block
-@@ -3192,6 +3215,9 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+@@ -3192,6 +3250,9 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
          }
      }
  
@@ -12356,7 +12684,7 @@ index 4edd0fee8..6e0aadefd 100644
      return true;
  }
  
-@@ -3372,8 +3398,18 @@ bool llama_kv_cache_context::apply() {
+@@ -3372,8 +3433,18 @@ bool llama_kv_cache_context::apply() {
      // wip/kv-residency (TODO #117): this is the last point before the graph is built, and `n_kv` is the PADDED
      // extent its views use -- so it is also exactly the extent the region must have mapped.  Growing to the
      // used cells instead would leave a kernel reading unmapped VA (a GPU fault, not an error).  The used
@@ -12449,7 +12777,7 @@ index 3c6bf8c20..10608c78a 100644
      // the K/V views of the compact pool (same 4-D layout as get_k/get_v, n_kv = the pool's cells)
      ggml_tensor * get_k_pool(ggml_context * ctx, int32_t il) const;
 diff --git a/src/llama-kv-park.cpp b/src/llama-kv-park.cpp
-index 586767519..3e8a906e9 100644
+index 586767519..3cb87b771 100644
 --- a/src/llama-kv-park.cpp
 +++ b/src/llama-kv-park.cpp
 @@ -137,6 +137,7 @@ void llama_kv_cache::cells_move(const std::vector<uint32_t> & src, uint32_t dst)
@@ -12481,6 +12809,45 @@ index 586767519..3e8a906e9 100644
  
      // wip/kv-residency (TODO #118): a park MOVES cells, and park_bound() is the top of the CACHE -- above the cell
      // watermark a growable/windowed region has mapped.  The move is `ggml_backend_tensor_copy` (the copy engine),
+@@ -533,34 +539,11 @@ bool llama_kv_cache::can_park() const {
+ // seq_rm's scan for one sequence, bounded by the parked region (patch-restructure T5: moved out of `seq_rm`).
+ // Returns the lowest freed cell, or `cells.size()` when nothing was freed.
+ uint32_t llama_kv_cache::seq_rm_scan(llama_kv_cells & cells, llama_seq_id seq_id, llama_pos p0, llama_pos p1) const {
+-    // This SUPERSEDES the R09 adoption of upstream #32380's `seq_rm(seq_id, p0, p1)` for this call site:
+-    // that API walks the per-sequence index and has no notion of the parked region, so it would scan -- and
+-    // could free -- the cells a parked idle slot owns.  Block 12's scan is bounded by `park_bound()`
+-    // instead, which is both the correctness requirement (a parked cell belongs to no live sequence) and
+-    // the point of the bound (issue #273: 245760 cells scanned per speculative step for a 10.5K sequence).
+-    // A future upstream `seq_rm_below(seq_id, p0, p1, lim)` would be the fast form of the same thing.
+-    uint32_t new_head = cells.size();
+-
+-    // only the used range can match: an empty cell's pos is -1 (bounds taken before the loop changes them).
+-    // Parked sequences (seq_park) hold the cells from park_bound() up and no other sequence has a cell there, so a
+-    // sequence that is not parked stops below the bound -- the range get_n_kv() decodes over.  Without that a parked
+-    // idle slot at the top of the cache made every removal scan the whole cache (issue #273: 245760 cells scanned
+-    // per speculative step while the live sequence held 10.5K).
++    // Walks the sequence's position index, so a removal costs the cells it removes, not the cells in use: a speculative
++    // step drops a few drafted tokens.  Parked sequences (seq_park) hold the cells from park_bound() up and no other
++    // sequence has a cell there, so a sequence that is not parked stops below the bound (issue #273).
+     const bool below_park = !parked.empty() && parked.count(seq_id) == 0;
+-    const uint32_t i_end = below_park ? cells.used_max_p1_below(park_bound()) : cells.used_max_p1();
+-    for (uint32_t i = cells.used_min(); i < i_end; ++i) {
+-        if (!cells.pos_in(i, p0, p1)) {
+-            continue;
+-        }
+-
+-        if (cells.seq_has(i, seq_id) && cells.seq_rm(i, seq_id)) {
+-            if (new_head == cells.size()) {
+-                new_head = i;
+-            }
+-        }
+-    }
+-
+-    return new_head;
++    return cells.seq_rm(seq_id, p0, p1, below_park ? park_bound() : cells.size());
+ }
+ 
+ 
 diff --git a/src/llama-kv-region.cpp b/src/llama-kv-region.cpp
 index 040bb5e56..fcfa9eecf 100644
 --- a/src/llama-kv-region.cpp

@@ -1,4 +1,4 @@
-# ours: our production stack on top of the current rdna-boosts release (r707)
+# ours: our production stack on top of the current rdna-boosts release (r720)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Mistral NemoChonk-Nano-95B-A7B UD-Q4_K_XL with `-sm tensor`, all in VRAM. Until 2026-12-28 we ran
@@ -6,18 +6,18 @@ Qwen3.8-Flash-Next UD-IQ4_XS with `--host-experts mmap`; most of the series is w
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v20-96585a55b-r707`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `96585a55b` + the
+**Base:** `v20-96585a55b-r720`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `96585a55b` + the
 release). The patches apply to that release, not to the files beside `ours/` on this branch: a GitHub sync can move
 those to a newer release, and the release tags are not copied to forks.
 
 ```
 git clone -b ours https://github.com/briansp2020/llama-cpp-rdna-boosts ours-branch
-git clone -b v20-96585a55b-r707 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
+git clone -b v20-96585a55b-r720 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout 96585a55b
-bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r707 release
-git am ../ours-branch/ours/*.patch                               # 23 patches (0001-0023)
-git rev-parse HEAD^{tree}                                        # fa8a5867d0c6...
+bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r720 release
+git am ../ours-branch/ours/*.patch                               # 18 patches (0001-0018)
+git rev-parse HEAD^{tree}                                        # eef657ef297e...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
@@ -42,7 +42,7 @@ no warm-up.
 ## Performance: Qwen3.8-Flash-Next (r665 + 25, 2026-12-27)
 
 One 2x R9700 box with `deploy/docker-compose.qwen3.8-flash-next.yaml` (see *Reproducing it*): 256K context, 4 slots, MTP speculative
-decoding (draft n-max 3) with ngram-mod drafts (n-max 7, `LLAMA_SPEC_NGRAM_GATE=1`), greedy requests.
+decoding (draft n-max 3) with ngram-mod drafts (n-max 7, with the per-request gate we carried until r707), greedy requests.
 
 **Coding-agent depth curve** (`bench/llbench.py`, our replica of the local-llm-benchmarks.dev protocol
 "deterministic-prime-extend-completions-v1"). At each depth D the first D tokens of a source-code corpus are put in
@@ -83,7 +83,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `fa8a5867d0c6`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `eef657ef297e`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -157,7 +157,7 @@ results for several engines on R9700 cards with its own runner.
 - **0001** is everything outside `moe-expert-cache.cu` that predates the 2026-12-01 cleanup; **0005** is our
   `--host-experts mmap` expert-cache tier. The release's `moe-expert-cache.cu` stays as released: our code lives in
   `moe-expert-tier.inc` and `moe-expert-tier-state.inc` and runs only for sparse (mmap) tables.
-- **0002-0023** each cover one area; a patch lists its changes in the order they were added.
+- **0002-0018** each cover one area; a patch lists its changes in the order they were added.
 - A fix to one of our patches goes into that patch, not into a new one.
 - Every behaviour change has an environment switch. The table gives the value that turns it off (or the opt-in).
   Changes marked bit-identical give the same output on or off.
@@ -166,7 +166,7 @@ results for several engines on R9700 cards with its own runner.
 
 | | what | switch (off) |
 |---|---|---|
-| 0001 | **everything outside `moe-expert-cache.cu` (scheduler, server, MoE / GDN / shared-expert fusions, dedup, slab allocator, the KV lending hooks, the checkpoint pool, the RDNA2 rows-abreast K loop)**<br>Our strided-upload fallback uses the release's host stream (`ggml_cuda_host_stream()`) | per feature; `GGML_CUDA_MOE_ROWS_ABREAST=0` |
+| 0001 | **everything outside `moe-expert-cache.cu` (scheduler, server, MoE / GDN / shared-expert fusions, dedup, slab allocator, the KV lending hooks, the checkpoint pool, the RDNA2 rows-abreast K loop)**<br>Our strided-upload fallback uses the release's host stream (`ggml_cuda_host_stream()`)<br>- the release's asynchronous host inputs (r720) keep the wait for the GPU while the prefill prefetch (0005) is on: without it a 101K-token prompt on one GPU read 20 % slower (2,070 vs 2,598 t/s); output unchanged | per feature; `GGML_CUDA_MOE_ROWS_ABREAST=0` |
 | 0002 | **decode fusions and mmvq on the Qwen / hyperconnection graph**<br>- the dual-output mmvq fusion skips weights that live in a compute buffer<br>- decode MoE gate+up+GLU fusion also when the GLU output overlaps only the unfilled weight copy<br>- the Q8_1 copy of a layer's input is carried across the routed-MoE graph split, so the routed experts do not quantize it again; bit-identical<br>- mmvq: the dense gate/up + GLU fusion at the verify width (2-8 tokens, RDNA4), the launch also publishing the down projection's Q8_1 input; the shared expert's 3 launches per layer become 1; bit-identical<br>- mmvq-moe (RDNA4): rows per block 8 (8-10 K-blocks) or 4 (11-15) where 2-row blocks leave the last pass partly idle; the Q5_0 MoE down at K 320 goes 48 -> 34 us at 4 tokens; output changes at rounding level (KLD ~0)<br>- hyperconn: hc_combine_norm also writes the Q8_1 MMQ activation of its dense consumer, so that matmul skips its own quantize (prefill, 64+ tokens); 31.5k prefill +1.9 %, 259.6k needle +1.4 %; bit-identical | `GGML_CUDA_FUSION_CHECK_LEAVES=0`; `GGML_MOE_FUSE_COPY_ALIAS=0`; `GGML_CUDA_Q8_1_CARRY=0`; `GGML_CUDA_DENSE_GLU_VERIFY=0`; `GGML_CUDA_MOE_RPB_K=0`; `GGML_CUDA_HC_CN_MMQ_Q8=0` |
 | 0003 | **scheduler and meta device: overlap under `-sm tensor` and layer pipelining**<br>- layer split with pipeline parallelism overlaps the devices on ROCm: host inputs go through a pinned per-(backend, copy) ring uploaded on the split's stream; opt-in `LLAMA_KV_N_PAD_PREFILL_POW2=1`<br>- multi-device: `alloc_splits` does not drain before re-pointing a graph when no buffer grows; with `-sm tensor` it drains right after the re-point instead (2K-8K prefill +7-9 %, 34K without its slow mode, decode unchanged), with `-sm layer` not at all (the devices overlap ubatches)<br>- `-sm tensor`: graph inputs in pinned memory (the meta device's first child host buffer type), uploaded asynchronously per device; host compute buffers kept across the drop<br>- meta: the split-input copy of a split host weight is sized at the largest device slice, not the whole tensor<br>- `-sm tensor` ubatch overlap: asynchronous graph-input views, asynchronous CPU-split output upload, deferred input wait<br>- asynchronous graph inputs: a split waits for its GPU once, before its first input, not before every input (about 28 small inputs per NemoChonk-Nano step, each waited for the one before; 2-3 % less time per step); output unchanged<br>- meta (tensor split): cheaper split-state misses -- lean source states, states derived between the allocation and compute lookups (the walk pruned per buffer is the release's, PR #466); agent-turn prompt time -10 %, outputs identical<br>- layer split, pipeline staging: a stage buffer's free event is recorded on the consumer's own backend and a fill waits on its own backend's event. After a refused fill on one GPU the release recorded the other GPU's event ("invalid resource handle" at the first long prompt, `-sm layer` with host experts); `-sm tensor` never pipelines. Offered as rdna-boosts PR #438 | `GGML_SCHED_INPUT_STAGE=0`; `GGML_SCHED_DEFER_ALLOC_SYNC=0` (upstream drain), `=1` (no drain), `=2` (drain after the re-point); `LLAMA_META_HOST_BUFT=0`, `GGML_SCHED_ASYNC_USER_INPUT=0`, `GGML_GALLOC_DROP_HOST=1`; `GGML_META_SLICE_ALLOC=0`; `GGML_SCHED_ASYNC_INPUT_VIEWS=0`, `GGML_SCHED_ASYNC_CPU_OUT=0`, `LLAMA_DEFER_INPUT_WAIT=0`; `GGML_SCHED_INPUT_SYNC_ONCE=0`; `GGML_META_SS_LEAN=0`, `GGML_META_SS_DERIVE=0` |
 | 0004 | **server / llama: checkpoint and state copies**<br>- server: when the last prompt chunk is the checkpoint tail and has the verify width (draft n_max + 1), all its rows are outputs, so the first verify reuses the tail's graph (agent-style 2K extensions -3.4 % time)<br>- llama-batch: ubatch data blocks that no ubatch references any more are reused instead of freshly allocated (capped at 256 MiB, `LLAMA_UBATCH_REUSE_MIB`), so the MTP draft no longer zero-fills and page-faults ~100 MiB of state rows after every long prompt; server-thread page faults -92 %, 4.2k-token request -20..27 ms; output unchanged<br>- state copies: a state copy larger than the pinned stage (`LLAMA_STATE_ASYNC_MAX_MIB`, 256) runs the batched copy in rounds of the stage size instead of tensor by tensor through pageable memory (350 MiB prompt-cache save 52-68 -> 20-37 ms, its load -26..-32 ms); a fresh large prompt-cache buffer (64 MiB or more) gets n/16 of extra capacity, so the next saves of a growing conversation reuse it (120-130K-token agent-turn saves 0.33-0.37 s -> 0.12-0.13 s). Same bytes | `LLAMA_CKPT_TAIL_OUTPUTS=0`; `LLAMA_UBATCH_REUSE=0`; `LLAMA_STATE_ASYNC_ROUNDS=0`, `LLAMA_SERVER_CACHE_SLACK=0` |
@@ -178,17 +178,12 @@ results for several engines on R9700 cards with its own runner.
 | 0010 | **Inkling 2 on RDNA3_0 / RDNA4**<br>- Inkling 2: the short convs with input-dependent taps compute the tap product and sum as v_mul_f32 / v_add_f32 (HIP clang had contracted them into an FMA, which the unfused ops do not do); bit-identical. Reading the conv state in place is upstream's since #33504 (its past_is_cell replaced our in-place read and its switches)<br>- Inkling 2: on RDNA3_0 and RDNA4 each layer's relative-bias table (a MUL_MAT through MMVF, then the sinks subtraction) runs in one launch (MMVF took ~3 ms per prefill layer, 13.5 % of a 16K prefill); bit-identical. Since r547 the release fuses this table itself (not bit-identical to the unfused ops), and its fusion runs in place of this one<br>- llama: the Inkling 2 relative-position bias index is written in place, from cell positions read once per stream, over up to 8 threads (it was a fresh vector of ~70M entries per ubatch at 2048 tokens and 32K context); the same values; 7900 XTX pp2048 at 16K / 32K +12 % / +11 %<br>- flash attention: on RDNA3_0 and RDNA4 the D = 128 indexed-bias tile runs 64 columns instead of the 8-column HIP cap (upstream #33063), so each K/V tile serves 8x the queries; compiled without register spills (mask, bin index and bias prefetched one step ahead, a packed PV product); Inkling-2-Mini pp2048 at 16K / 32K +31 % / +86 % on a 7900 XTX. R9700 pp2048 at 32K +21 %. Not bit-identical (KLD 0.0020 on gfx1100, 0.0031 on gfx1201, against the 8-column tile); other archs keep the cap<br>- mmvq-moe: on RDNA3_0 a row whose 2-row block leaves the last (row, K-block) pass partly idle takes 4 or 8 rows per block (Inkling NVFP4 gate/up -> 4, down -> 8); Inkling-2-Mini tg128 +4.7 % on a 7900 XTX; bit-identical<br>- RDNA4 NVFP4 dense MMB tiles: the E2M1 dequant through the FP8 convert (the same values), split over all threads, weight and activation slices prefetched two K steps ahead, a half-K LDS tile for the 128x128 tile, and the F32 router GEMM prefetches the next K step; bit-identical. Found with AMD Hyperloom KernelForge, reworked and reviewed by hand. The routed NVFP4 MMB half (one launch for the big and small routed tiles, the per-expert scale, SiTU and weighted-reduction epilogues) was dropped at r604: the release removed the BF16 routed MMB family it was built on (TODO #474), so Inkling's routed NVFP4 prefill runs on the release's MMQ, and its +15-19 % pp2048 on an R9700 no longer applies<br>- Inkling 2: a depth mix with one query (the SWA layers' attention mix) is its own query column, so the attention inputs reshape it instead of a CONT (about 80 copies per decode token). When the allocator places a fused depth mix over an input it still reads, the fusion writes a scratch copy and moves it over dst; bit-identical<br>- Inkling 2 NVFP4 MoE decode on RDNA3_0: the down launch applies its per-expert weight scale in the MMVQ epilogue, so the MoE down + reduction fold reads the scaled product and the separate scale pass goes (44 launches per decode token); the NVFP4 MoE GEMV loads an item's nibbles, scale and activation at once and decodes UE4M3 without branches; the gate_up launch computes SiTU and writes the down projection's Q8_1 input (42 + 42 launches per decode token); bit-identical<br>- Inkling 2 decode: the adjacent Q / K / V loop controllers of a one-token step in one launch pair, with the graph built in level order so they are adjacent (7900 XTX Inkling-2-Mini decode launches per token 1786 -> 1698); bit-identical. The batch declines under `GGML_CUDA_GRAPH_OPT=1` branch streams, which can place the units on different streams. | `GGML_CUDA_INKLING2_REL_TABLE=0`; `GGML_CUDA_FATTN_TILE_BIAS64=0`; `GGML_CUDA_MOE_RPB_PACK=0`; `GGML_CUDA_INKLING2_MIX_SCRATCH=0` (the fusion declines in that case); `GGML_CUDA_MWR_DOWN_SCALE=0`, `GGML_CUDA_MOE_NVFP4_WALK=0`, `GGML_CUDA_MOE_SITU_EPI=0`; `GGML_CUDA_LOOP_CTRL_BATCH=0`, `LLAMA_INKLING_LEVEL_ORDER=0` |
 | 0011 | **Inkling 2 under `-sm tensor` (port of upstream llama.cpp PR #32751)**<br>The open upstream PR's 10 commits (as of 2026-11-28), squashed: Inkling 2 runs under `-sm tensor` with the KV history split and the attention / FFN history mirrored, DSpark drafts included. 2x R9700: KLD 0.0029 against one GPU (IQ4_XS, 2 x 16K), as the PR reports; the one-GPU graph changes are bit-identical here and speed up one-GPU prefill +3-7 %. Local change: the meta buffer's offset scaling takes the immediate source only for a view op; an in-place op such as SET_ROWS scales against its view source as before | (none) |
 | 0012 | **graph: conv-state rollback windows -- the replay guard and one slot order per (graph, device)**<br>The release's rollback windows (TODO #425) let Inkling 2, LFM2 / LFM3 and Nemotron-H store their short-conv state with a drafter. On top of the release's restore: a replay context (the delta-net and KDA families, which keep their conv history through the replay) returns before the windows (defensive: no replay arch reaches it today); and the slot order is built once per (graph, device) and shared by every conv layer, instead of three launches per conv layer per graph (issue #291). Depth 0 is unchanged; bit-identical | `LLAMA_SHARE_SLOT_REV=0` (the slot order per layer, as the release builds it) |
-| 0013 | **server: the n - 4 checkpoint without a separate pass**<br>- server: short prompt remainders take no separate checkpoint pass: The server runs the last 4 tokens of a prompt as a pass of their own, so it can checkpoint the recurrent state 4 tokens before the end (prefix reuse when a chat template re-renders the tail). That extra pass plus the state copy costs a whole forward pass per request (Qwen4-35B-A3B with MTP on 2x R9700: ~30 ms). When a batch starts with at most 64 prompt tokens left, it is now one pass: the checkpoint taken before the batch serves the restore, and the next turn recomputes at most 64 more tokens. Applies to every checkpointed model. Short prompts: Qwen4-35B-A3B -30 ms, Flash-Next -41..-47 ms per request; their output equals `--ctx-checkpoints 0`<br>- keep-tail: the n - 4 checkpoint without a separate pass (replay memory): For longer prompts on a replay memory (qwen4exp), the prompt's final pass keeps its last 4 tokens pending, the way a short ubatch is kept, so the committed state is the one 4 tokens before the end and the checkpoint is taken right after that pass (a new state flag writes the committed state). The GDN op gets a keep-tail parameter (CUDA commits inside its sequential tail, CPU likewise); the graph reads the kept count from the memory. 2x R9700 with MTP: prompt time -22 ms per request (Qwen4-35B-A3B) and -38..-42 ms (Flash-Next) from 64 words up; decode cost per step unchanged. A restore resumes from the committed state; its continuation logits differ from a state computed in a separate pass only at the rounding level that a different batch split gives. Output changes like any batch-split change<br>- r604: the release's deep recurrent replay (r597) applies only to ubatches without a keep-tail request; the graph takes the kept count from find_slot (one decision), and the deep form reads the cache rows in place only when nothing is kept | `LLAMA_CKPT_SHORT_TAIL=0`; `LLAMA_CKPT_KEEP_TAIL=0` |
+| 0013 | **server: the n - 4 checkpoint without a separate pass**<br>- server: short prompt remainders take no separate checkpoint pass: The server runs the last 4 tokens of a prompt as a pass of their own, so it can checkpoint the recurrent state 4 tokens before the end (prefix reuse when a chat template re-renders the tail). That extra pass plus the state copy costs a whole forward pass per request (Qwen4-35B-A3B with MTP on 2x R9700: ~30 ms). When a batch starts with at most 64 prompt tokens left, it is now one pass: the checkpoint taken before the batch serves the restore, and the next turn recomputes at most 64 more tokens. Applies to every checkpointed model. Short prompts: Qwen4-35B-A3B -30 ms, Flash-Next -41..-47 ms per request; their output equals `--ctx-checkpoints 0`<br>- keep-tail: the n - 4 checkpoint without a separate pass (replay memory): For longer prompts on a replay memory (qwen4exp), the prompt's final pass keeps its last 4 tokens pending, the way a short ubatch is kept, so the committed state is the one 4 tokens before the end and the checkpoint is taken right after that pass (a new state flag writes the committed state). The GDN op gets a keep-tail parameter (CUDA commits inside its sequential tail, CPU likewise); the graph reads the kept count from the memory. 2x R9700 with MTP: prompt time -22 ms per request (Qwen4-35B-A3B) and -38..-42 ms (Flash-Next) from 64 words up; decode cost per step unchanged. A restore resumes from the committed state; its continuation logits differ from a state computed in a separate pass only at the rounding level that a different batch split gives. Output changes like any batch-split change<br>- r604: the release's deep recurrent replay (r597) applies only to ubatches without a keep-tail request; the graph takes the kept count from find_slot (one decision), and the deep form reads the cache rows in place only when nothing is kept | `LLAMA_SERVER_CKPT_SHORT_TAIL=0` (the release's default since r720, our PR #707); `LLAMA_CKPT_KEEP_TAIL=0` |
 | 0014 | **concat_non_cont: the few-rows row split steps off the gfx1201 dispatch-stall grid sizes**<br>The release's few-rows concat split (from PR #444) can land a split grid on a gfx1201 dispatch-stall size; it now takes one block less per row instead (the kernel's row index is blockIdx.x / nsplit, so it cannot take a padding block). A copy, so bit-identical | `GGML_CUDA_GRID_STALL_PAD=0` |
-| 0015 | **the QK rotate reorder takes a VIEW Q and the 2-8 token verify graphs (gated attention)**<br>Gated attention (Flash-Next, Qwen4-35B-A3B) reads Q as a strided VIEW of the merged Q + gate projection, and under MTP its attention runs at 2-8 tokens, so the QK pair fold with the V-FWHT never matched there: the Q chain, V's rotation and the K chain were three launches per attention layer and verify step. The reorder now also takes a VIEW at the projection (graphs of at most 8 tokens) and defers the rotation at 2-8 tokens. Bit-identical; Flash-Next MTP-3 decode +0.25..0.4 % | `GGML_CUDA_QK_ROTATE_VERIFY=0` |
-| 0016 | **qwen4exp: `LLAMA_QWEN4EXP_DFLASH_TAP_MIX` taps the post-mix attention input for DFlash drafters**<br>A DFlash drafter trained on the hc model's per-layer attention input (the output of the hc mix) reads the stream mean instead in the release. `LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1` makes the layer-input tap the post-mix tensor for the layers the drafter reads. Default off; output of the target model unchanged | `LLAMA_QWEN4EXP_DFLASH_TAP_MIX=1`: on |
-| 0017 | **Opt-in per-request n-gram draft gate and draft step log**<br>With `ngram-mod` next to the MTP drafter, `LLAMA_SPEC_NGRAM_GATE=1` verifies an n-gram draft only while n-gram drafts have been beating MTP for this request: each draft is scored as tokens per verify time against the measured MTP rate (EMA, closed after two losses in a row). Skipped drafts are scored against the tokens generated afterwards, so the gate reopens without paying a verify. Active while one sequence is drafting. `LLAMA_SPEC_STEPLOG=1` logs one line per accepted draft. Both default off | `LLAMA_SPEC_NGRAM_GATE=1`, `LLAMA_SPEC_STEPLOG=1`: on |
-| 0018 | **legacy pool releases other pools' cached blocks on OOM**<br>With `GGML_HIP_NO_VMM` every backend context has its own legacy pool, and each flushed only its own cache when an allocation failed, so an MTP draft context could abort with out of memory while the main context's pool still cached the large temporaries of an earlier long prefill. After its own flush and retry fail, a pool now releases the free-listed blocks of every other legacy pool on the device and retries once more (one lock per device; other contexts' captured graphs are re-captured; skipped while a graph capture is active). Without memory pressure the server behaves identically (same tokens, speed, peak VRAM) | inert without `GGML_HIP_NO_VMM`; `GGML_CUDA_GRAPH_MEM_GEN=0` |
-| 0019 | **moe cache: a layer that runs twice per graph shares its remap launch**<br>A layer visited twice per graph (a looped model) alternates between two routing buffers, so its tables never shared one device remap launch; the last two buffers are now remembered (124 -> 64 launches per graph there). A layer that runs once is unaffected | (none) |
-| 0020 | **expert ids kept alive for the down + weighted reduction fold**<br>The fold's down launch also writes the reduction, so it declined whenever the allocator had placed that output over the expert ids. The ids are now an allocation dependency of the output, and the fold no longer declines for this. Output unchanged on the models here | (none) |
-| 0021 | **sparse attention lists from the shared-memory bitmap up to 393,216 cells (was 262,144)**<br>Above the limit the lists came from a per-list byte plane, which is slower and takes extra VRAM. At 393,216 cells the bitmap takes 60 KiB of the GPU's 64 KiB of shared memory, so this is the ceiling of the form. NemoChonk-Nano at a 384K context, 378K-token prompt: prefill 4,312 -> 4,777 t/s, peak VRAM per GPU 32,504 -> 31,857 MiB. Output unchanged | (none) |
-| 0022 | **verify folds up to 8 tokens on RDNA4 (was 4)**<br>With MTP drafts and two requests writing, one pass verifies up to 2 x 4 tokens, and three folds stopped at 4: the Q8_0 row concat with its GDN gate, the NemoChonk GDN tail and the router + top-k launch. NemoChonk-Nano, 52K tokens per request, two together: 28.8 -> 27.5 ms per step; one request unchanged. Output unchanged | `GGML_CUDA_VERIFY_FOLDS_WIDE=0` |
-| 0023 | **KV removals and the first attention mask row from the sequence index**<br>With drafts, every step removed the rejected tokens and filled the mask by reading every used cell, while the GPUs waited. Both now read the position index and bitmap the cells already keep. NemoChonk-Nano on r707 without our other patches: one request at 121K 20.8 -> 19.3 ms per step, two at 121K + 125K about 32.1 -> 28.6 ms. CPU only, output unchanged (our PR #699) | `LLAMA_KV_MASK_BITS=0` for the mask; the removal has no switch |
+| 0015 | **moe cache: a layer that runs twice per graph shares its remap launch**<br>A layer visited twice per graph (a looped model) alternates between two routing buffers, so its tables never shared one device remap launch; the last two buffers are now remembered (124 -> 64 launches per graph there). A layer that runs once is unaffected | (none) |
+| 0016 | **expert ids kept alive for the down + weighted reduction fold**<br>The fold's down launch also writes the reduction, so it declined whenever the allocator had placed that output over the expert ids. The ids are now an allocation dependency of the output, and the fold no longer declines for this. Output unchanged on the models here | (none) |
+| 0017 | **keep going when device memory is nearly full**<br>The packed sparse-attention prefill kernel needs scratch for the whole K/V prefix; when that does not fit it now runs without scratch instead of aborting, and tries the packed form again after 1024 launches. When instantiating a captured graph runs out of memory, the context's other captured graphs and the pool blocks it did not use are dropped and it tries once more. No change while memory is free (our PR #709, with 0018) | (none) |
+| 0018 | **legacy pool: release what other contexts keep cached before giving up**<br>A pool still out of memory after flushing its own cache also releases the blocks the other pools on the device keep cached (a draft context after a long prefill) and tries once more. Only pools of contexts that last computed on the same thread are touched (our PR #709) | (none) |
 
 ## Settings that matter for this series
 
@@ -207,8 +202,8 @@ NemoChonk-Nano needs three beyond the device selection: `GGML_CUDA_AR_SPIN_TIMEO
 - `LLAMA_TP_FFN_EVEN=1`: the release's opt-in even FFN / shared-expert split.
 - `GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN=1`: the shared-expert down / router + topk co-launch. No longer ours: the release
   took it (our PR #608) and has it on by default since r603, so the compose file's line changes nothing.
-- `--spec-type ngram-mod --spec-ngram-mod-n-max 7` next to the MTP drafter, with `LLAMA_SPEC_NGRAM_GATE=1` (0017; the release sizes the rollback window for ngram-mod drafts since r624):
-  n-gram drafts of up to 7 tokens, verified while they beat MTP for the request. Verify batches stay at 8 rows, the
+- `--spec-type ngram-mod --spec-ngram-mod-n-max 7` next to the MTP drafter (the release sizes the rollback window for ngram-mod drafts since r624):
+  n-gram drafts of up to 7 tokens. Until r707 we carried a gate that verified them only while they beat MTP for the request; the speeds here are with it. Verify batches stay at 8 rows, the
   same kernels as MTP, so output is identical to MTP alone. Flash-Next, five prompts (code, edit, JSON, mixed, prose):
   190.9 -> 210.4 t/s greedy, 188.5 -> 210.4 at temperature 0.7; edits gain the most (+32-44 %), the others are flat.
 - `GGML_CUDA_MOE_KQ_I8_IQ=0`, `GGML_CUDA_MMB_Q80_I8=0`: the release's exact INT8 prefill paths for routed IQ experts
@@ -220,8 +215,8 @@ NemoChonk-Nano needs three beyond the device selection: `GGML_CUDA_AR_SPIN_TIMEO
 - `MOE_HOST_POOL_TRANSPORT=map`: pins the host-read transport.
 - `MOE_PREFILL_ZERO_COPY_L1=0`: the release's r599 L1 zero-copy prefill off, so the mmap tier keeps its in-place
   prefill (0005).
-- `LLAMA_SPEC_HYBRID_ARBITER=0`: the release's r600 hybrid n-gram arbiter off; with `LLAMA_SPEC_NGRAM_GATE=1` our gate
-  (0017) stands it down anyway.
+- `LLAMA_SPEC_HYBRID_ARBITER=0`: the release's r600 hybrid n-gram arbiter off. Chosen while we had our own gate; not compared again
+  since the gate was dropped (r720).
 - `MOE_EXPERT_CACHE_SIZING=0`: the release's r604 per-layer arena sizing off. With it on, our mmap-tier prefill
   prefetch staging grows from 2 x 220 to 2 x 413 MiB per GPU and the 259K-token needle prompt runs out of VRAM at
   90 % of prefill. With it off: needle 6,358, 0 faults, the same output hashes.
@@ -268,8 +263,8 @@ gfx1201); everything else in 0008 and 0010 is.
 
 ## Qwen4-35B-A3B
 
-Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0015 is Qwen4 decode work at the verify
-width and 0013 its checkpoint cost; the release took the rest (our PRs #630, #632). `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm tensor`, r547 + 27,
+Qwen4 support is the release's (block 0301, upstream llama.cpp PR #33626). 0013 is its checkpoint cost;
+the release took the rest (our PRs #630, #632, #706). `Qwen4-35B-A3B-Q4_K_M.gguf` (BF16 hc), 2x R9700 `-sm tensor`, r547 + 27,
 `llama-cli -fa on -c 32768`, 256 greedy tokens: decode 128.3 t/s after a short prompt and 118.6 at a 22K prompt; with
 the MTP head 166.3 and 158.1.
 
@@ -291,7 +286,34 @@ History, measured on our builds while these patches were ours: Unsloth `NemoChon
 
 `-sm layer` without MTP decodes 70 t/s at depth 0. The table was measured on r578 + 36; the folds added in r586 + 41 (the former 0034-0041) gave about 8 % more decode and 14 % more MTP decode at depth 0 (`-sm tensor` 95 -> 103 t/s, `-sm tensor` + MTP n-max 3 131-134 -> 151-152 t/s), not re-measured with `bench/llbench.py`. With MTP (and MTP + `ngram-mod`) the greedy text equals the text without it in each split mode. `-sm tensor` against `-sm layer`: full-logit KLD 0.0015, same top token 98.2 % (wikitext, 4 x 2048), the size of the release-vs-upstream difference on this model; `-ts 5,6` gives the same. A slot saved under one split mode restores under the other (byte-identical re-save). With `ngram-mod` and no model drafter (rollback window 0) every draft takes the server's checkpoint path, which is not exact for NemoChonk in either split mode.
 
-## Validation (r707 + 23, 2026-12-31)
+## Validation (r720 + 18, 2027-01-01)
+
+- Rebased from r707 onto r720 (same upstream `96585a55b`), 23 -> 18 patches. In the release now: the KV index (r709, our PR #699), the 8-token
+  verify folds (r712 / r713, #700 / #702), the sparse-attention lists up to 393,216 cells (r717, #705) and the QK rotate reorder (r719, #706).
+  The old legacy-pool patch is replaced by 0017 and 0018 (our PR #709). No longer carried: the DFlash tap switch and the n-gram draft gate.
+  The short-tail checkpoint is in the release since r720 as an opt-in (#707); 0013 keeps it on at 64 tokens. Tree `eef657ef297e`.
+- NemoChonk-Nano at 384K, the production compose settings: the greedy text at 100K is still `acae5de9afcf` (187-192 t/s), 15 of 15
+  tool-call runs, two requests together, 0 faults. At 256K, `-b 2048`: prefill at 31K / 130K / 253K 5,526 / 5,258 / 4,984 t/s, decode
+  146 / 143 / 143 t/s, all codes found.
+- Full-logit KLD against r707 + 23: 0 on NemoChonk-Nano and Qwen3.8-Flash-Next.
+- Qwen3.8-Flash-Next with its compose file: greedy `d7a351727c4d`, 4.4K prompt set `3d96bb32167e`, mid prefill `cdd5e08de746`, depth texts
+  `27d8cc71738b` / `f3391c3d5148`, 256K needle 6,358 (3,969 t/s prefill), 0 faults. The second depth text was `ef508a43edb7`: the n-gram
+  gate is gone, so drafts have other widths. r707 + 23 with its gate off gives the new text, and without drafts both builds give one text.
+  Qwen4-35B-A3B (Q4_K_M): `883dd2a237df` / `212f535b5fd3`.
+- Qwen3.8-Flash-Next IQ3_S on one GPU with `--host-experts mmap`: r720 no longer waits for the GPU after a split's inputs, and with our
+  prefill prefetch that cost 20 % on long prompts (101K tokens 2,603 -> 2,070 t/s, same text). 0001 keeps the wait while the prefetch is on:
+  2,598 t/s, and 2,465 t/s at 260K (r707 + 23: 2,467). The stock release is not affected, nor are two GPUs under `-sm tensor`.
+- Validation suites on all 18 patches (7-model comparison against the stock r720 release, one-GPU configuration, `-sm layer` and
+  `-sm tensor`, Inkling-2-Mini): PASS, 0 problems, 0 warnings. 45 of 45 tool-call runs. Backend op tests pass (FLASH_ATTN_EXT, FLASH_ATTN_QSA,
+  MUL_MAT, MUL_MAT_ID). Compiles for gfx1100. These suites ran before the one-line change to 0001; after it, the one-GPU runs, the
+  production settings and the Qwen3.8-Flash-Next texts were run again.
+- Cards filled to the last ~50 MiB still abort when rocBLAS first needs memory (`CUBLAS_STATUS_ALLOC_FAILED`), here and on r707 + 23; with
+  ~400 MiB free per GPU all runs pass.
+- No stress run. `--act-type bf16` was not tested with this series.
+- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
+  from a fresh clone) is tree `eef657ef297e`.
+
+### r707 + 23 (2026-12-31)
 
 - Same 23 patches on r707; only 0003 changed (one GPU drain per split for the asynchronous graph inputs). Tree `fa8a5867d0c6`.
 - NemoChonk-Nano at 384K, the production compose settings, ms per step before -> after: one request at 52K tokens 18.75 -> 18.20
@@ -334,27 +356,4 @@ History, measured on our builds while these patches were ours: Unsloth `NemoChon
 - `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
   from a fresh clone) is tree `adc46cdc15f7`.
 
-### r684 + 23 (2026-12-29)
-
-- r684 + 22 plus 0023 (server only): the order in which waiting prompts are read on recurrent / hybrid models. The production
-  compose file now runs `-b 4096` (was 2048).
-- First token of a 1.6K-token follow-up sent during the read of a 165K cold prompt, NemoChonk-Nano, cold prompt on the lowest /
-  highest slot: without the patch 33.7 / 1.5 s at `-b 2048` and 1.8 / 1.8 s at `-b 4096`; with it 1.4 / 1.4 s and 1.8 / 1.8 s. A
-  new 10K prompt during the same read: 1.9 s and 4.2 s. A 60K prompt under a constant stream of 5K prompts finished in 173 s and
-  134 s. These runs predate the last edit, which turns the new order off while a request is paused for KV space; that
-  case was reviewed but not run.
-- The production compose settings, NemoChonk-Nano at 384K: greedy text `acae5de9afcf` at 100K. That is the text of `-b 4096`, with
-  or without the patch (`-b 2048`: `c8f11a1d9249`, as before). 15 of 15 tool-call runs. A 52K-token code context with the model's
-  default sampling: 112 t/s for one request, 133 t/s for two together. 0 faults.
-- The same model at 256K, `-b 2048`: prefill at 31K / 130K / 253K 5,522 / 5,220 / 4,946 t/s, decode 135 / 127 / 127 t/s, peak
-  30,967 MiB.
-- Qwen3.8-Flash-Next with its compose file: the same output as before. Greedy `d7a351727c4d`, the 4.4K prompt set
-  `48c8dc8d1949`, mid prefill `1997f40e8a3c`, depth texts `8bb1a8df2fa9` / `1eef80d2cd8b`, 256K needle 6,358 (4,192 t/s
-  prefill); 0 faults. Qwen4-35B-A3B (Q4_K_M): `883dd2a237df` / `8474808ebf1b`. 45 of 45 tool-call runs.
-- Validation suites on all 23 patches (7-model comparison against the stock r684 release, one-GPU configuration, `-sm layer` and
-  `-sm tensor`, Inkling-2-Mini): PASS, 0 problems, 0 warnings. The gfx1100 compile was not repeated for this server-only patch.
-- No KLD run and no stress run. `--act-type bf16` was not tested with this series.
-- `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`,
-  from a fresh clone) is tree `c29b1f60d9bf`.
-
-Earlier validation runs (r542 to r684 + 22) are in this file's git history.
+Earlier validation runs (r542 to r684 + 23) are in this file's git history.

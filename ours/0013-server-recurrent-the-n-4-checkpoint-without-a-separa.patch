@@ -1,16 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 03:54:26 +0000
-Subject: [PATCH 13/23] server, recurrent: the n - 4 checkpoint without a
+Subject: [PATCH 13/18] server, recurrent: the n - 4 checkpoint without a
  separate pass -- short remainders in one pass, keep-tail on a replay memory
 
-* server: no checkpoint tail break when a batch starts with at most LLAMA_CKPT_SHORT_TAIL (64) prompt tokens left
+* server: no checkpoint tail break when a batch starts with at most LLAMA_SERVER_CKPT_SHORT_TAIL (64) prompt tokens left
 
 The n - 4 tail break costs a whole extra forward pass plus a recurrent state copy (Qwen4 MTP-3 on
 2 x R9700: ~30 ms per request). For a short remainder the checkpoint taken (or kept) before the
 batch serves the restore instead; the next turn recomputes at most 64 more tokens. Not after an
 mtmd chunk in the same fill (that batch takes no checkpoint). Outputs equal --ctx-checkpoints 0
-for such prompts. LLAMA_CKPT_SHORT_TAIL=0 restores the old split.
+for such prompts. LLAMA_SERVER_CKPT_SHORT_TAIL=0 restores the old split.
 
 * server, recurrent: keep-tail -- the n - 4 checkpoint without a separate 4-token pass
 
@@ -28,7 +28,7 @@ that pass (LLAMA_STATE_SEQ_FLAGS_RS_COMMITTED: committed position, nothing pendi
   memory (part of the graph reuse key, hybrid inputs too).
 - server: LLAMA_CKPT_KEEP_TAIL (on unless 0) drops the offset-4 break and arms the slot whose
   prompt ends in the decoded view; the committed checkpoint stores the n - 5 nextn row as the MTP
-  stash. Remainders of at most LLAMA_CKPT_SHORT_TAIL tokens take no n - 4 checkpoint, as before.
+  stash. Remainders of at most LLAMA_SERVER_CKPT_SHORT_TAIL tokens take no n - 4 checkpoint, as before.
 
 Qwen4 MTP-3 on 2 x R9700 -sm tensor: prompt time -22 ms per request from 64 words up, Flash-Next
 -38..-42 ms; decode cost per step unchanged. Outputs change like any ubatch-split change.
@@ -39,18 +39,18 @@ is stored (n_keep == 0).
 ---
  ggml/include/ggml.h                   |   8 +-
  ggml/src/ggml-cpu/ggml-cpu.c          |   3 +-
- ggml/src/ggml-cpu/ops.cpp             |  14 ++-
+ ggml/src/ggml-cpu/ops.cpp             |  14 +++-
  ggml/src/ggml-cuda/gated_delta_net.cu |  43 ++++++++--
  ggml/src/ggml.c                       |   7 ++
  include/llama.h                       |  12 +++
  src/llama-context.cpp                 |  29 +++++++
  src/llama-graph.cpp                   |   7 ++
  src/llama-graph.h                     |   1 +
- src/llama-memory-recurrent.cpp        |  56 ++++++++++--
+ src/llama-memory-recurrent.cpp        |  56 +++++++++++--
  src/llama-memory-recurrent.h          |   9 +-
  src/models/delta-net-base.cpp         |  31 ++++---
- tools/server/server-context.cpp       | 117 +++++++++++++++++++++++++-
- 13 files changed, 301 insertions(+), 36 deletions(-)
+ tools/server/server-context.cpp       | 113 ++++++++++++++++++++++++--
+ 13 files changed, 292 insertions(+), 41 deletions(-)
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
 index 7b382111f0..735fc0764e 100644
@@ -93,7 +93,7 @@ index 1caa4236ba..0ec9868fc4 100644
                      } break;
                  case GGML_OP_HC_MIX:
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index cc651f2970..99c25aba6f 100644
+index a8f6ef4c40..f61411c659 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -11589,16 +11589,20 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
@@ -681,7 +681,7 @@ index de81367a6a..cce4544d5f 100644
      }
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 37302c9af7..42419aa9a0 100644
+index 7091686c5a..403dbdcb31 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -387,6 +387,11 @@ struct server_slot {
@@ -722,9 +722,9 @@ index 37302c9af7..42419aa9a0 100644
 +    // FINDINGS 1329).  The checkpoint holds the committed state (LLAMA_STATE_SEQ_FLAGS_RS_COMMITTED): the same
 +    // position and contents as the split's checkpoint.  The ubatch split changes, so the outputs change like any
 +    // ubatch change (= --ctx-checkpoints 0 for the prompt pass).
-+    // LLAMA_CKPT_SHORT_TAIL (see the checkpoint tail break in the prompt batching)
++    // LLAMA_SERVER_CKPT_SHORT_TAIL (see the checkpoint tail break in the prompt batching)
 +    static int ckpt_short_tail() {
-+        static const int k = [] { const char * e = getenv("LLAMA_CKPT_SHORT_TAIL"); return e != nullptr ? std::max(0, atoi(e)) : 64; }();
++        static const int k = [] { const char * e = getenv("LLAMA_SERVER_CKPT_SHORT_TAIL"); return e != nullptr ? std::max(0, atoi(e)) : 64; }();
 +        return k;
 +    }
 +
@@ -805,21 +805,24 @@ index 37302c9af7..42419aa9a0 100644
                      // TODO: do the same for all models, then remove process_mtmd_chunk()
                      if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
                          if (!add_prompt_mixed(slot)) {
-@@ -6218,11 +6270,25 @@ private:
+@@ -6218,7 +6270,7 @@ private:
                          //  - 4 + n_ubatch
                          //  - 4
                          // ref: https://github.com/ggml-org/llama.cpp/pull/20288
--                        if (do_checkpoint) {
-+                        // LLAMA_CKPT_SHORT_TAIL=K (local, default 64, 0 = off): no break when this batch started with at
-+                        // most K prompt tokens left.  The tail break costs a whole extra forward pass plus a state copy
-+                        // (Qwen4 MTP-3 on 2 x R9700: ~30 ms per request, FINDINGS 1329), while a restore that needs the
-+                        // n - 4 state can use the checkpoint taken (or kept, after a restore) before this batch
-+                        // (near_prompt_end, at most K tokens earlier): the next turn whose prefix diverges near the end
-+                        // recomputes up to K more tokens inside a pass it runs anyway.  A fresh prompt that short gets
-+                        // no checkpoint at all and is recomputed whole.  Not after an mtmd chunk in this fill: that
-+                        // batch takes no checkpoint (has_mtmd), so the tail break is its only end-of-prompt one.  The
-+                        // ubatch split changes (one chunk instead of two), so the outputs change like any ubatch change
-+                        // (= --ctx-checkpoints 0).
+-                        // LLAMA_SERVER_CKPT_SHORT_TAIL=K (opt-in, default 0 = off; 0 restores the pre-change split):
++                        // LLAMA_SERVER_CKPT_SHORT_TAIL=K (local default 64, the release has 0 = off; 0 restores the pre-change split):
+                         // no break when this batch started with at most K prompt tokens left.  The break costs a
+                         // forward pass of its own plus a state copy.  A restore near the end of the prompt then uses
+                         // the checkpoint from before this batch (at most K tokens earlier) and recomputes those
+@@ -6226,15 +6278,15 @@ private:
+                         // an mtmd chunk in this fill: that batch takes no checkpoint (has_mtmd), so the break is its
+                         // only one.  The prompt runs as one chunk instead of two, so the output equals that of
+                         // --ctx-checkpoints 0 for such prompts.
+-                        static const int ckpt_short_tail = [] {
+-                            const char * e = getenv("LLAMA_SERVER_CKPT_SHORT_TAIL");
+-                            return e != nullptr ? std::max(0, atoi(e)) : 0;
+-                        }();
+-                        if (do_checkpoint && (has_mtmd || (int32_t) slot.task->n_tokens() - n_prompt_start > ckpt_short_tail)) {
 +                        const bool kt_fill = kt_slot && !has_mtmd;
 +                        if (do_checkpoint && (kt_fill || has_mtmd || (int32_t) slot.task->n_tokens() - n_prompt_start > ckpt_short_tail())) {
                              static const int checkpoint_offsets[] = {4 + n_ubatch, 4};
@@ -832,11 +835,11 @@ index 37302c9af7..42419aa9a0 100644
                                  const int n_last = std::min(n_batch, offset);
                                  if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
                                      should_break = true;
-@@ -6281,6 +6347,11 @@ private:
+@@ -6293,6 +6345,11 @@ private:
  
                          slot.stats.n_gen = 0;
                          slot.i_batch     = batch.size() - 1;
-+                        // a remainder of at most LLAMA_CKPT_SHORT_TAIL tokens takes no n - 4 checkpoint at all (the
++                        // a remainder of at most LLAMA_SERVER_CKPT_SHORT_TAIL tokens takes no n - 4 checkpoint at all (the
 +                        // pre-batch one serves, as without keep-tail): its copy would cost more than the recompute
 +                        slot.kt_idx      = kt_slot && !has_mtmd && (int32_t) slot.task->n_tokens() - n_prompt_start > ckpt_short_tail() ?
 +                                           slot.i_batch : -1;
@@ -844,7 +847,7 @@ index 37302c9af7..42419aa9a0 100644
  
                          slot.init_sampler();
                      } else {
-@@ -6534,11 +6605,15 @@ private:
+@@ -6546,11 +6603,15 @@ private:
  
          // fix the batch index of the other slots, then drop the entries of the victim
          victim->i_batch = -1;
@@ -860,7 +863,7 @@ index 37302c9af7..42419aa9a0 100644
              for (auto & i : slot.spec_i_batch) {
                  i -= n_removed_before(i);
              }
-@@ -6611,6 +6686,21 @@ private:
+@@ -6623,6 +6684,21 @@ private:
  
          // yield to the queue, so we can still handle metrics tasks while decoding
          // note: the sync is done here too, so that the wait is also covered by the yield
@@ -882,7 +885,7 @@ index 37302c9af7..42419aa9a0 100644
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {
              ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
-@@ -6619,6 +6709,8 @@ private:
+@@ -6631,6 +6707,8 @@ private:
              }
          });
  
@@ -891,7 +894,7 @@ index 37302c9af7..42419aa9a0 100644
          if (ret != 0) {
              // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
              // get a cell and no smaller batch can fit: make room by pausing a request.
-@@ -6702,6 +6794,23 @@ private:
+@@ -6714,6 +6792,23 @@ private:
              }
          }
  

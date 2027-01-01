@@ -1,3 +1,124 @@
+> **ARCHIVED (2026-12-31, r720): PR #707 `ckpt-short-tail-r713` landed in block `0019`** --
+> contributor PR #707 (`@briansp2020` `register`) merged into `main` (`1e6f8fdb`) and folded by last-touch:
+> `tools/server/server-context.cpp` (`0019`, feature layer `0016`) adds the opt-in `LLAMA_SERVER_CKPT_SHORT_TAIL=K`
+> (default unset/`0` = off; maintainer decision: opt-in because short-prompt chunking then equals
+> `--ctx-checkpoints 0` and greedy text can move), skipping the `n - 4` checkpoint break when a prompt batch starts
+> with at most K prompt tokens left (short prompt one pass, no fresh checkpoint; cached prefix + short tail
+> checkpoints at the tail start; over-threshold prompt unchanged).  New gate **97** `scripts/gate-ckpt-short-tail.sh`
+> PASS on gfx1201/gfx1100/gfx1151 (2.30x / 2.15x / 1.92x short-prompt speedup, default == `=0`, `=64` short text ==
+> `--ctx-checkpoints 0`, over-threshold text/checkpoint unchanged); `gate-ckpt-reuse.sh`, server gates, MTP
+> four-axis, `llama-batched-bench`, canonical prefill-logits and coherence all PASS; numeric row
+> `r720-ckpt-short-tail` (`opt-in`, server probe 0.000503 / 100.000 % over 12 short prompts).  Release
+> `v20-96585a55b-r720` prepared (tree `ee521a90307f4ad5ff54811cfc36ea1d8a8a613f`, derived tip `31760a518`);
+> submission archived at `archive/work/pr-707-ckpt-short-tail-r720/RESOLUTION.md`; record `WORKLOG.md` 261231.030,
+> `INVARIANTS.md` r720, `patches/README.md` 261231.030, `benchmarks/2026-12-31-pr707-ckpt-short-tail.md`.
+
+> **ARCHIVED (2026-12-31, r719): PR #706 `qk-rotate-verify-r713` landed in blocks `0007` + `0019`** --
+> contributor PR #706 (`@briansp2020` `register`) merged into `main` (`a2d4c02a`) and folded by last-touch:
+> `ggml-cuda.cu` (`0019`, feature layer `0016`) accepts a strided `VIEW` Q at the projection (<= 8 tokens) and
+> defers the quantized-KV Hadamard rotation at 2..8 tokens under `GGML_CUDA_QK_ROTATE_VERIFY` (default ON, `=0`
+> restores pre-change), with a `QK_ROTATE_VERIFY ARM` census under `GGML_CUDA_QK_PAIR_CENSUS`; `concat.cu` (`0007`)
+> bounds the tiled transposed CONCAT fast path at `src1->ne[2] <= 65535` (grid z).  Exact: -0.000000 / 100.000 %
+> KLD at Qwen4 q8_0 ub8, text identical (MTP `266 chars sha=9d1f19ec133e`), CONCAT 254/254 on all three arches,
+> rocprofv3 launch counts 210 pair/210 fwht -> 0/420 + 420 singles.  Release `v20-96585a55b-r719` prepared (tree
+> `79fac28074a50735c6ddce158910d418eb685602`, derived tip `d962316b2`); submission archived at
+> `archive/work/pr-706-qk-rotate-verify-r719/RESOLUTION.md`; record `WORKLOG.md` 261231.028, `INVARIANTS.md` r719,
+> `patches/README.md` 261231.028, `benchmarks/2026-12-31-pr706-qk-rotate-verify.md`.
+
+> **ARCHIVED (2026-12-31, r718): PR #708 `fix-moe-cache-event-lifetime-r715` landed in blocks `0014` + `0016` + `0018` + `0019`** --
+> contributor PR #708 (`@zhq445078388` `register`, Windows 2x R9700 report) retires every long-lived cross-context
+> MoE expert-cache event at stream destruction (`moe_stream_event` / `moe_cache_stream_destroyed`), moves the staging
+> order event to per-context lifetime, adds the `dr_map`/`dr_lag`, gather, bounce, span, pool-slot, cold-fence
+> (per-stream double-buffered), sink-ring and split-cold coverage plus `slot_need_cold_drain` and orphan-handle
+> cleanup; folded hooks into `0016` (deferred from the submission's `0012` target so the new `moe_cache_stage_table`
+> signature and `0014` fields share one rung; closure stays 17) and added the CPU-only `test-moe-event-lifetime` mock
+> contract (`0018`) with the missing `#include <cstdint>` Linux build fix; no new env/option/`#define`/block.
+> Linux: the contributor's Windows `0xC0000005` crash was not reproduced (ROCm 10.2 accepts a live event after
+> `hipStreamDestroy`; unpatched r717 3-round Qwen4-35B-A3B `-sm tensor` turnover rc0 3/3 identical text; patched
+> build one text on the same turnover and a two-context isolation probe), but the cross-context lifetime/ordering
+> defect is platform-independent; `validate-set.sh` PASS, whole-set builds gfx1201/gfx1100/gfx1151,
+> `check-shlib-symbols.sh` 16/16 all three, `check-offline-tests.sh` PASS, `gate-prefill-logits.sh` 0.000000 /
+> 100.000 %, `gate-host-pool.sh` 64/64, `gate-moe-promise.sh`, `gate-host-expert-text.sh` 3/3,
+> `gate-moe-residency-repro.sh --quick`, `gate-two-lane-prefill.sh` 15/15, `gate-fusion-alias-copy.sh`,
+> `gate-moe-cache-cli.sh --no-prefix`, MTP four-axis and `llama-batched-bench` PASS; release
+> `v20-96585a55b-r718` prepared (tree `dcd9d45e22993e887e604f96fd47d02781231639`, derived tip `03bdaed44`);
+> submission archived at `archive/work/pr-708-moe-event-lifetime-r718/`; record `WORKLOG.md` 261231.026,
+> `INVARIANTS.md` r718, `patches/README.md` 261231.026, `benchmarks/2026-12-31-pr708-moe-event-lifetime.md`.
+
+> **ARCHIVED (2026-12-31, r717): PR #705 `bitmap-lists-384k-r713` landed in blocks `0004` + `0016`** --
+> contributor PR #705 (`@briansp2020` `register`) merged into `main` (`6064de65`) and folded by last-touch:
+> sparse top-k attention union lists use the shared-memory bitmap up to 393216 cells under `GGML_USE_HIP` (was
+> 262144; CUDA/MUSA keep 262144), 10 bytes/64 cells + ~1 KiB static = ~61 KiB of AMD's 64 KiB LDS, same dense/1A
+> accumulation order so exact; comment in `fattn.cu` updated.  Extended `fah384k` harness 42/42 output hashes
+> identical pre/post on gfx1201/gfx1100/gfx1151 incl. the changed 262145..393216 path and 393217 byte-plane
+> control; no new env/option/define/block; release `v20-96585a55b-r717` prepared (tree
+> `377425b94bc1b0439ee4fec8ce639cdfe58dba0c`, derived tip `9899f94a9`); submission archived at
+> `archive/work/pr-705-sparse-list-bitmap-384k-r717/RESOLUTION.md`; record `WORKLOG.md` 261231.024, `INVARIANTS.md`
+> r717, `patches/README.md` 261231.024, `benchmarks/2026-12-31-pr705-sparse-list-bitmap-384k.md`.
+
+> **ARCHIVED (2026-12-31, r715): `host-memory-unification/` landed and moved to [`../archive/work/host-memory-unification/`](../archive/work/host-memory-unification/README.md)** --
+> the campaign implemented the unified host-allocation scope `ggml/src/ggml-host-alloc.{h,cpp}`
+> (PAGEABLE/LOCKED/DEVICE/DEVICE_RO, `GGML_HOST_ALLOC_DRIVER=1` diagnostic, real lock-range helper), migrated
+> every census-M site (loader staging/ring, `ROCm_Host`, KV stage + growable pool mirror, host-expert pool
+> with deferred pin, GTT store, all CUDA staging/bounce/rings, MoE cache rings, allreduce/control pages,
+> lazy-reader arena LOCKED, `emb_scratch` DEVICE), added the U7 D2H destination-shape policy and the
+> `set_tensor_async_snapshots` scheduler contract, resolved the file-backed `moe_cache_pins` finding as a real
+> mlock/VirtualLock pin, and wired `scripts/check-host-alloc.py` into `validate-set.sh`.  Rebased onto r714 and
+> folded by last-touch into existing blocks `0001`/`0002`/`0012`/`0013`/`0014`/`0016`/`0019` (no block
+> added/renumbered, `0300` unchanged, retired `LLAMA_LOAD_ANON_MLOCK`, new diagnostic `GGML_HOST_ALLOC_DRIVER`,
+> no numeric register row); release `v20-96585a55b-r715` prepared (tree
+> `b6599f4b591c2d27c4bbe70d8f13845c1e24967c`, derived tip `3119cddc6`); validated on the multi-GPU box plus
+> gfx1100/gfx1151 builds/coherence and `gate-uma-experts --quick --no-ram` on gfx1151; U1 all load modes one
+> text + mode parity (host-limited absolute rate on PCIe5 x8 lanes, r714 baseline identical); Windows validation
+> and the optional gfx1151 `--kld` arm remain owed; record `WORKLOG.md` 261231.020, `INVARIANTS.md` r715,
+> `patches/README.md` 261231.020.
+
+> **ARCHIVED (2026-12-31, r713): PR #702 `dec8-gfx11-r711` landed in block `0016`** --
+> contributor PR #702 (`@briansp2020` `register`) was merged into `main` (`d47ef24d`) and folded by last-touch
+> into block `0016`: the RDNA3_0 head-128 GQA-16 q8_0 decode/verify `p3_attn` kernel handles 8 tokens per block
+> for 5..48 tokens on gfx1100/gfx1101 (gfx1102/1103 stay 4), skips fully masked tiles up to 12K cells, and uses
+> `p3_combine` (same part order as `flash_attn_combine_results`) for the sparse stored rows; bit-identical
+> (0.000000 / 100.000 % KLD points, op perf Q=8 -15.5 %, Q=32 -11.8 %, real prompts/tg flat), with wide-band
+> Q=5..8 op-matrix cases added.  Release `v20-96585a55b-r713` prepared (tree
+> `9a1316a342a01b194d143c42a09b082df5e00893`, derived tip `8441ddc85`); submission archived at
+> `archive/work/pr-702-decode-8tok-r713/RESOLUTION.md`; record `WORKLOG.md` 261231.016, `INVARIANTS.md` r713,
+> `patches/README.md` 261231.016, `benchmarks/2026-12-31-pr702-decode-8tok.md`.
+
+> **ARCHIVED (2026-12-31, r712): PR #700 `verify-folds-wide-r707` landed in blocks `0007` + `0014` + `0016`** --
+> contributor PR #700 (`@briansp2020` `register`) was merged into `main` (`c134a0f7`) and folded by last-touch
+> (`mmvq.cuh`/`topk-moe.cu` deferred to `0014` for closure): the RDNA4 verify-width folds that stopped at 4 tokens
+> (Q8_0 row concat + GDN epilogue/elision, NemoChonk GDN tail, router + top-k) now take 5..8 tokens behind
+> `GGML_CUDA_VERIFY_FOLDS_WIDE` (default on RDNA4, `=0` restores 4; RDNA3 keeps 2..4), with a per-token-width
+> `GGML_CUDA_GDN_EPI_LOG` census and extended gates 74/76.  Release `v20-96585a55b-r712` prepared (tree
+> `15e297af2471ac981360b1306ee44ad9f9d57480`, derived tip `c6e07529b`); submission archived at
+> `archive/work/pr-700-verify-folds-wide-r711/RESOLUTION.md`; record `WORKLOG.md` 261231.014, `INVARIANTS.md` r712,
+> `patches/README.md` 261231.014, `benchmarks/2026-12-31-pr700-verify-folds-wide.md`.
+
+> **ARCHIVED (2026-12-31, r709): PR #699 `kv-seq-index-r707` landed in blocks `0012` + `0014`** --
+> contributor PR #699 (`@briansp2020` `register`) was merged into `main` (`067f350b`) and folded by last-touch:
+> `seq_rm_scan()` walks the per-sequence position index under the parked-region bound and the first mask row of
+> a sequence comes from the cell bitmap plus near-batch cells (`LLAMA_KV_MASK_BITS=0` restores the old loop;
+> removal has no switch), with `tests/test-kv-cache.cpp` coverage added for `seq_bits` and bounded `seq_rm`.
+> Release `v20-96585a55b-r709` prepared (tree `6d3e07980646863e8a42be5a175772c59ba995ed`, derived tip
+> `505e56edf`); submission archived at `archive/work/pr-699-kv-seq-index-r708/RESOLUTION.md`; record
+> `WORKLOG.md` 261231.004, `INVARIANTS.md` r709, `patches/README.md` 261231.004.
+
+> **ARCHIVED (2026-12-31, r707): `rdna3-residuals/` closed and moved to [`../archive/work/rdna3-residuals/RESOLUTION.md`](../archive/work/rdna3-residuals/RESOLUTION.md)** --
+> the residual-cleanup campaign seeded 2026-12-30 after the `rdna4-to-rdna3` promotion closed all items: R1
+> gfx1151 dense-Q4_K/Q6_K hipBLASLt route **shape predicate validated** (`K % 1024 == 512`, RDNA3_5 only;
+> Glimmer halo pp2048/4096 +15.4/+14.4 %, Flash-Next +0.6/+1.1 %, Qwen4 neutral; KLD 0.000453/99.055 %
+> PASS, text identical, width probe maxdiff 0, MUL_MAT 4132/4132; candidate patch not folded); R2 closed
+> (R2a NemoChonk co-launch graph-order unreached both packs; R2b gfx1100 MTP draft Q8_0 T=1 `small_m=1`
+> decline closed by a 2-line candidate with exact `SHEXP_CHECK` and identical text, no measurable timing win;
+> R2c gfx1151 co-launch never arms on available configs; R2d cat2 reached Flash-Next halo and qkvz Q6_K now
+> reached Flash-Next fingon, `mmid` mark unreached, F32-mix HC write+read fires vs MXFP4 BF16 decline; R2e
+> closed/not justified); R3a/R3c deferred, R3b/R3d closed, R4a closed/R4b candidate, R5/R6/R7 closed, R8
+> record done (`TODO` #507 left OPEN pending maintainer and has since closed at `WORKLOG.md` 261231.012).  No delivery block/option/env/TODO was taken; no
+> `wip/` stub left.  Two candidates remain under `archive/work/rdna3-residuals/patches/` for the maintainer's
+> fold decision (R1 `01c0e8f2…`, R2b `e7176406…`, plus R4b `d84f7742…`).  Records:
+> `archive/work/rdna3-residuals/RESOLUTION.md`, `results/r1-kquant-cublas-gfx1151-shape.md`,
+> `results/r2-moe-reach-residuals.md`; `WORKLOG.md` 261231.001.
+
 > **ARCHIVED (2026-12-30, r707): PR #697 `kv-window-credits-r705` landed in blocks `0016` + `0019`** --
 > contributor PR #697 (`@briansp2020` `register`) was merged into `main` (`6fc91cb8`) for the formal merged-PR
 > acknowledgement, then folded into existing blocks `0016` + `0019` by last-touch: a windowed-KV device->host
@@ -698,8 +819,9 @@
 > `ENVIRONMENT.md` §17.0 (the ring depth and look-ahead) and `DIAGNOSTIC.md` §17.0 (the kill switch, the oracle, the
 > test hooks and the loader arm).  Gates: `gate-kv-residency.sh`, `gate-prefill-logits.sh` (`--ab "LLAMA_KV_STAGE=0"`
 > on a multi-device point), `gate-kv-admit.sh`, the `all` build, `check-shlib-symbols.sh` on both VMM configurations,
-> `check-gpu-faults.sh`.  `host-memory-unification/` **stays open in `wip/`** — the wider host-allocation policy it
-> was split from is not activated by this promotion (the loader arm ships synchronously, ring dropped).
+> `check-gpu-faults.sh`.  The wider host-allocation policy `host-memory-unification/` was subsequently promoted
+> at r715 (`archive/work/host-memory-unification/`); this adaptive promotion did not activate it (the loader
+> arm shipped synchronously, ring dropped).
 
 > **Archived (2026-12-03): five finished campaigns left `wip/` in one pass**, each with no open work of its own.
 > **`expert-transfer-engine/`** — the transport question is answered (bytes and first-completion latency, not
@@ -886,14 +1008,8 @@ is the signature of a stub, not of a campaign.
 
 | directory | what | status |
 |---|---|---|
-| [`rdna3-residuals/`](rdna3-residuals/README.md) | **residual cleanup campaign seeded 2026-12-30 from the `rdna4-to-rdna3` campaign's leftovers** (ahead of the r702 promotion that archives `rdna4-to-rdna3`): `R1` shape-scoped gfx1151 dense-Q4_K hipBLASLt route; `R2` MoE reach/co-launch gaps (NemoChonk graph order, gfx1100 MTP draft, gfx1151 packing, concat/HC/MMB gaps); `R3` Q4KW gfx11 Q5_K/Q6_K + routed/MoE Q4_K breadth and gfx1151 `MMQ_FEW` Q4_K `2xint2` loader gap; `R4` routed `IQ1_M` reach + gfx1151 routed Q4_K big-tile tuning; `R5` GDN BF16/hi-lo parked; `R6` gate calibration (`gate-hc-fusions.sh` BF16-hc pipe/anchors, `gate-ple-conv.sh` unserved-iGPU labels); `R7` 2-device gfx1100 d64K QSA3 gap, scripted baseline/census harness, fresh halo baselines; `R8` record close-out. `README.md` carries scope/rules/models/oracles and the closed refutations; `ITEMS.md` the register; `HANDOVER.md` the clean-session prompt. | **OPEN — cleanup/scoping only: nothing in `patches/`, nothing applied, no delivery block/option/env/TODO taken.**  Parent `rdna4-to-rdna3` work ships via r692/r696 and the pending r702 promotion; this campaign owns only the reach/tuning/gate/verification residuals left after it, and does not re-open closed refutations without new evidence. |
 
-| [`vram-headroom-audit/`](vram-headroom-audit/README.md) | **who allocates the VRAM the slab headroom has to keep free** — the delivery's census reports `outside_max` / `outside_failed` / `free_min` as *sizes* and never names a caller, and part of the demand is allocated **inside** rocBLAS / hipBLASLt where no llama.cpp instrument can see it.  A `wip/`-only LD_PRELOAD interposer (`hipalloc-trace.so`) under every HIP/CUDA-driver allocation entry point records size + the caller stack (`module+offset`, symbolized by `symbolize.py` against the build's `.symtab`), plus a per-device free-VRAM sampler.  Measured on 1× R9700, 35B-A3B Q8_0 `-ncmoe 40`, 15 748-token prompt: the post-slab outside demand is **~615 MiB**, of which **512 MiB is the one-shot H2D bandwidth probe** (`ggml_backend_cuda_stage_h2d_gbps`) — it *asks* the slab arena first and loses to the priming cache sizing, so it falls back to a raw `cudaMalloc` that no census and no `GGML_CUDA_MIN_FREE_MIB` floor can see (`MOE_EXPERT_CACHE_MIB=4096` reads `from the slab arena` on the same shape); rocBLAS's own 32 MiB is boundable with `ROCBLAS_DEVICE_MEMORY_SIZE` (32 → 8 MiB, same text, same speed); hipBLASLt's 25 + 8 MiB are one-shot and uncontrollable; and llama's own 32 MiB-per-stream rocBLAS workspace is a raw `cudaMalloc` (`common.cuh:2988`).  A headroom sweep of 1536 → **256** MiB completed every arm with `outside_failed=0` (the slab extends into the reserve), so the 1536/1664/1792 default is sized for the *recorded* shapes (a second context's 741 MiB single allocation, the 400 MiB Meta all-reduce temp), not for this one | **OPEN — investigation only: nothing in `patches/`, no block proposed, no fix written** (F1/F4 touch code a block owns and a probe or headroom change is a delivery change with its own gate ladder).  One dGPU on this box, so the multi-device path of the instrument and the multi-device shapes are unexercised and cited from `INVARIANTS.md` r343.  `README.md` §5 is the findings, §6 the managed-vs-library split, §7 what was not done |
-| [`kv-residency-cleanup/`](kv-residency-cleanup/README.md) | the **residue** of the KV-residency campaign (`TODO` **#118**, archived as [`archive/work/kv-residency/`](../archive/work/kv-residency/CLOSEOUT.md)): the residency gate (`P0` — **BUILT 2026-11-01**, `scripts/gate-kv-residency.sh`), O1's go/no-go, a window for a *separate* non-MTP draft model (MTP heads are windowed), and the close-outs those imply; the old pool-size policy question is closed at r247 (size derived from the model, not a knob) | **OPEN — decisions, no new mechanism.**  Goals A (window), B (attendance pool) and C (MTP draft window) all ship in block 15 (r178/r190/r193, +r196/r197); `TODO` #121-#125, #129 and #122 are closed; #124 (the `-sm tensor` window) shipped in r204 and the missing residency gate (P0) landed in r206 as repo tooling, so what is left here is O1, a window for a separate non-MTP draft (MTP draft contexts, embedded or separate `-md`, are covered), and the close-outs; the fixed-count/pool-size question closed at r247 (derived size; numeric value accepted-and-ignored) |
 | [`fp8-support/`](fp8-support/README.md) | native FP8 E4M3 for RDNA4 — an FP8 **weight type** (`GGML_TYPE_F8_E4M3`), the WMMA GEMM, and the HF `safetensors` conversion path (`TODO` **#472**, re-issued 2026-12-13; the old `#116` was deleted from `TODO.md` on 2026-12-11 with no record) | PARKED (2026-09-26; handle re-issued 2026-12-13) — **not dead, just low priority** — rebased and building, fully RDNA4-gated, but **gate 2 failed** (the fp8 4B is 0.69x Q8_0 where cllm had 1.16x, because the delivery's MMB/GEMM work made Q8_0 +32 % and the fp8 WMMA path did not follow).  Resume actions are in `PLAN.md`.  Not closed — paused behind the delivery work |
-| [`vram-resident-slots/`](vram-resident-slots/README.md) | VRAM-resident slot snapshots for `llama-server` (`TODO` **#112**, moved here 2026-10-28) | PARKED (2026-10-28) — **scoping note only, nothing implemented**, and not scheduled.  r157 made the `LLAMA_STATE_SEQ_FLAGS_ON_DEVICE` arm usable (2.23 s -> **14.7 / 17.2 ms** for a 213.6 MiB state on 2 GPUs, faster than the host path's 21.9 / 38.9 ms), so keeping a slot snapshot in VRAM is a *memory-placement* decision now, not a performance one.  Nothing outside `tests/test-llama-context` calls it, and §4 of the README lists what a server would still need: an explicit snapshot handle (the arm allows one per seq id and keeps it until the context dies), a budget/erase path and a `--fit` term, a refusal policy so the expert arena is not the OOM chain's sacrifice, multi-range support in `llama_memory_recurrent` (a hybrid model's interleaved slot aborts), and invalidation on context recreation (a device snapshot is not portable the way a host blob is) |
-| [`slab-draft-aux-reserve/`](slab-draft-aux-reserve/README.md) | **a 2.4 GiB VRAM accounting error in the movable-boundary slab's draft reserve**: `ggml_cuda_slab_set_aux_reserve()` is written by *every* preflight that returns "cache on", so the slab's `aux` is whatever the **last** call carried.  A draft model with host-resident experts (`--spec-draft-cpu-moe`, `-otd exps=CPU`) runs its own preflight **last** and passes the flat, weights-inclusive `LLAMA_MOE_CACHE_AUX_RESERVE_MIB_DEFAULT` (3 584 MiB) instead of the target's derived draft-**context** reserve (1 223 MiB) — double-charging the draft's weights, which were loaded before the slab.  Measured on the one-card QFN `runme` (6 991-token prefill + 2 000 greedy tokens, heat prior pinned, interleaved): arena **12 365.3 → 11 803.3 MiB**, i.e. *below* the arm that moved nothing, although 2 326 MiB of draft weights left the device (2 888 MiB absorbed by the reserve); `MOE_EXPERT_CACHE_AUX_RESERVE_MIB=1223` recovers **+2 436 MiB** (29.7 % residency, hit 0.773 → 0.820), text identical in all 21 runs.  Side measurements kept with it: MTP is **+37 %** decode (61.44 vs 44.80 t/s) for 3 466 MiB of arena, and the arena's own decode slope here is **+6.3 % for +7.2 pp** residency (≈0.87 %/pp — *not* r144's flat 2-GPU curve); drafting from host costs +1.7-2.0 s/2 000 tokens, so moving the draft's experts host-side is a net loss even with the reserve fixed.  Harness + raw rows in the directory | **OPEN — bug found and measured 2026-11-14, NOT fixed; nothing in `patches/`, no `TODO` handle yet.**  The code is spread over blocks **09** (the preflight), **10** (the slab) and **14** (`common_draft_reserve_derive`), so the fix is a block amendment and needs the maintainer's go-ahead (§7).  Four fix options costed in the README (§6): writer identity, min-of-derived, a per-model context-only estimate for the draft's own preflight, or document-only.  The latch that allows a later smaller aux is deliberate (`--spec-draft-kv-window`) and must survive any fix |
-| [`host-memory-unification/`](host-memory-unification/README.md) | **the unified host-side buffer/memory policy** (H2D/D2H + weight loading): the delivery allocates host memory four different ways — the driver's pinned pool (`hipHostMalloc`), a `malloc`'d CPU-buft staging block, an anon `mmap` + `MADV_HUGEPAGE` + `mlock` + `hipHostRegister` range, and a VMM `cuMemCreate(HOST)` mapping — and the *shape* alone was measured to move staged decode by 50 % on a path that never touches those buffers ([`adaptive-kv-stream-comparison/PROGRESS.md`](../archive/work/adaptive-kv-stream-comparison/PROGRESS.md) §S3.9: every `--load-mode` 24.7 t/s and 86.5 % copy overlap with the seed arm, against 16.5 t/s and 62.7 % without it).  The pattern already exists four times in-tree under three names (the KV pool mirror, the stage mirror, the host-expert pool, and now the loader arm), so the campaign is to name it once: one allocator API (`owned`/`device-accessible`/`locked`/`page-aligned`/`growable`), every site migrated, the loader's async-upload overlap KEPT, and the census of remaining `hipHostMalloc` users driven to zero or given a written reason (the KV spill's VMM host mapping is not CPU addressable, so it keeps its own shape) | **OPEN — nothing implemented, nothing in `patches/`, no block proposed, no `TODO` handle taken (its own `-wip` revision track).**  Seeded by the maintainer's own proposal and by `LLAMA_LOAD_ANON_MLOCK` on the fork's `wip/adaptive-kv-stage`; its first item is the deciding experiment (own the pages AND keep the async upload, via `hipHostRegister`), because the seed arm currently drops the ring and that is what decides whether "one allocator" is real or whether the driver's pool is unusable in some process states.  Read the `README.md` §3 for the rung list (U1-U6) and §6 for the hazards already paid for (`hipHostRegister` is not a pin per rocm #14771; `hipHostMalloc` costs 2.2 s + 1.1 s of a ~10 s load; the *cause* below the identical API/ioctl call counts is still unnamed).  **§8 is issue #434's angle (2026-12-05)**: the same shape question in the latency-bound regime (a few KiB per decoded token, per hosted layer), the **D2H read direction**, which is the one site with no shape policy at all (`get_tensor_async` is a bare `cudaMemcpyAsync` while its synchronous neighbours bounce through the pin chunk), and the platform line (a Windows HIP small copy costs 40-70 us against ~1 us here, so no shape conclusion transfers); U7 is the rung, and it also carries the ring's **snapshot-at-issue** contract that the scheduler cannot currently express and pays a full drain per host input for |
 | [`rdna4-decode-survey/`](rdna4-decode-survey/README.md) | **a backlog of independently derived decode items**, seeded 2026-12-08 by *reading* an independent RDNA4 fork (branch `qwen4-decode`, 65 commits by one author, 43 files / +8348, on an upstream 50 commits ahead of our base).  The fork targets the two families the delivery already ships work on (Inkling 2, qwen4exp) and shares nothing with us, so its *questions* are inheritable and its *code* is not: the maintainer's rule (2026-12-08) is **inspiration, never a source**.  Ten items in three tiers.  **Instruments:** `I1` a whole-graph CPU-reference *value* oracle per fused pattern (we add 5 `test-backend-ops` structs against its 17; `GREEDY-PURITY.md` §116 says a census proves a fusion RAN, not what it COMPUTED); `I2` a recorded, diffable fusion-liveness census table over the delivery's 74 `GGML_CUDA_{FUSE,DISABLE}_*` switches; `I6` one family `_OFF` expression so an A/B arm or a bisect need not name 74; `I8` a long-prompt graph-update robustness arm at depth (the fork hit a `hipGraphExecUpdate` fault inside `libamdhip64` on ROCm 7.2.4 and stopped capturing multi-token graphs — we run 10.2/10.1 and capture them **by design**).  **Fusion/launch exploration:** `I3` Inkling 2 — rank the remaining per-token launches *before* folding anything, which is where the headroom is (block `0011` ships three; the fork's cluster goes ~3.6k -> ~1.2k kernels a token); `I7` re-derive the RDNA4 small-K matvec table at the shapes our own fusions now create, band-uniform per §118; `I9` the qwen4exp QSA k-pool write chain, whose real oracle is byte-identical *pool contents* and whose trap is hipcc folding the f16 rotation conversion (`~1 in 2.5k` keys, one ulp); `I10` a MoE layer census that most likely closes as "already done in a different shape" by r441's shared-expert fold.  **Decisions:** `I4` the **QSA dense-decode crossover** — the delivery already ships sparse attention at head 256 on RDNA4 (its own `qwen4exp_qsa_sparse` path, default on, with the fused `INDEXER_SCORE`/`INDEXER_TOPK` kernels behind it), so the stale thing is the **policy over it**: `qsa_dense_decode_until` pins gfx1201 to dense at *every* depth (`gfx1151 -> 32K`, else `1<<62`) from a constant measured **2026-09-07**, and the gfx1151 arm of that same table was already revised 64K -> 32K when the derived indexer cache landed; both sides have been reworked since a flat ~8 % gap was recorded, it was measured on 3x R9700 only, and a gap that is flat in depth is a per-step constant (exactly what a per-step kernel win on either side moves), so the item re-runs the crossover in the original comparable shape on 1/2/3 devices and the change it might produce is **one constant plus its record** — while the upstream GCN tile-sparse arm's RDNA-inertness is a reachability/purity doctrine (`TODO` #409) and a *different* question, not evidence about speed; `I5` the long-context relative-position-bias chain's compute-buffer reservation, priced in our own slab model, allocator-side saving preferred over a new ggml op | **OPEN — a scoping campaign: nothing in `patches/`, nothing applied, no block proposed, no `TODO` handle taken** (the record is the directory, as for `prefill-decode-arms-v2/`).  `README.md` = the method and the refusals (bit-exact or gated-and-priced; a census always; a kill switch that only turns things off; an oracle declared before the code).  `SOURCE.md` = the reading itself: what the fork is, its per-commit discipline, the mechanisms it claims as a **reading index only**, the six mechanisms we independently already ship (its q8_1 cross-matmul cache; the hc mix q8_1+dp4a rounding, where its f32 arm measured *worse* than unfused and ours already rounds; the `mul_mat_vec_f` 256-block grid pad, which our `ggml_cuda_grid_stall_pad` already covers more broadly; the RDNA4 mmvq shape rules; the depth-mix/loop-controller fusions; per-arch gating), and the five things that do **not** transfer (its two numeric-moving fusions, its relaxed test tolerance, a new ggml op with no capability gate, a runtime-bug workaround taken as a design, its own vocabulary for a graph our builder does not produce).  `ITEMS.md` = the register, each item with its Step 1 measurement, its oracle and its definition of done.  **Two deliberate non-actions:** the fork's base is 50 upstream commits ahead and the survey surfaced an allocator interaction that will matter at the next climb — the maintainer's call is that **the next re-base campaign owns it**, and this campaign only supplies `I2` so a re-base can *see* that class at all; and no number in the fork is a delivery result (its base, its box, its arches and its first commit's numerics all differ) |
 
 
@@ -1032,7 +1148,7 @@ transport question was measured and capped, `WORKLOG.md` 261105.008)).  The meas
 half of it).  The tier's own campaign is archived and its shape questions are answered, so what came back is
 policy (`host-expert-coverage/`) and the split
 (`host-expert-split/`).  The KV pool's share of the same session went into
-[`kv-residency-cleanup/` §2.4](kv-residency-cleanup/README.md) (a **4.27 %** hit rate at `-c 204800`, to be
+[`kv-residency-cleanup/` §2.4](../archive/work/kv-residency-cleanup/README.md) (a **4.27 %** hit rate at `-c 204800`, to be
 reconciled with A17's 86.0 % at 102 800 before any default moves) rather than a new campaign, because that one
 already owns the pool-size policy.  Cross-arm numbers land in `ENVIRONMENT.md` and `INVARIANTS.md` when the code
 lands, not before.
@@ -1637,8 +1753,9 @@ are removed.
 **Note on the `PARKED` rows.** These are open TODO items that the maintainer has explicitly marked "not planned
 now". They are seeded here as scoping notes (per the `TODO.md` header, which counts parked ideas as still open)
 so a cold session can pick one up without re-deriving it — they are **not** active work.  `vram-resident-slots/`
-(**`TODO` #112**) joined them on 2026-10-28 and left `TODO.md` at the same time: the handle stays permanent, the
-scoping body lives in that directory's `README.md`.
+(**`TODO` #112**) joined them on 2026-10-28 and left `TODO.md` at the same time; it was closed as **NOT PLANNED**
+and moved to `archive/work/vram-resident-slots/` on 2026-12-31 (the handle stays permanent; see its
+`RESOLUTION.md`).
 
 **Recently archived (2026-10-11 wip audit).**  `mmvq-verify-rows/` (integrated in r21 as PR #57 —
 block-10 + block-13; only the `q5_1`/`iq4_xs` retune remains, now `mmvq-rpb-retune/`),
@@ -1740,3 +1857,72 @@ the worker reports).  Campaign
 record moved whole to [`../../archive/work/upstream-rebase-261227/`](../../archive/work/upstream-rebase-261227/README.md)
 and is not kept here as a stub.  See `WORKLOG.md` 261228.001/.002, `INVARIANTS.md` r676/r677,
 `GREEDY-PURITY.md` §138/§139.
+
+**Archived (r710, 2026-12-31).**  `vram-headroom-audit/` — the VRAM-headroom allocation audit — closed and
+moved whole to [`../archive/work/vram-headroom-audit/`](../archive/work/vram-headroom-audit/README.md) with a
+`RESOLUTION.md` (no stub left).  Consolidated summary: [`../VRAM-AUDIT.md`](../VRAM-AUDIT.md).  Its two code
+findings shipped separately: F2/F4 at **r496** (bounded rocBLAS device memory + llama.cpp's per-context cuBLAS
+workspace) and F1 at **r710**, block `0012` (run the 512 MiB H2D link calibration from table registration,
+before the priming sizing fills the slab arena, so it is served from the slab rather than raw `cudaMalloc`).
+The §5d QSA3-at-256-MiB crash did not reproduce on the r709 default-VMM build (server arm completes,
+`free_min=124 MiB`); the legacy `pool_leg` path's lack of OOM fail-soft is recorded as an accepted limitation
+in the record.  See `WORKLOG.md` 261231.006.
+
+**Archived (r711, 2026-12-31).**  `slab-draft-aux-reserve/` — the slab's draft (aux) reserve accounting
+error — FIXED in existing block `0019` and moved whole to [`../archive/work/slab-draft-aux-reserve/`](../archive/work/slab-draft-aux-reserve/README.md) with a
+`RESOLUTION.md` (no stub left).  The `common` derived target+draft context reserve is now authoritative
+(`llama_model_moe_cache_preflight_derived` -> `ggml_backend_dev_moe_cache_preflight_derived` ->
+`ggml_cuda_slab_set_aux_reserve(bytes, derived)`), so a separate draft model's own model-load preflight can
+no longer overwrite it with the flat weights-inclusive 3 584 MiB default; the `moe_cache_preflight` latch/max
+is unchanged.  Measured one-card gfx1201 host-draft `SLAB_INIT aux` 3.50 -> 0.67 GiB and arena 21077.3 ->
+23887.6 MiB (exactly the `MOE_EXPERT_CACHE_AUX_RESERVE_MIB=684` workaround), greedy text `668 chars
+sha=462259bcfbc8` across no-draft/device-draft/host-draft, and gfx1100 `aux` 0.94 GiB derived / arena
+14867.3 MiB.  No block added/renumbered/retired, `0300` unchanged, no new env/option/`#define`/TODO/numeric
+row.  See `WORKLOG.md` 261231.008, `INVARIANTS.md` r711, `patches/README.md` 261231.008.
+
+**Archived (2026-12-31, no delivery revision).**  `kv-residency-cleanup/` — the residue of the KV-residency
+campaign — closed and moved whole to [`../archive/work/kv-residency-cleanup/`](../archive/work/kv-residency-cleanup/README.md)
+with a `RESOLUTION.md` (no stub left).  Docs-only close-out, no delivery patch/block/release/env/option/`#define`
+change: the residency gate (P0) had shipped at r206 and the derived pool size closed at r247; O1 (`--kv-grow`)
+closed as **not offered** (its runtime path is only `--fit`'s probe and its known refusal mode on slab-armed MoE
+shapes is worse than the OOM it avoids; the lossless `--kv-window` is shipped); the separate non-MTP draft
+window closed as **already satisfied** by the draft models' own `attention.sliding_window` iswa caches
+(measured r711: 27B DFlash2 draft 2560 cells / 26.56 MiB at `-c 32768`); O6, the target context and the
+per-cache window exemption recorded; k-quant indexer keys added to `TODO.md`'s accepted limitations.  See
+`WORKLOG.md` 261231.010.
+
+**Archived (2026-12-31, no delivery revision) — NOT PLANNED.**  `vram-resident-slots/` — VRAM-resident slot
+snapshots for `llama-server` (`TODO` #112, parked 2026-10-28, nothing implemented) — closed as **Not Planned**
+and moved whole to [`../archive/work/vram-resident-slots/RESOLUTION.md`](../archive/work/vram-resident-slots/RESOLUTION.md)
+(no stub left).  Maintainer decision: the risk vs benefit tradeoff is not worth it — the corner-case surface
+(no snapshot handle/budget/accounting, OOM chain vs expert arena, hybrid/recurrent interleaved slots,
+unified-cell state ambiguity, live-context-only lifetime, first-touch spike) is large, there is no measured
+significant speed-up over the shipped r157 device-state path / host path, and the target VRAM-plentiful /
+RAM-scarce case is already served by writing prompts/states to disk and by the host prompt cache and context
+checkpoints.  Docs-only close-out: no delivery patch/block/release/env/option/`#define`/TODO open item change.
+See `WORKLOG.md` 261231.011.
+
+**Archived (r714, 2026-12-31).**  `fix-sched-step3-tail-gather-band-r711/` -- contributor PR #703
+(`@zhq445078388`), the STEP3 tail-gather gate -- ACCEPTED and folded into existing blocks `0018`
+(`tests/test-sched-step3-gather.cpp` + `tests/CMakeLists.txt`) and `0019` (`ggml/src/ggml-backend.cpp`), and
+moved whole to [`../archive/work/pr-703-step3-tail-gather-r714/`](../archive/work/pr-703-step3-tail-gather-r714/RESOLUTION.md)
+(no stub left).  The STEP3 tail-gather branch now honors `sched_input_gatherable()` like the main gather branch,
+so a decode/verify-band update decline uses the scheduler copy path instead of letting the device gather take
+over the routed op and hold off the deferred arena sizing (`1.4 -> 15.6 t/s` on the gfx1201 repro with `-lme 2`,
+same `88 chars sha=0cf24a38e3c3`); prefill tails above the band still gather.  No block
+added/renumbered/retired, no new env/option/`#define`/TODO/numeric row.  See `WORKLOG.md` 261231.018,
+`INVARIANTS.md` r714, `patches/README.md` 261231.018.
+
+**Archived (r716, 2026-12-31).**  `qsa-multistream-strip-r711/` -- contributor PR #704
+(`@zhq445078388`), QSA multi-stream prefill query stripping -- ACCEPTED and folded into existing
+blocks `0012` (`ops.cpp` + `indexer-topk.cu` + `tests/test-backend-ops/fusion.cpp` strided cases),
+`0016` (`qwen4exp.cpp`: `LLAMA_QSA_SCORE_STRIP_MULTISTREAM`, single-stream-only causal trim,
+per-strip `lightning_indexer_op_supported`, `QSA query strip:` debug census) and `0018`
+(`tests/CMakeLists.txt` + `tests/test-qsa-multistream-strip.cpp`, required offline ctest), and moved
+whole to [`../archive/work/pr-704-qsa-multistream-strip-r716/`](../archive/work/pr-704-qsa-multistream-strip-r716/RESOLUTION.md)
+(no stub left).  The non-contiguous view strides are pinned by a real CPU op oracle and three
+`test-backend-ops` cases; gate **96** `scripts/gate-qsa-multistream-strip.sh` proves the KLD is exact
+on both the main multi-strip (2048 -> 2x1024) and the 1-token-tail (1025 -> 1024+1) shapes with the
+kill-switch census.  No block added/renumbered/retired; new kill switch/diagnostic documented; numeric
+row `r716-qsa-multistream-strip` (`exact`).  See `WORKLOG.md` 261231.022, `INVARIANTS.md` r716,
+`patches/README.md` 261231.022.
