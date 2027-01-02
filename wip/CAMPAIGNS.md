@@ -1,3 +1,78 @@
+> **ARCHIVED (2027-01-01, r734): PR #717 `hc-vec-rounding-r732` landed in block `0012`** --
+> contributor PR #717 (`@briansp2020` `register`) merged into `main` (`499e0947`) and folded: the vectorized
+> DSV4 hyper-connection kernels (`dsv4_hc_pre_vec` / `dsv4_hc_post_vec`, n_tokens >= 32) now use the explicit
+> RN mul/add helpers in the same order as the scalar kernels and the 16-byte pre path leaves the BF16 side-copy
+> cases (`x16`/`w16` in, `dst16` out) to the scalar kernel, restoring exactness of the DSV4_HC_PRE/_POST ops and
+> the `DSV4_HC_POST -> RMS_NORM -> MUL` fuse against the unfused chain at prefill width; `scripts/gate-hc-fusions.sh`
+> gains prefill-width KLD arms; submission archived at `archive/work/pr-717-hc-vec-rounding-r732/RESOLUTION.md`.
+
+> **ARCHIVED (2027-01-01, r731): PR #716 `moe-cpu-pool-v71-pregate-r722` landed in blocks `0001` + `0012` + `0016` + `0018` + `0019`** --
+> contributor PR #716 (`@zhq445078388` `register`) merged into `main` and folded: the opt-in `MOE_CPU_MISS_POOL=auto`
+> policy gains a lazy `PREGATE_DORMANT` startup (no startup micro-bench, no worker wake until sustained decode-band
+> cold traffic passes the L2/L3 bounded-influence winsorized Page CUSUM gates), OS idle-core thread budgeting,
+> low-priority immutable worker-pool dynamic limits, dual-GPU lockstep cohort coordination, exact `n_tok`/prefill
+> isolation, and the full DMA-only dirty-clear guard + `fast_skip` oracle; default `MOE_CPU_MISS_POOL=0` unchanged
+> (inert, no pool init); new test `test-moe-cpu-pool-oracle` (301 checks, 11 `--falsify*`); gate 87 updated
+> (auto pregate dormant + legacy `MOE_CPU_PREGATE_DISABLE=1` + low-threshold pregate admission arms); submission
+> archived at `archive/work/pr-716-moe-cpu-pool-pregate-r731/RESOLUTION.md`.
+
+> **ARCHIVED (2027-01-01, r730): PR #715 `q4k-strips-r722` landed in blocks `0012` + `0014` + `0016` + `0018` + `0019`** --
+> contributor PR #715 (`@briansp2020` `register`; layout credit `@kazuho` MIT) merged into `main` (`c93ba3a5`) and
+> folded: opt-in `GGML_CUDA_Q4K_STRIPS=1` (default OFF, RDNA3_0 single GPU, K>=4096, >=16M weights) repacks
+> uniform-scale dense Q4_K matrices into 16-row strips (`sudot4` 1..8, INT8-WMMA 9..127, exact tile >=128),
+> inert on other arches; new in-memory `GGML_TYPE_Q4_K_STRIPS`; gate 99 `scripts/gate-q4k-strips.sh`; numeric
+> row `r730-q4k-strips` (`opt-in`); submission archived at `archive/work/pr-715-q4k-strips-r729/RESOLUTION.md`.
+
+> **ARCHIVED (2027-01-01, r729): PR #713 `fix-server-utf8-token-obs-r722` landed in blocks `0018` + `0019`** --
+> contributor PR #713 (`@zhq445078388` `register`) merged into `main` (`251b9442`) and folded by last-touch:
+> `0019` (`tools/server/server-context.cpp`, `tools/server/server-task.cpp`) keeps every raw per-token
+> observation with O(1)/O(log N) cumulative byte cursors, makes the streaming flush UTF-8-safe across
+> partial-stop/termination boundaries, searches complete stop words on the valid UTF-8 prefix while an
+> incomplete tail is pending, preserves `STOP_TYPE_WORD` against context/indent/EOG overwrites, trims
+> non-stream stop-word observations to the exact kept complete tokens, and emits an OpenAI chat empty-content
+> delta when a chunk carries logprobs without a text delta; `0018` (`tests/CMakeLists.txt` +
+> `tests/test-server-utf8-token-obs.cpp`) adds the Release-active 211-check state-machine contract (seven
+> `--legacy*` RC=1), required offline ctest (eleven delivery tests).  No new env/option/`#define`/block/TODO/
+> numeric row; no logit/content change.  Live r728-vs-r729 server arms confirm the observation deficit is
+> fixed (Chinese 128 tokens 126 vs 128 probs; mixed-script 85 vs 77 -> 85/85) with byte-identical content;
+> whole-set builds/unit/falsify pass on gfx1201/gfx1100/gfx1151, full release ladder PASS; submission archived
+> at `archive/work/pr-713-server-utf8-token-obs-r729/RESOLUTION.md`; record `WORKLOG.md` 270101.017,
+> `INVARIANTS.md` r729, `patches/README.md` 270101.017,
+> `benchmarks/2027-01-01-pr713-server-utf8-token-obs.md`.
+
+> **ARCHIVED (2027-01-01, r728): PR #712 `moe-cpu-pool-rdna4-parity-r722` landed in blocks `0001` + `0016`** --
+> contributor PR #712 (`@zhq445078388` `register`) merged into `main` (`e1de1527`) and folded by last-touch:
+> `0001` (`ggml/src/ggml-cuda/moe-cpu-pool-{plan,kernels}.h`, `moe-cpu-pool.{h,cu}`,
+> `tests/test-moe-cpu-pool.cpp`, new `moe-cpu-pool-q4k-rdna4.h` + `moe-cpu-pool-iq-rdna4.h`) adds RDNA4
+> (concrete `gfx1200`/`gfx1201`) exact parity for the opt-in pool's `Q4_K` (VDR4), `IQ3_S` and `IQ2_S`
+> (VDR2) CPU kernels, multi-wave fail-closed GPU GLU handoff (doorbell 65152 B, out_buf 9984 floats),
+> route-scoped legacy 8192-float capacity isolation for non-`RDNA4_V1` routes and the concrete
+> `gcnArchName` guard rejecting `gfx12-generic`; `0016` (`moe-expert-cache.cu`) passes the per-device
+> route flag to the planner.  **Still opt-in, default `MOE_CPU_MISS_POOL=0`** (maintainer decision
+> 2027-01-01; Q6_K/Q8_0 and gfx1100/gfx1151 parity gaps remain for follow-up PRs; `gfx1200` allowlisted,
+> not validated on silicon here).  No new env/option/`#define`/block/TODO/numeric row; live parity verified
+> on RDNA4 for Q4_K (Qwen4 Q4_K_M), IQ3_S (Qwen4 IQ3_S, 1 and 2-device tensor) and IQ3_S/IQ2_S
+> (Flash-Next IQ3_S); gate 87 PASS on gfx1201, unit suite + six `--falsify*` RC=1 and whole-set builds on
+> gfx1201/gfx1100/gfx1151; submission archived at
+> `archive/work/pr-712-moe-cpu-pool-rdna4-parity-r728/RESOLUTION.md`; record `WORKLOG.md` 270101.015,
+> `INVARIANTS.md` r728, `patches/README.md` 270101.015,
+> `benchmarks/2027-01-01-pr712-moe-cpu-pool-rdna4-parity.md`.
+
+> **ARCHIVED (2027-01-01, r727): PR #711 `fix-moe-cpu-ids-init-order-r722` landed in blocks `0016` + `0018`** --
+> contributor PR #711 (`@zhq445078388` `register`) merged into `main` (`b8cfe90b`) and folded by last-touch:
+> `0016` (`ggml/src/ggml-cuda/moe-expert-cache.cu`) makes the cold `alloc_all_locked()` `cpu_ids_dev` init
+> fail-soft and cross-stream ordered (host buffer pre-allocated before `cudaMalloc`, RAII rollback on any
+> failure/exception, one default-stream sync per device before the `noexcept` publish commit; default
+> `MOE_CPU_MISS_POOL=0` path unchanged); `0018` (`tests/CMakeLists.txt` + `tests/test-moe-cpu-ids-init.cpp`)
+> adds the Release-active 64-check mock state-machine contract with three `--legacy*` counterexamples (all
+> RC=1), added to the required offline ctest list (ten delivery tests).  No new env/option/`#define`/block;
+> `validate-set.sh` PASS (strict 21/21, tree `0f963bf8ac692213fb4e761732601ce89c8f44d7`, derived tip
+> `fdfde7b`), whole-set builds gfx1201/gfx1100/gfx1151, canonical prefill-logits **0.000000 / 100.000 %**,
+> gate 87 PASS on gfx1201 and gfx1100, MTP four-axis, `llama-batched-bench`, coherence and release ladder PASS;
+> submission archived at `archive/work/pr-711-moe-cpu-ids-init-r727/RESOLUTION.md`; record `WORKLOG.md`
+> 270101.013, `INVARIANTS.md` r727, `patches/README.md` 270101.013,
+> `benchmarks/2027-01-01-pr711-moe-cpu-ids-init.md`.
+
 > **ARCHIVED (2027-01-01, r726): issue #714 host-allocation mlock fallback landed in block `0001`** --
 > contributor report `@zbldr` (issue #714, `register`) was reproduced on r725 under a finite `RLIMIT_MEMLOCK`
 > (29 `could not mlock` warnings: `cuda-host` 24.58 MiB + host-pool tables under `ulimit -l 8192`).  The unified
@@ -1047,6 +1122,7 @@ is the signature of a stub, not of a campaign.
 
 | directory | what | status |
 |---|---|---|
+| [`expert-bundles/`](expert-bundles/README.md) | **GGUF-compatible runtime expert bundles and row-aware MoE offload (Caldera-inspired)** — seeded 2027-01-01 on delivery branch `wip/expert-bundles` (code branch `wip/expert-bundles` in `~/llama.cpp`).  Adopts the useful Caldera ideas without changing GGUF on disk: bind sibling expert tables of a layer (`ffn_up_exps` + `ffn_down_exps`, gate where present) into one runtime bundle with shared residency/slots/fill/eviction/remap, lay out the runtime host tier (pinned master / host pool / GTT store) and optionally VRAM arena per expert as `[up | down]`, make decode scheduling bundle- and row-aware (dedup/row priority, whole-expert CPU-vs-PCIe decision where the opt-in CPU pool is active), and optionally add an opt-in next-layer router prediction prefetch for disk/pool-bound shapes.  Static co-activation clustering/reordering and a new pack format are out of scope.  `PLAN.md` = stages 0–7 (baseline first); `MEASUREMENTS.md` = scoreboard; `HANDOVER.md` = cold-start prompt; `backup-session.sh` = per-session patch-set export to `patches/` plus commit/push of the campaign branch and the personal fork branch.  Nothing here is in `patches/`, nothing is applied by `apply-all.sh`, no block is proposed. | **PARKED (2027-01-01, maintainer decision) — campaign record merged into `main`; NOT promoted/folded into the delivery** (no block, patch, env, option or release change; `patches/` is the campaign backup only).  Stages 0–5 complete; Stage 6 (`MOE_EXPERT_PREDICT*` default-OFF next-layer prediction lookahead diagnostics, temporal/heat predictors) complete and CLOSED as neutral/vacuous to regressive on the spill arms (`MEASUREMENTS.md` §3f; drop/no-fold candidate).  Code stays on the personal-fork campaign branch `wip/expert-bundles` @ `d4ea115b7` tree `6e9e6740d129a60daf711012b29180dedae0a7d0` (r731/r732 base; not merged into the delivery).  The concept needs a rethink before any promotion attempt; re-open/rebase and reconsider the mechanism before Stage 7 validation/fold/archive.** |
 
 | [`fp8-support/`](fp8-support/README.md) | native FP8 E4M3 for RDNA4 — an FP8 **weight type** (`GGML_TYPE_F8_E4M3`), the WMMA GEMM, and the HF `safetensors` conversion path (`TODO` **#472**, re-issued 2026-12-13; the old `#116` was deleted from `TODO.md` on 2026-12-11 with no record) | PARKED (2026-09-26; handle re-issued 2026-12-13) — **not dead, just low priority** — rebased and building, fully RDNA4-gated, but **gate 2 failed** (the fp8 4B is 0.69x Q8_0 where cllm had 1.16x, because the delivery's MMB/GEMM work made Q8_0 +32 % and the fp8 WMMA path did not follow).  Resume actions are in `PLAN.md`.  Not closed — paused behind the delivery work |
 | [`rdna4-decode-survey/`](rdna4-decode-survey/README.md) | **a backlog of independently derived decode items**, seeded 2026-12-08 by *reading* an independent RDNA4 fork (branch `qwen4-decode`, 65 commits by one author, 43 files / +8348, on an upstream 50 commits ahead of our base).  The fork targets the two families the delivery already ships work on (Inkling 2, qwen4exp) and shares nothing with us, so its *questions* are inheritable and its *code* is not: the maintainer's rule (2026-12-08) is **inspiration, never a source**.  Ten items in three tiers.  **Instruments:** `I1` a whole-graph CPU-reference *value* oracle per fused pattern (we add 5 `test-backend-ops` structs against its 17; `GREEDY-PURITY.md` §116 says a census proves a fusion RAN, not what it COMPUTED); `I2` a recorded, diffable fusion-liveness census table over the delivery's 74 `GGML_CUDA_{FUSE,DISABLE}_*` switches; `I6` one family `_OFF` expression so an A/B arm or a bisect need not name 74; `I8` a long-prompt graph-update robustness arm at depth (the fork hit a `hipGraphExecUpdate` fault inside `libamdhip64` on ROCm 7.2.4 and stopped capturing multi-token graphs — we run 10.2/10.1 and capture them **by design**).  **Fusion/launch exploration:** `I3` Inkling 2 — rank the remaining per-token launches *before* folding anything, which is where the headroom is (block `0011` ships three; the fork's cluster goes ~3.6k -> ~1.2k kernels a token); `I7` re-derive the RDNA4 small-K matvec table at the shapes our own fusions now create, band-uniform per §118; `I9` the qwen4exp QSA k-pool write chain, whose real oracle is byte-identical *pool contents* and whose trap is hipcc folding the f16 rotation conversion (`~1 in 2.5k` keys, one ulp); `I10` a MoE layer census that most likely closes as "already done in a different shape" by r441's shared-expert fold.  **Decisions:** `I4` the **QSA dense-decode crossover** — the delivery already ships sparse attention at head 256 on RDNA4 (its own `qwen4exp_qsa_sparse` path, default on, with the fused `INDEXER_SCORE`/`INDEXER_TOPK` kernels behind it), so the stale thing is the **policy over it**: `qsa_dense_decode_until` pins gfx1201 to dense at *every* depth (`gfx1151 -> 32K`, else `1<<62`) from a constant measured **2026-09-07**, and the gfx1151 arm of that same table was already revised 64K -> 32K when the derived indexer cache landed; both sides have been reworked since a flat ~8 % gap was recorded, it was measured on 3x R9700 only, and a gap that is flat in depth is a per-step constant (exactly what a per-step kernel win on either side moves), so the item re-runs the crossover in the original comparable shape on 1/2/3 devices and the change it might produce is **one constant plus its record** — while the upstream GCN tile-sparse arm's RDNA-inertness is a reachability/purity doctrine (`TODO` #409) and a *different* question, not evidence about speed; `I5` the long-context relative-position-bias chain's compute-buffer reservation, priced in our own slab model, allocator-side saving preferred over a new ggml op | **OPEN — a scoping campaign: nothing in `patches/`, nothing applied, no block proposed, no `TODO` handle taken** (the record is the directory, as for `prefill-decode-arms-v2/`).  `README.md` = the method and the refusals (bit-exact or gated-and-priced; a census always; a kill switch that only turns things off; an oracle declared before the code).  `SOURCE.md` = the reading itself: what the fork is, its per-commit discipline, the mechanisms it claims as a **reading index only**, the six mechanisms we independently already ship (its q8_1 cross-matmul cache; the hc mix q8_1+dp4a rounding, where its f32 arm measured *worse* than unfused and ours already rounds; the `mul_mat_vec_f` 256-block grid pad, which our `ggml_cuda_grid_stall_pad` already covers more broadly; the RDNA4 mmvq shape rules; the depth-mix/loop-controller fusions; per-arch gating), and the five things that do **not** transfer (its two numeric-moving fusions, its relaxed test tolerance, a new ggml op with no capability gate, a runtime-bug workaround taken as a design, its own vocabulary for a graph our builder does not produce).  `ITEMS.md` = the register, each item with its Step 1 measurement, its oracle and its definition of done.  **Two deliberate non-actions:** the fork's base is 50 upstream commits ahead and the survey surfaced an allocator interaction that will matter at the next climb — the maintainer's call is that **the next re-base campaign owns it**, and this campaign only supplies `I2` so a re-base can *see* that class at all; and no number in the fork is a delivery result (its base, its box, its arches and its first commit's numerics all differ) |

@@ -3183,11 +3183,20 @@ active CPU/GPU arithmetic is intentionally not greedy-identical (`GREEDY-PURITY.
 0.001368 / 98.413 %, active text differs on some shapes; `INVARIANTS.md` r662).  The mode switch and
 all tuning values are catalogued in [`ENVIRONMENT.md`](ENVIRONMENT.md) §69.  Gate 87
 `scripts/gate-moe-cpu-pool.sh` pins the default-off inertness, the opt-in mechanism/census, the
-auto-oracle startup bench and the 0-ULP GPU fallback.  One diagnostic test hook lives here:
+auto-oracle startup bench and the 0-ULP GPU fallback.  Since r728 (contributor PR #712) the pool takes
+an `RDNA4_V1` route on concrete `gfx1200`/`gfx1201` where `Q4_K`/`IQ3_S`/`IQ2_S` are bit-identical to
+the GPU path (65152 B doorbell, multi-wave GPU GLU handoff, legacy 8192-float cap isolated to
+non-RDNA4 routes and `gfx12-generic` rejected by a concrete `gcnArchName` guard); `Q6_K`/`Q8_0` and
+`gfx1100`/`gfx1151` remain non-exact and the default stays OFF.  Since r731 (contributor PR #716) `auto`
+mode starts in a dormant pre-gate (`pregate_dormant_init`) until sustained decode-band cold traffic and
+the OS idle-core budget admit it; `MOE_CPU_PREGATE_DISABLE=1` is its kill-switch (restores the immediate
+pre-r731 auto oracle / startup micro-bench).  The pre-gate thresholds are tuning values catalogued in
+[`ENVIRONMENT.md`](ENVIRONMENT.md) §69.  Two diagnostics live here:
 
 | variable | default | class | what it does |
 |---|---|---|---|
 | `MOE_CPU_MISS_POOL_INJECT_FAULT` | unset (`none`) | diagnostic | Test-only fault injection for the true GPU fallback arms: `timeout` skips the first host `done_seq` publish and shortens the wait spin cap (`status=6`), `invalid` forces the first host request invalid (`status=1`), `overflow` forces a publish-time overflow (`status=4`).  Each makes the delegated rows recompute on the GPU (0-ULP vs off) and counts `gpu_fallbacks=N`; `0`/`none`/`off`/`false`/`no`/unrecognized is inert.  Requires `MOE_CPU_MISS_POOL` enabled; gate 87 exercises all three. |
+| `MOE_CPU_PREGATE_DISABLE` | unset / `0` = pre-gate ON in `auto` | **kill-switch** | `1` disables the r731 dormant pre-gate in `MOE_CPU_MISS_POOL=auto` mode and restores the pre-r731 immediate startup oracle: startup `cpu_bench`, worker threads and the ABBA wall-step oracle at arm time.  Inert when `MOE_CPU_MISS_POOL` is unset/`0` or an explicit `MOE_CPU_MISS_POOL_PCIE_FRAC` is set; gate 87 `auto_legacy_c` exercises it. |
 
 The r648 hardening also adds `-lv 4` census counters (`graph_invalidations=...`,
 `l2_fence_fallbacks=...`, `gpu_fallbacks=...`) and logs `moe_cpu_pool: dev N oracle ...` / `graph
@@ -3498,3 +3507,11 @@ matching arm through the allocator.  On POSIX a non-growable DEVICE/DEVICE_RO al
 the prompt batch starts with at most `K` tokens left) added in `v20-96585a55b-r720` (contributor PR #707, block
 `0019` by last-touch / feature layer `0016`) is catalogued in [`ENVIRONMENT.md`](ENVIRONMENT.md) §88.  Gate
 `scripts/gate-ckpt-short-tail.sh` (gate 97).  No kill-switch or diagnostic variable was added.
+
+
+## 89. (pointer) Q4_K 16-row strips opt-in (`GGML_CUDA_Q4K_STRIPS`, r730) — an opt-in end-user variable, not a diagnostic
+
+`GGML_CUDA_Q4K_STRIPS=1` (default unset/`0` = off; opt-in on one RDNA3_0 GPU) repacks large uniform-scale dense
+Q4_K matrices into 16-row strips and is catalogued in [`ENVIRONMENT.md`](ENVIRONMENT.md) §89.  Gate
+`scripts/gate-q4k-strips.sh` (gate 99).  No kill-switch or diagnostic variable was added (the switch itself is the
+opt-in; `GGML_CUDA_Q4KW=1` does not combine with it).

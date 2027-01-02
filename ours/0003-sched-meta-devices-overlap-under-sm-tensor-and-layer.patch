@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 23:32:10 +0000
-Subject: [PATCH 03/19] sched / meta: devices overlap under -sm tensor and
+Subject: [PATCH 03/18] sched / meta: devices overlap under -sm tensor and
  layer pipelining -- ROCm pipeline parallelism, no alloc drain when nothing
  grows, pinned async graph inputs, ubatch overlap, split-input sizing, cheaper
  split-state misses
@@ -1062,10 +1062,10 @@ index 9f6504e780..4201aa6fb8 100644
                                 cuda_ctx->stream(), s, order_ev,
                                 &cuda_ctx->moe_stage_order_seq, &cuda_ctx->moe_stage_order_valid)) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 8283789de1..c51da6ecd5 100644
+index 2b91fc85af..d7564f1017 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -2458,10 +2458,8 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+@@ -2459,10 +2459,8 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
          s.buf = nullptr;
      }
      splice_pin_ring.clear();

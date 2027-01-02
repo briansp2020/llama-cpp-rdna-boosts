@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 1 Jan 2027 16:07:59 +0000
-Subject: [PATCH 17/19] nemochonk: the MTP draft file's output head in a
+Subject: [PATCH 17/18] nemochonk: the MTP draft file's output head in a
  smaller type (LLAMA_NC_DRAFT_HEAD)
 
 The separate MTP draft file brings its own Q8_0 output head (262144 rows), and every draft pass reads all of it: 675 us of
@@ -130,10 +130,10 @@ index c7c5ad84e2..2da79a5d3d 100644
      // A tensor duplicated host-side and device-side (a tied embedding) shares its range, so the device
      // copy must not unmap pages the host copy still points into.
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 788e4c76ef..cb6f0fe6d2 100644
+index 4a9d6ef820..42df68e160 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -2682,7 +2682,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2716,7 +2716,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                  throw std::runtime_error(format("host expert master: no mapped range covers the %s expert tensors",
                                                  ggml_backend_buft_name(buft)));
              }
@@ -144,7 +144,7 @@ index 788e4c76ef..cb6f0fe6d2 100644
              const size_t max_size = ggml_get_max_tensor_size(ctx);
  
 diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
-index 515ab24f22..90b3d4a9b0 100644
+index 4e192cf358..a499259fb7 100644
 --- a/src/models/nemochonk.cpp
 +++ b/src/models/nemochonk.cpp
 @@ -117,8 +117,21 @@ void llama_model_nemochonk::load_arch_tensors(llama_model_loader & ml) {

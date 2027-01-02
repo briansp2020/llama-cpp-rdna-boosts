@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sun, 29 Nov 2026 12:09:53 -0800
-Subject: [PATCH 08/19] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
+Subject: [PATCH 08/18] ggml-cuda mmvq on RDNA3 / RDNA4 -- gfx1100 rows per
  block for the one-wave types, the 1-token dense Q8_0 MLP in one launch on
  RDNA3_0, RDNA4 Q6_K weight prefetch at verify widths
 
@@ -55,13 +55,13 @@ Found with AMD Hyperloom KernelForge (bit-exact campaign on the Flash-Next per-G
  6 files changed, 360 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index 62112fdfff..555372e105 100644
+index 6ebf5d10a9..520e6c3dd9 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -6019,9 +6019,18 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
-                 if (ids == nullptr) {
-                     ggml_cuda_glu_q8_1_mark(*cuda_ctx, cgraph, i + 2, /*allow_decode=*/true);
+@@ -6063,9 +6063,18 @@ static int ggml_cuda_gate_up_pair_try_fuse(ggml_backend_cuda_context * cuda_ctx,
                  }
+                 ggml_cuda_fusion_count(cuda_ctx->device,
+                         op == GGML_OP_MUL_MAT ? "MUL_MAT+GLU_MMVQ" : "MUL_MAT_ID+GLU_MMVQ");
 +                // gfx1100: the down projection after this 1-token gate/up + GLU may run in the same launch
 +                const ggml_tensor * glu_down_mm = ids == nullptr && !copy_alias && !scaled_pair && up->ne[1] == 1 &&
 +                        up->ne[2] == 1 && up->ne[3] == 1 ? cuda_ctx->glu_q8_1_mm : nullptr;
@@ -249,10 +249,10 @@ index 05c6073d9e..91d3f90aad 100644
          return GGML_MMVQ_RDNA3_Q4K_WEIGHT_RPB;
      }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 750183d439..73486f0612 100644
+index dd59d8115c..6bf16ec248 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -1569,6 +1569,129 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
+@@ -1570,6 +1570,129 @@ static __global__ void mul_mat_vec_q_ksplit_cat2(
      }
  }
  
@@ -382,7 +382,7 @@ index 750183d439..73486f0612 100644
  // Shared-expert down projection run as extra blocks of the router + topk launch (RDNA4, Q8_0/Q5_0/IQ4_NL down,
  // 1..4 tokens, 512 experts, F32/BF16 router; ggml_cuda_router_shexp_down_try_fuse): blocks [0, blk_off) run
  // topk_moe_cuda's body, the rest the down launch's ksplit body with its own block index.  When the down type uses
-@@ -1828,6 +1951,37 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
+@@ -1829,6 +1952,37 @@ static void mul_mat_vec_q_switch_fusion_ksplit(
          }
          if (has_fusion) {
              const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
@@ -420,7 +420,7 @@ index 750183d439..73486f0612 100644
              ggml_cuda_kernel_launch(mul_mat_vec_q_ksplit<type, c_ncols_dst, true, small_k, halve_iters, rows_per_block, long_k, small_m, false, false, q4_0_vdr4>, launch_params,
                   vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
                   channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
-@@ -2357,11 +2511,12 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -2358,11 +2512,12 @@ static void mul_mat_vec_q_switch_ncols_dst(
                  // independent: bit-identical.
                  if constexpr (c_ncols_dst == 1 && (type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q4_0 || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ||
                                                     type == GGML_TYPE_Q6_K || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_XS)) {
@@ -437,7 +437,7 @@ index 750183d439..73486f0612 100644
                      const bool two_rows = (table_id == MMVQ_PARAMETERS_RDNA4 || rdna3_q8) && ids == nullptr && nrows_x % 2 == 0 &&
                          nrows_x >= 2*GGML_MMVQ_RDNA4_WEIGHT_MIN_BLOCKS &&
                          (type == GGML_TYPE_Q8_0   ? !long_k :
-@@ -2393,6 +2548,17 @@ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -2394,6 +2549,17 @@ static void mul_mat_vec_q_switch_ncols_dst(
                          return;
                      }
                  }

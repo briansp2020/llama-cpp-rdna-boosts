@@ -1,4 +1,4 @@
-From cc88916d4ed44891358be24a52a6772f64f130b9 Mon Sep 17 00:00:00 2001
+From 449ac1c90fb63e96eb8ef2d87e81d023435f15e6 Mon Sep 17 00:00:00 2001
 From: rdna-boosts recut <recut@local>
 Date: Sun, 29 Nov 2026 23:47:44 -0600
 Subject: [PATCH 02/20] rdna-boosts: block 0002: the hybrid HIP all-reduce and

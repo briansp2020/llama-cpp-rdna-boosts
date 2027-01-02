@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 1 Jan 2027 19:40:13 +0000
-Subject: [PATCH 18/19] ggml-cuda: faster dense Q8_0 prefill GEMM on RDNA4 (two
+Subject: [PATCH 18/18] ggml-cuda: faster dense Q8_0 prefill GEMM on RDNA4 (two
  LDS buffers, no int -> float convert, grouped rows)
 
 mmb_q80_exact_gemm_kernel, RDNA4 branch only, same output bytes:
@@ -17,10 +17,10 @@ One R9700, the seven dense Q8_0 projections of NemoChonk Nano at 2048 tokens: 4.
  1 file changed, 244 insertions(+), 4 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/mmb.cu b/ggml/src/ggml-cuda/mmb.cu
-index 850b06c683..ae6f05837b 100644
+index 2709be1638..61b680864e 100644
 --- a/ggml/src/ggml-cuda/mmb.cu
 +++ b/ggml/src/ggml-cuda/mmb.cu
-@@ -4837,10 +4837,11 @@ __global__ void mmb_q80_quant_act_bf16_kernel(
+@@ -4755,10 +4755,11 @@ __global__ void mmb_q80_quant_act_bf16_kernel(
      }
  }
  
@@ -35,7 +35,7 @@ index 850b06c683..ae6f05837b 100644
  __launch_bounds__(256, 2)
  __global__ void mmb_q80_exact_gemm_kernel(
          const uint32_t * __restrict__ W_u32,
-@@ -4848,7 +4849,246 @@ __global__ void mmb_q80_exact_gemm_kernel(
+@@ -4766,7 +4767,246 @@ __global__ void mmb_q80_exact_gemm_kernel(
          const float2   * __restrict__ Sx,
          float          * __restrict__ D,
          int M, int K, int T, int ld_d) {

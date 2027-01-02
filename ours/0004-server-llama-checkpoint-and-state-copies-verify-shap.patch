@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 20:41:03 +0000
-Subject: [PATCH 04/19] server / llama: checkpoint and state copies --
+Subject: [PATCH 04/18] server / llama: checkpoint and state copies --
  verify-shape checkpoint tail, ubatch data block reuse, state copies in rounds
 
 * server: checkpoint tail with the verify shape (LLAMA_CKPT_TAIL_OUTPUTS)
@@ -287,10 +287,10 @@ index cf67ef3d06..5506868699 100644
  #include <vector>
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 27b0ee654e..f86074d807 100644
+index 1abcd07922..671ced2f5a 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -6259,6 +6259,23 @@ private:
+@@ -6360,6 +6360,23 @@ private:
                          // extract the logits only for the last token
                          batch.set_output(batch.size() - 1, true);
  

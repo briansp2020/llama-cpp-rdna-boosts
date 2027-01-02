@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 1 Jan 2027 22:23:06 +0000
-Subject: [PATCH 19/19] ggml-cuda: vectorized hyper-connection kernels -- same
+Subject: [PATCH] ggml-cuda: vectorized hyper-connection kernels -- same
  rounding as the scalar ones, no skipped BF16 side copies
 
 dsv4_hc_pre_vec / dsv4_hc_post_vec (batches of 32 tokens and more) used plain

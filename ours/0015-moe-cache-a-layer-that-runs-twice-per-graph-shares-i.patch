@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 26 Dec 2026 16:50:41 +0000
-Subject: [PATCH 15/19] moe cache: a layer that runs twice per graph shares its
+Subject: [PATCH 15/18] moe cache: a layer that runs twice per graph shares its
  remap launch
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH 15/19] moe cache: a layer that runs twice per graph shares its
  1 file changed, 16 insertions(+), 7 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/moe-expert-cache.cu b/ggml/src/ggml-cuda/moe-expert-cache.cu
-index ad942d51e4..5977122e33 100644
+index a190785f18..c1632a0ffe 100644
 --- a/ggml/src/ggml-cuda/moe-expert-cache.cu
 +++ b/ggml/src/ggml-cuda/moe-expert-cache.cu
-@@ -411,6 +411,8 @@ struct table_t : moe_tier_fields {
+@@ -414,6 +414,8 @@ struct table_t : moe_tier_fields {
      uint64_t     dr_pool_gen = 0;
      const void * dr_last_ids    = nullptr;   // routing buffer and stream of the last take-over: a sibling joins a launch
      void *       dr_last_stream = nullptr;   // only when both match, so a launch never touches another context's table
@@ -21,7 +21,7 @@ index ad942d51e4..5977122e33 100644
  
      // Prefill residency snapshot (PRS): a small device copy of
      // `expert_slot` (-1 = not resident) consumed ONLY by the prefill staging kernel.  It is rebuilt from
-@@ -23475,6 +23477,7 @@ static bool devremap_alloc_locked(table_t & t) {
+@@ -23781,6 +23783,7 @@ static bool devremap_alloc_locked(table_t & t) {
      }
      t.dr_lag_flag = false;
      t.dr_last_ids    = nullptr;
@@ -29,7 +29,7 @@ index ad942d51e4..5977122e33 100644
      t.dr_last_stream = nullptr;
      return true;
  }
-@@ -23987,6 +23990,15 @@ bool moe_cache_remap_dev(const ggml_tensor * weight, const ggml_tensor * weight_
+@@ -24313,6 +24316,15 @@ bool moe_cache_remap_dev(const ggml_tensor * weight, const ggml_tensor * weight_
      const int64_t n  = n_used * n_tok;
      const int64_t s1 = (int64_t) (ids->nb[1] / sizeof(int32_t));
      const bool submirror = devremap_submirror_job_locked(t);
@@ -45,7 +45,7 @@ index ad942d51e4..5977122e33 100644
      const auto publish = [&](bool kernel_wrote_cpu) {
          if (id < 0 || id >= (int) g_tables.size()) {
              return false;
-@@ -23998,8 +24010,7 @@ bool moe_cache_remap_dev(const ggml_tensor * weight, const ggml_tensor * weight_
+@@ -24325,8 +24337,7 @@ bool moe_cache_remap_dev(const ggml_tensor * weight, const ggml_tensor * weight_
          tb.remap_n_tok    = n_tok;
          tb.remap_round    = remap_round_locked(tb.device);
          g_alias_to_id[weight_cpy] = id;
@@ -53,9 +53,9 @@ index ad942d51e4..5977122e33 100644
 -        tb.dr_last_stream = stream;
 +        note_ids(tb);
          if (kernel_wrote_cpu) {
-             tb.cpu_ids_dirty = true;
+             set_cpu_ids_dirty_locked(tb, true);
          } else if (tb.cpu_ids_dev != nullptr && tb.cpu_ids_dirty && stream != nullptr) {
-@@ -24069,8 +24080,7 @@ bool moe_cache_remap_dev(const ggml_tensor * weight, const ggml_tensor * weight_
+@@ -24397,8 +24408,7 @@ bool moe_cache_remap_dev(const ggml_tensor * weight, const ggml_tensor * weight_
          t.remap_n_tok    = n_tok;
          t.remap_prefill  = false;
          g_alias_to_id[weight_cpy] = id;
@@ -65,7 +65,7 @@ index ad942d51e4..5977122e33 100644
          g_takeover++;
          set_taken_cpy_locked(t, weight_cpy);
          decode_tok_note_locked(t, n_tok);
-@@ -24153,7 +24163,7 @@ bool moe_cache_remap_dev(const ggml_tensor * weight, const ggml_tensor * weight_
+@@ -24481,7 +24491,7 @@ bool moe_cache_remap_dev(const ggml_tensor * weight, const ggml_tensor * weight_
              table_t & u = g_tables[k];
              const bool u_sub = devremap_submirror_job_locked(u);
              if (k == id || u.layer != t.layer || u.device != device || u.n_experts != t.n_experts ||
@@ -74,7 +74,7 @@ index ad942d51e4..5977122e33 100644
                  !devremap_ok_locked(u, n_used, n_tok, device)) {
                  continue;
              }
-@@ -24227,8 +24237,7 @@ bool moe_cache_remap_dev(const ggml_tensor * weight, const ggml_tensor * weight_
+@@ -24556,8 +24566,7 @@ bool moe_cache_remap_dev(const ggml_tensor * weight, const ggml_tensor * weight_
      // extra D2H ids copy or hipStreamSynchronize (bad/OOB ids or timeouts fall back to the eager host path).
      for (int j = 0; j < n_jobs; j++) {
          table_t & u = g_tables[job_id[j]];

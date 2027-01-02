@@ -1,4 +1,4 @@
-# ours: our production stack on top of the current rdna-boosts release (r726)
+# ours: our production stack on top of the current rdna-boosts release (r735)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Mistral NemoChonk-Nano-95B-A7B UD-Q4_K_XL with `-sm tensor`, all in VRAM. Until 2026-12-28 we ran
@@ -6,18 +6,18 @@ Qwen3.8-Flash-Next UD-IQ4_XS with `--host-experts mmap`; most of the series is w
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v20-2836c22f3-r726`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `2836c22f3` + the
+**Base:** `v20-2836c22f3-r735`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `2836c22f3` + the
 release). The patches apply to that release, not to the files beside `ours/` on this branch: a GitHub sync can move
 those to a newer release, and the release tags are not copied to forks.
 
 ```
 git clone -b ours https://github.com/briansp2020/llama-cpp-rdna-boosts ours-branch
-git clone -b v20-2836c22f3-r726 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
+git clone -b v20-2836c22f3-r735 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout 2836c22f3
-bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r726 release
-git am ../ours-branch/ours/*.patch                               # 19 patches (0001-0019)
-git rev-parse HEAD^{tree}                                        # 71897419b818...
+bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r735 release
+git am ../ours-branch/ours/*.patch                               # 18 patches (0001-0018)
+git rev-parse HEAD^{tree}                                        # f6b8097c1a4f...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
@@ -83,7 +83,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `71897419b818`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `f6b8097c1a4f`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -157,7 +157,7 @@ results for several engines on R9700 cards with its own runner.
 - **0001** is everything outside `moe-expert-cache.cu` that predates the 2026-12-01 cleanup; **0005** is our
   `--host-experts mmap` expert-cache tier. The release's `moe-expert-cache.cu` stays as released: our code lives in
   `moe-expert-tier.inc` and `moe-expert-tier-state.inc` and runs only for sparse (mmap) tables.
-- **0002-0019** each cover one area; a patch lists its changes in the order they were added.
+- **0002-0018** each cover one area; a patch lists its changes in the order they were added.
 - A fix to one of our patches goes into that patch, not into a new one.
 - Every behaviour change has an environment switch. The table gives the value that turns it off (or the opt-in).
   Changes marked bit-identical give the same output on or off.
@@ -184,7 +184,6 @@ results for several engines on R9700 cards with its own runner.
 | 0016 | **expert ids kept alive for the down + weighted reduction fold**<br>The fold's down launch also writes the reduction, so it declined whenever the allocator had placed that output over the expert ids. The ids are now an allocation dependency of the output, and the fold no longer declines for this. Output unchanged on the models here | (none) |
 | 0017 | **NemoChonk: the draft file's output head in a smaller type**<br>The separate MTP draft file brings its own Q8_0 output head, and every draft pass reads all of it. `LLAMA_NC_DRAFT_HEAD=q4_K` (or `q3_K`, `q5_K`, `q6_K`) requantizes it in memory while the file is loaded. The model verifies every draft with its own head, so greedy text does not change. About +4 % decode and 192 MiB less VRAM per GPU on 2x R9700. Off by default; our compose file sets it | `LLAMA_NC_DRAFT_HEAD` unset |
 | 0018 | **faster dense Q8_0 prefill GEMM on RDNA4**<br>Two LDS buffers by step parity (one barrier per step), integer-biased WMMA chains that need no int -> float convert, and the rows one lane multiplies next to each other. Same output bytes; about +4 % NemoChonk-Nano prefill on 2x R9700 | (none) |
-| 0019 | **vectorized hyper-connection kernels: same rounding as the scalar ones**<br>The release's kernels for batches of 32 tokens and more let the compiler fuse a multiply and an add, which the scalar kernels do not, so results depended on the batch width. They now round alike. The pre kernel also leaves inputs and outputs with BF16 copies to the scalar kernel | (none) |
 
 ## Settings that matter for this series
 
@@ -287,7 +286,27 @@ History, measured on our builds while these patches were ours: Unsloth `NemoChon
 
 `-sm layer` without MTP decodes 70 t/s at depth 0. The table was measured on r578 + 36; the folds added in r586 + 41 (the former 0034-0041) gave about 8 % more decode and 14 % more MTP decode at depth 0 (`-sm tensor` 95 -> 103 t/s, `-sm tensor` + MTP n-max 3 131-134 -> 151-152 t/s), not re-measured with `bench/llbench.py`. With MTP (and MTP + `ngram-mod`) the greedy text equals the text without it in each split mode. `-sm tensor` against `-sm layer`: full-logit KLD 0.0015, same top token 98.2 % (wikitext, 4 x 2048), the size of the release-vs-upstream difference on this model; `-ts 5,6` gives the same. A slot saved under one split mode restores under the other (byte-identical re-save). With `ngram-mod` and no model drafter (rollback window 0) every draft takes the server's checkpoint path, which is not exact for NemoChonk in either split mode.
 
-## Validation (r726 + 19, 2027-01-01)
+## Validation (r735 + 18, 2027-01-01)
+
+- Rebased from r726 onto r735 (same upstream `2836c22f3`), 19 -> 18 patches. In the release now: the vectorized hyper-connection kernel fix
+  (r734, our PR #717). Two small conflicts, both with the release's new fusion counters. Tree `f6b8097c1a4f`.
+- Unused code removed from 0010: three functions, and a struct and two options of the MMB tile kernel that nothing set. The struct and options:
+  the GPU disassembly of `mmb.cu` is the same before and after, gfx1201 and gfx1100.
+- The full suites ran on r732 + 19, the same series with our own copy of that fix: one mismatch. The run with injected fill faults
+  (Qwen3-30B, pool mode) gave another coherent text. Cause: the test reused a heat map saved by earlier validations; with that map the r720 build
+  gives the same text, with a fresh map r732 gives the usual one. This also explains the open item of r726 + 19. Inkling 2 and
+  Qwen3.8-Flash-Next references were updated to the r726 texts first.
+- r735 + 18 then had a shorter check against r732 + 19 (r732 -> r735 changes three source files):
+  - full-logit KLD at 8K context 0 and same top token 100 %: NemoChonk-Nano at batch widths 2048 and 4, Qwen3.8-Flash-Next at 4096;
+  - NemoChonk-Nano at 384K, production settings: 89K greedy text still `acae5de9afcf` at 199.7 t/s, one 52K chat 124.9 t/s, 52K + 70K chats
+    92.6 + 87.9 t/s, 15 of 15 tool-call runs;
+  - Qwen3.8-Flash-Next and Qwen4-35B-A3B texts match the references, the 260K needle is found, 0 faults;
+  - backend op tests for DSV4_HC_PRE / DSV4_HC_POST pass. Compiles for gfx1100.
+- NemoChonk-Nano prefill at 31K / 130K / 253K at 256K context, on r732 + 19: 5,682 / 5,439 / 5,154 t/s (r726 + 19: the same).
+- No stress run. `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`, from a
+  fresh clone) is tree `f6b8097c1a4f`.
+
+### r726 + 19 (2027-01-01)
 
 - Rebased from r720 (upstream `96585a55b`) onto r726 (`2836c22f3`), 18 -> 19 patches. In the release now: the two near-full memory
   patches (our PR #709). New: 0017, 0018, 0019. Tree `71897419b818`.

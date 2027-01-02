@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 5 Dec 2026 03:54:26 +0000
-Subject: [PATCH 13/19] server, recurrent: the n - 4 checkpoint without a
+Subject: [PATCH 13/18] server, recurrent: the n - 4 checkpoint without a
  separate pass -- short remainders in one pass, keep-tail on a replay memory
 
 * server: no checkpoint tail break when a batch starts with at most LLAMA_SERVER_CKPT_SHORT_TAIL (64) prompt tokens left
@@ -53,10 +53,10 @@ is stored (n_keep == 0).
  13 files changed, 292 insertions(+), 41 deletions(-)
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index 7b382111f0..735fc0764e 100644
+index 542f2cbfd0..109519b486 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
-@@ -2528,7 +2528,8 @@ extern "C" {
+@@ -2529,7 +2529,8 @@ extern "C" {
      // keeps only the final state; when n_tokens < K only slots 0..n_tokens-1 are written.
      // when n_tokens > K only slot 0 is guaranteed; backends may leave slots 1..K-1 unwritten.
      //
@@ -66,7 +66,7 @@ index 7b382111f0..735fc0764e 100644
      // The delivery's rollback is the REPLAY form (ggml_gated_delta_net_ext below, campaign TODO #401); the
      // K-snapshot form is upstream's deprecated one and is kept for upstream's callers and tests.
      GGML_API struct ggml_tensor * ggml_gated_delta_net(
-@@ -2565,6 +2566,11 @@ extern "C" {
+@@ -2566,6 +2567,11 @@ extern "C" {
              struct ggml_tensor  * n_rep,
              bool                  keep);
  
@@ -93,10 +93,10 @@ index 3e20ae3d1f..d7d006614c 100644
                      } break;
                  case GGML_OP_HC_MIX:
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index a8f6ef4c40..f61411c659 100644
+index f627231737..a434cf10dd 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
-@@ -11589,16 +11589,20 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
+@@ -11590,16 +11590,20 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
      const ggml_tensor * src_n_rep = dst->src[9];
      const int64_t n_pend = src_pk ? ggml_get_op_params_i32(dst, 1) : 0;
      const bool    keep   = src_pk && ggml_get_op_params_i32(dst, 2) != 0;
@@ -119,7 +119,7 @@ index a8f6ef4c40..f61411c659 100644
      float * qkv_rows    = convert_qkv ? (delta + S_v + (state_work ? S_v * S_v : 0)) : nullptr;
  
      // output layout: [attn_scores | new_states]
-@@ -11633,7 +11637,7 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
+@@ -11634,7 +11638,7 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
  
          // For K=1, write directly to the single output slot to avoid an extra memcpy at the end.
          // For K>1, work in scratch and copy out per-token when the slot is in range.
@@ -128,7 +128,7 @@ index a8f6ef4c40..f61411c659 100644
              ? state_work
              : state_out_base + (iv3 * H + iv1) * S_v * S_v;
  
-@@ -11750,6 +11754,10 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
+@@ -11751,6 +11755,10 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
  
              attn_data += S_v * H; // advance to next token
  
@@ -274,10 +274,10 @@ index ef42902ab0..1029a19f5c 100644
              ggml_cuda_gdn_mma_launch(ctx.device, args, stream);
              return;
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 6232a9f64d..b5077018db 100644
+index 902308a1c7..7ddb8c856b 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -7318,6 +7318,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
+@@ -7324,6 +7324,13 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
      return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, 1, keep);
  }
  
@@ -681,7 +681,7 @@ index de81367a6a..cce4544d5f 100644
      }
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index c1ad524a12..96a61fc8a7 100644
+index 70c3ad609a..9e607accc6 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -387,6 +387,11 @@ struct server_slot {
@@ -696,7 +696,7 @@ index c1ad524a12..96a61fc8a7 100644
      bool spec_is_replay = false;
      std::mt19937 spec_synth_rng;
  
-@@ -545,6 +550,7 @@ struct server_slot {
+@@ -553,6 +558,7 @@ struct server_slot {
          spec_is_replay = false;
  
          n_tokens_ckpt_restored = -1;
@@ -704,7 +704,7 @@ index c1ad524a12..96a61fc8a7 100644
  
          last_nl_pos    = 0;
          generated      = {};
-@@ -1228,6 +1234,7 @@ private:
+@@ -1242,6 +1248,7 @@ private:
      common_speculative_init_result_ptr spec_init;
  
      common_context_seq_rm_type ctx_tgt_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
@@ -712,7 +712,7 @@ index c1ad524a12..96a61fc8a7 100644
  
      common_context_seq_rm_type ctx_dft_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
  
-@@ -1553,6 +1560,23 @@ private:
+@@ -1567,6 +1574,23 @@ private:
          }
      }
  
@@ -736,7 +736,7 @@ index c1ad524a12..96a61fc8a7 100644
      // a spare of exactly n bytes: no new allocation and no zero fill when the checkpoint is written into it
      common_state_data ckpt_take(size_t n) {
          for (auto it = ckpt_spare.begin(); it != ckpt_spare.end(); ++it) {
-@@ -1991,6 +2015,7 @@ private:
+@@ -2005,6 +2029,7 @@ private:
          slots.clear();
  
          ctx_tgt_seq_rm_type = common_context_can_seq_rm(ctx_tgt);
@@ -744,7 +744,7 @@ index c1ad524a12..96a61fc8a7 100644
          if (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO) {
              SRV_WRN("%s", "speculative decoding not supported by this context\n");
          }
-@@ -3999,7 +4024,10 @@ private:
+@@ -4100,7 +4125,10 @@ private:
      }
  
      // n_tokens_cur: the number of tokens added to the batch for the current slot
@@ -756,7 +756,7 @@ index c1ad524a12..96a61fc8a7 100644
          const int id_task = slot.task->id;
  
          // nothing decoded since this task restored the checkpoint at this position: it already holds the current state
-@@ -4089,15 +4117,36 @@ private:
+@@ -4190,15 +4218,36 @@ private:
          cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
  
          if (ckpt_reuse) {
@@ -795,7 +795,7 @@ index c1ad524a12..96a61fc8a7 100644
  
          slot.prompt.checkpoints.push_back(std::move(ckpt));
  
-@@ -6071,6 +6120,9 @@ private:
+@@ -6172,6 +6221,9 @@ private:
                              ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                              n_swa > 0);
  
@@ -805,7 +805,7 @@ index c1ad524a12..96a61fc8a7 100644
                      // TODO: do the same for all models, then remove process_mtmd_chunk()
                      if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
                          if (!add_prompt_mixed(slot)) {
-@@ -6227,7 +6279,7 @@ private:
+@@ -6328,7 +6380,7 @@ private:
                          //  - 4 + n_ubatch
                          //  - 4
                          // ref: https://github.com/ggml-org/llama.cpp/pull/20288
@@ -814,7 +814,7 @@ index c1ad524a12..96a61fc8a7 100644
                          // no break when this batch started with at most K prompt tokens left.  The break costs a
                          // forward pass of its own plus a state copy.  A restore near the end of the prompt then uses
                          // the checkpoint from before this batch (at most K tokens earlier) and recomputes those
-@@ -6235,15 +6287,15 @@ private:
+@@ -6336,15 +6388,15 @@ private:
                          // an mtmd chunk in this fill: that batch takes no checkpoint (has_mtmd), so the break is its
                          // only one.  The prompt runs as one chunk instead of two, so the output equals that of
                          // --ctx-checkpoints 0 for such prompts.
@@ -835,7 +835,7 @@ index c1ad524a12..96a61fc8a7 100644
                                  const int n_last = std::min(n_batch, offset);
                                  if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
                                      should_break = true;
-@@ -6302,6 +6354,11 @@ private:
+@@ -6403,6 +6455,11 @@ private:
  
                          slot.stats.n_gen = 0;
                          slot.i_batch     = batch.size() - 1;
@@ -847,7 +847,7 @@ index c1ad524a12..96a61fc8a7 100644
  
                          slot.init_sampler();
                      } else {
-@@ -6555,11 +6612,15 @@ private:
+@@ -6656,11 +6713,15 @@ private:
  
          // fix the batch index of the other slots, then drop the entries of the victim
          victim->i_batch = -1;
@@ -863,7 +863,7 @@ index c1ad524a12..96a61fc8a7 100644
              for (auto & i : slot.spec_i_batch) {
                  i -= n_removed_before(i);
              }
-@@ -6632,6 +6693,21 @@ private:
+@@ -6733,6 +6794,21 @@ private:
  
          // yield to the queue, so we can still handle metrics tasks while decoding
          // note: the sync is done here too, so that the wait is also covered by the yield
@@ -885,7 +885,7 @@ index c1ad524a12..96a61fc8a7 100644
          int ret = 0;
          queue_tasks.yield_to_queue([&]() {
              ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
-@@ -6640,6 +6716,8 @@ private:
+@@ -6741,6 +6817,8 @@ private:
              }
          });
  
@@ -894,7 +894,7 @@ index c1ad524a12..96a61fc8a7 100644
          if (ret != 0) {
              // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
              // get a cell and no smaller batch can fit: make room by pausing a request.
-@@ -6723,6 +6801,23 @@ private:
+@@ -6824,6 +6902,23 @@ private:
              }
          }
  

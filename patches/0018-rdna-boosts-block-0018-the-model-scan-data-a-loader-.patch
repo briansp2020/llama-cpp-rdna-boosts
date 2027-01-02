@@ -1,4 +1,4 @@
-From 14c12b71cb36d67111e3ee7d1a40b866fc101a23 Mon Sep 17 00:00:00 2001
+From 95ea86af251260436b4e0211b5d44f4889c2cd0d Mon Sep 17 00:00:00 2001
 From: overdoingism <overdoingism@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 16:42:27 +0800
 Subject: [PATCH 18/20] rdna-boosts: block 0018: the model scan: data a loader
@@ -112,6 +112,14 @@ stay on the device so layer norms remain fused, and the encoder scheduler sets a
 staging gate and offload_all so a small batch stays on the GPU.  Wired in llama-server,
 llama-mtmd-cli, llama-mtmd-debug and llama-tts; host weights count as system memory in
 mtmd_get_memory_usage.  Generated docs regenerated.
+
+r729 (contributor PR #713, register @zhq445078388): add tests/test-server-utf8-token-obs.cpp -- the
+Release-active offline contract for llama-server's UTF-8 / stop-word token observation state machine
+(211 checks plus seven --legacy* falsification modes) -- to the offline test suite.
+
+r730 (contributor PR #715, register @briansp2020): gguf.cpp refuses a GGUF tensor carrying the in-memory
+GGML_TYPE_Q4_K_STRIPS id; add tests/test-q4k-strips.cpp (the op-level oracle for the repacked layout, run by
+gate-q4k-strips.sh and self-skipping off RDNA3_0) to the tests build; test-gguf's random GGUF type selection now skips the in-memory-only type id 144.
 ---
  common/CMakeLists.txt                |    1 +
  common/arg.cpp                       |   55 +-
@@ -122,16 +130,20 @@ mtmd_get_memory_usage.  Generated docs regenerated.
  docs/multimodal.md                   |    2 +
  examples/diffusion/diffusion-cli.cpp |    6 +-
  ggml/include/gguf.h                  |   28 +
- ggml/src/gguf.cpp                    |  305 ++++-
+ ggml/src/gguf.cpp                    |  307 ++++-
  include/llama.h                      |    2 +
  src/llama-model-loader.h             |    1 +
  src/llama-quant.cpp                  |    2 +-
  src/llama.cpp                        |    6 +-
- tests/CMakeLists.txt                 |    5 +
+ tests/CMakeLists.txt                 |   11 +
+ tests/test-gguf.cpp                  |   13 +-
  tests/test-model-scan.cpp            |  573 +++++++++
+ tests/test-moe-cpu-ids-init.cpp      |  528 ++++++++
  tests/test-moe-event-lifetime.cpp    | 1772 ++++++++++++++++++++++++++
+ tests/test-q4k-strips.cpp            |  114 ++
  tests/test-qsa-multistream-strip.cpp |  798 ++++++++++++
  tests/test-sched-step3-gather.cpp    |  414 ++++++
+ tests/test-server-utf8-token-obs.cpp |  698 ++++++++++
  tools/cli/README.md                  |   11 +-
  tools/completion/README.md           |   10 +-
  tools/completion/completion.cpp      |    2 +-
@@ -146,11 +158,14 @@ mtmd_get_memory_usage.  Generated docs regenerated.
  tools/server/README.md               |   11 +-
  tools/server/server-context.cpp      |    1 +
  tools/tts/tts.cpp                    |    3 +-
- 33 files changed, 4934 insertions(+), 50 deletions(-)
+ 37 files changed, 6292 insertions(+), 53 deletions(-)
  create mode 100644 tests/test-model-scan.cpp
+ create mode 100644 tests/test-moe-cpu-ids-init.cpp
  create mode 100644 tests/test-moe-event-lifetime.cpp
+ create mode 100644 tests/test-q4k-strips.cpp
  create mode 100644 tests/test-qsa-multistream-strip.cpp
  create mode 100644 tests/test-sched-step3-gather.cpp
+ create mode 100644 tests/test-server-utf8-token-obs.cpp
 
 diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
 index 517d3f8c0..f2187e28b 100644
@@ -1183,7 +1198,7 @@ index 7423d3fcc..7f252fd0d 100644
  }
  #endif
 diff --git a/ggml/src/gguf.cpp b/ggml/src/gguf.cpp
-index 84e145b0a..512c2607d 100644
+index 84e145b0a..db4bfce6f 100644
 --- a/ggml/src/gguf.cpp
 +++ b/ggml/src/gguf.cpp
 @@ -3,7 +3,9 @@
@@ -1471,6 +1486,15 @@ index 84e145b0a..512c2607d 100644
      struct gguf_context * ctx = new gguf_context;
  
      bool ok = true;
+@@ -722,7 +976,7 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
+             }
+ 
+             // check that tensor type is within defined range
+-            if (type < 0 || type >= GGML_TYPE_COUNT) {
++            if (type < 0 || type >= GGML_TYPE_COUNT || type == GGML_TYPE_Q4_K_STRIPS) {
+                 GGML_LOG_ERROR("%s: tensor '%s' has invalid ggml type %d. should be in [0, %d)\n",
+                     __func__, info.t.name, type, GGML_TYPE_COUNT);
+                 ok = false;
 @@ -773,6 +1027,8 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
      }
      GGML_ASSERT(int64_t(ctx->info.size()) == n_tensors);
@@ -1639,18 +1663,22 @@ index 6c1527cbf..0169f4df6 100644
          ml.lazy.size_bytes      = (size_t) params.lazy_size_mib * 1024 * 1024;
          ml.lazy.threshold_bytes = (size_t) params.lazy_threshold_mib * 1024 * 1024;
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index a9c6fd974..1c802ff1d 100644
+index a9c6fd974..82b782785 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -194,6 +194,7 @@ llama_build_and_test(test-kq-derived-multistream.cpp LABEL "main behavior")
+@@ -193,7 +193,11 @@ llama_build_and_test(test-kq-derived-multistream.cpp LABEL "main behavior")
+ # Phase 1 Pageable-RAM AVX2/scalar CPU-miss expert pool planner, exact kernels, and concurrency
  # tests (MOE_CPU_MISS_POOL, opt-in default OFF; PR #645): CPU-only, Release-active, no model/GPU needed.
  llama_build_and_test(test-moe-cpu-pool.cpp LABEL "main behavior")
++llama_build_and_test(test-moe-cpu-pool-oracle.cpp LABEL "main behavior")
++target_include_directories(test-moe-cpu-pool-oracle PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda)
  llama_build_and_test(test-moe-cache-plan.cpp LABEL "main behavior")
 +llama_build_and_test(test-moe-event-lifetime.cpp LABEL "main behavior")
++llama_build_and_test(test-moe-cpu-ids-init.cpp LABEL "main behavior")
  # draft-aware -sm layer fit balance helper (PR #627): CPU-only, no model/GPU needed.
  llama_build_and_test(test-fit-draft-balance.cpp LABEL "main behavior")
  # scheduler prefill MoE up+gate split-merge decision table (PR #622, default ON with
-@@ -202,6 +203,8 @@ llama_build_and_test(test-sched-moe-merge-plan.cpp LABEL "main behavior")
+@@ -202,6 +206,8 @@ llama_build_and_test(test-sched-moe-merge-plan.cpp LABEL "main behavior")
  # MTP draft device h ping-pong / exact greedy argmax helpers + graph-cache LRU policy
  # (PR #623): CPU-only, no model/GPU needed.
  llama_build_and_test(test-mtp-helpers.cpp LABEL "main behavior")
@@ -1659,7 +1687,7 @@ index a9c6fd974..1c802ff1d 100644
  # RDNA4 exact INT8-WMMA Q5_0 / Q8_0 routed-expert unpacking and dot/SwiGLU oracle: CPU-only, no model/GPU needed.
  llama_build_and_test(test-moe-kq-i8-q50-q80.cpp LABEL "main behavior")
  # RDNA4 GGML_CUDA_ROUTER_TOPK_SHEXP_DOWN admission & block partitioning plan:
-@@ -376,6 +379,7 @@ llama_test_cmd(python3
+@@ -376,9 +382,11 @@ llama_test_cmd(python3
  llama_build_and_test(test-json-schema.cpp  LABEL behavior)
  llama_build_and_test(test-chat-auto-parser.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
  llama_build_and_test(test-chat-template.cpp  LABEL behavior)
@@ -1667,7 +1695,20 @@ index a9c6fd974..1c802ff1d 100644
  # debug tool for chat template differential analysis (not registered as a test, run it manually)
  llama_build(test-chat-analysis.cpp)
  llama_build_and_test(test-log.cpp  LABEL behavior)
-@@ -525,6 +529,7 @@ if (NOT LLAMA_USE_SYSTEM_GGML)
++llama_build_and_test(test-server-utf8-token-obs.cpp LABEL "main behavior")
+ llama_build_and_test(
+     test-peg-parser.cpp
+     peg-parser/simple-tokenize.cpp
+@@ -450,6 +458,8 @@ llama_build(test-backend-ops/main.cpp
+ llama_test(test-backend-ops NAME test-backend-ops-groups ARGS --check-groups)
+ unset(LLAMA_TEST_NAME)
+ llama_build(test-backend-allreduce.cpp LINK ggml)
++# op-level oracle for the in-memory Q4_K strips weight type (run by gate-q4k-strips.sh; self-skips off RDNA3_0)
++llama_build(test-q4k-strips.cpp LINK ggml)
+ 
+ # MoE cache internal ops and compute buffer borrowing
+ llama_build_and_test(test-moe-cache-ops.cpp)
+@@ -525,6 +535,7 @@ if (NOT LLAMA_USE_SYSTEM_GGML)
      llama_build_and_test(test-backend-tensor.cpp LINK ggml)
      llama_build_and_test(test-backend-meta-plan.cpp LINK ggml)
      llama_build_and_test(test-sched-nosplit.cpp LINK ggml)
@@ -1675,6 +1716,42 @@ index a9c6fd974..1c802ff1d 100644
  endif()
  
  llama_build(test-export-graph-ops.cpp)
+diff --git a/tests/test-gguf.cpp b/tests/test-gguf.cpp
+index e95c71947..ddcf81e9f 100644
+--- a/tests/test-gguf.cpp
++++ b/tests/test-gguf.cpp
+@@ -122,12 +122,21 @@ static bool expect_context_not_null(const enum handcrafted_file_type hft) {
+ 
+ typedef std::pair<enum ggml_type, std::array<int64_t, GGML_MAX_DIMS>> tensor_config_t;
+ 
++// GGML_TYPE_Q4_K_STRIPS exists in memory only and the GGUF loader refuses it (delivery r730).
++static enum ggml_type random_gguf_type(std::mt19937 & rng) {
++    enum ggml_type t = ggml_type(rng() % GGML_TYPE_COUNT);
++    while (t == GGML_TYPE_Q4_K_STRIPS) {
++        t = ggml_type(rng() % GGML_TYPE_COUNT);
++    }
++    return t;
++}
++
+ static std::vector<tensor_config_t> get_tensor_configs(std::mt19937 & rng) {
+     std::vector<tensor_config_t> tensor_configs;
+     tensor_configs.reserve(100);
+ 
+     for (int i = 0; i < 100; ++i) {
+-        const enum ggml_type type = ggml_type(rng() % GGML_TYPE_COUNT);
++        const enum ggml_type type = random_gguf_type(rng);
+         if (ggml_type_size(type) == 0) {
+             continue;
+         }
+@@ -1006,7 +1015,7 @@ static struct random_gguf_context_result get_random_gguf_context(ggml_backend_t
+ 
+     for (int i = 0; i < 256; ++i) {
+         const std::string name = "my_tensor_" + std::to_string(i);
+-        const enum ggml_type type = ggml_type(rng() % GGML_TYPE_COUNT);
++        const enum ggml_type type = random_gguf_type(rng);
+         const size_t type_size = ggml_type_size(type);
+ 
+         if (type_size == 0) {
 diff --git a/tests/test-model-scan.cpp b/tests/test-model-scan.cpp
 new file mode 100644
 index 000000000..994971109
@@ -2253,6 +2330,540 @@ index 000000000..994971109
 +    }
 +    printf("test-model-scan: OK\n");
 +    return 0;
++}
+diff --git a/tests/test-moe-cpu-ids-init.cpp b/tests/test-moe-cpu-ids-init.cpp
+new file mode 100644
+index 000000000..4d611c3e9
+--- /dev/null
++++ b/tests/test-moe-cpu-ids-init.cpp
+@@ -0,0 +1,528 @@
++// Model-free Release-active unit test for MoE cpu_ids_dev cross-stream initialization
++// ordering, host-allocation exception safety, and fail-soft rollback
++// (ggml/src/ggml-cuda/moe-expert-cache.cu, round 17j).
++//
++// Zero GPU/HIP runtime required. Uses Release-active CHECK() (never plain assert())
++// and provides three negative falsification modes that must exit non-zero (RC=1) under -DNDEBUG:
++//   --legacy-unord-publish   : publishes t.cpu_ids_dev before stream-0 sync completes
++//   --legacy-no-rollback     : omits rollback/free of init_pending on stream-0 sync failure
++//   --legacy-host-alloc-fail : allocates GPU buffers before reserving pending / host shadow
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <new>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++namespace {
++
++int g_checks = 0;
++int g_fails  = 0;
++
++#define CHECK_INIT(cond, msg)                                                           \
++    do {                                                                                \
++        ++g_checks;                                                                     \
++        if (!(cond)) {                                                                  \
++            std::fprintf(stderr, "FAIL line %d: %s (%s)\n", __LINE__, #cond, (msg));    \
++            ++g_fails;                                                                  \
++        }                                                                               \
++    } while (0)
++
++enum fake_err : int {
++    FAKE_OK     = 0,
++    FAKE_OOM    = 1,
++    FAKE_MEMSET = 2,
++    FAKE_SYNC   = 3,
++};
++
++struct mock_table {
++    int                  device        = 0;
++    bool                 identity      = false;
++    int                  slots         = 4;
++    int                  n_experts     = 64;
++    bool                 has_host      = true;
++    int                  n_slices      = 0;
++    bool                 qt_supported  = true;
++    int                  layer         = 0;
++    std::string          role          = "up";
++    int32_t *            cpu_ids_dev   = nullptr;
++    int64_t              cpu_ids_cap   = 0;
++    std::vector<int32_t> cpu_ids_host;
++    bool                 cpu_ids_dirty = true;
++};
++
++struct mock_cuda_backend {
++    int  fail_malloc_call      = -1;
++    int  fail_memset_call      = -1;
++    int  fail_sync_call        = -1;
++    bool fail_pending_reserve  = false;
++    int  fail_host_alloc_call  = -1;
++    int  fail_push_call        = -1;
++
++    int malloc_calls     = 0;
++    int memset_calls     = 0;
++    int sync_calls       = 0;
++    int free_calls       = 0;
++    int live_allocs      = 0;
++    int host_alloc_calls = 0;
++    int push_calls       = 0;
++
++    bool stream0_synced_since_last_memset = true;
++    bool observed_pre_sync_publish        = false;
++    std::vector<mock_table *> * watched_tables = nullptr;
++
++    struct alloc_rec {
++        std::vector<int32_t> buf;
++        bool                 freed   = false;
++        bool                 synced  = false;
++        bool                 filled  = false;
++    };
++    std::vector<alloc_rec *> recs;
++
++    ~mock_cuda_backend() {
++        for (alloc_rec * r : recs) {
++            delete r;
++        }
++        recs.clear();
++    }
++
++    fake_err cuda_malloc(int32_t ** out, size_t bytes) {
++        const int idx = malloc_calls++;
++        if (idx == fail_malloc_call) {
++            *out = nullptr;
++            return FAKE_OOM;
++        }
++        const size_t n = bytes / sizeof(int32_t);
++        alloc_rec * r = new alloc_rec();
++        r->buf.assign(n, 0x12345678); // intentionally uninitialized poison
++        recs.push_back(r);
++        ++live_allocs;
++        *out = r->buf.data();
++        return FAKE_OK;
++    }
++
++    fake_err cuda_memset_ff(int32_t * ptr, size_t bytes) {
++        const int idx = memset_calls++;
++        if (idx == fail_memset_call) {
++            return FAKE_MEMSET;
++        }
++        std::memset(ptr, 0xFF, bytes);
++        stream0_synced_since_last_memset = false;
++        for (alloc_rec * r : recs) {
++            if (!r->freed && r->buf.data() == ptr) {
++                r->filled = true;
++                r->synced = false;
++                break;
++            }
++        }
++        return FAKE_OK;
++    }
++
++    fake_err cuda_stream0_sync() {
++        // Verify that no eligible table published cpu_ids_dev before stream 0 sync completes.
++        if (watched_tables != nullptr) {
++            for (const mock_table * t : *watched_tables) {
++                if (t->cpu_ids_dev != nullptr) {
++                    observed_pre_sync_publish = true;
++                }
++            }
++        }
++        const int idx = sync_calls++;
++        if (idx == fail_sync_call) {
++            return FAKE_SYNC;
++        }
++        stream0_synced_since_last_memset = true;
++        for (alloc_rec * r : recs) {
++            if (!r->freed && r->filled) {
++                r->synced = true;
++            }
++        }
++        return FAKE_OK;
++    }
++
++    void cuda_free(int32_t * ptr) {
++        if (ptr == nullptr) {
++            return;
++        }
++        ++free_calls;
++        for (alloc_rec * r : recs) {
++            if (!r->freed && r->buf.data() == ptr) {
++                r->freed = true;
++                --live_allocs;
++                return;
++            }
++        }
++    }
++
++    void alloc_host_shadow(std::vector<int32_t> & out, int64_t cap) {
++        const int idx = host_alloc_calls++;
++        if (idx == fail_host_alloc_call) {
++            throw std::bad_alloc();
++        }
++        out.assign((size_t) cap, -1);
++    }
++
++    bool all_live_filled_and_synced(const int32_t * ptr, int64_t cap) const {
++        for (const alloc_rec * r : recs) {
++            if (!r->freed && r->buf.data() == ptr) {
++                if (!r->filled || !r->synced || (int64_t) r->buf.size() != cap) {
++                    return false;
++                }
++                for (int32_t v : r->buf) {
++                    if (v != -1) {
++                        return false;
++                    }
++                }
++                return true;
++            }
++        }
++        return false;
++    }
++};
++
++struct init_flags {
++    bool legacy_unord_publish   = false;
++    bool legacy_no_rollback     = false;
++    bool legacy_host_alloc_fail = false;
++};
++
++// Mirrors ggml/src/ggml-cuda/moe-expert-cache.cu sizing-loop cpu_ids_dev init (17j).
++static void run_cpu_ids_init(
++        mock_cuda_backend &       be,
++        std::vector<mock_table> & tables,
++        int                       d,
++        const init_flags &        flags) {
++    struct cpu_ids_init_pending_t {
++        mock_table *         table = nullptr;
++        int32_t *            dev   = nullptr;
++        int64_t              cap   = 0;
++        std::vector<int32_t> host_buf;
++    };
++    auto reset_cpu_ids_fields = [](mock_table & t) noexcept {
++        t.cpu_ids_dev   = nullptr;
++        t.cpu_ids_cap   = 0;
++        t.cpu_ids_host.clear();
++        t.cpu_ids_dirty = false;
++    };
++    auto is_eligible = [&](const mock_table & t) -> bool {
++        return t.device == d && !t.identity && t.slots > 0 && t.slots < t.n_experts &&
++               t.has_host && t.n_slices == 0 && t.cpu_ids_dev == nullptr && t.qt_supported;
++    };
++
++    std::vector<mock_table *> watched;
++    for (mock_table & t : tables) {
++        if (t.cpu_ids_dev == nullptr) {
++            watched.push_back(&t);
++        }
++    }
++    be.watched_tables = &watched;
++
++    if (flags.legacy_host_alloc_fail) {
++        // Negative counterexample: reproduces pre-fix order where push_back after
++        // cudaMalloc/cudaMemset or host.assign after publishing dev/cap can throw,
++        // leaking GPU buffers or leaving a half-initialized table.
++        std::vector<cpu_ids_init_pending_t> init_pending;
++        try {
++            for (mock_table & t : tables) {
++                if (!is_eligible(t)) {
++                    continue;
++                }
++                const int64_t cap   = std::max<int64_t>(256, (int64_t) t.n_experts * 8);
++                const size_t  bytes = (size_t) cap * sizeof(int32_t);
++                int32_t * dev = nullptr;
++                if (be.cuda_malloc(&dev, bytes) != FAKE_OK || dev == nullptr) {
++                    reset_cpu_ids_fields(t);
++                    continue;
++                }
++                if (be.cuda_memset_ff(dev, bytes) != FAKE_OK) {
++                    be.cuda_free(dev);
++                    reset_cpu_ids_fields(t);
++                    continue;
++                }
++                if (be.push_calls++ == be.fail_push_call) {
++                    throw std::bad_alloc(); // leaks dev AND all prior init_pending items
++                }
++                init_pending.push_back({ &t, dev, cap, {} });
++            }
++            if (!init_pending.empty() && be.cuda_stream0_sync() == FAKE_OK) {
++                for (cpu_ids_init_pending_t & p : init_pending) {
++                    mock_table & t = *p.table;
++                    t.cpu_ids_dev = p.dev;
++                    t.cpu_ids_cap = p.cap;
++                    be.alloc_host_shadow(t.cpu_ids_host, p.cap); // half-init if throws
++                    t.cpu_ids_dirty = false;
++                }
++            }
++        } catch (const std::bad_alloc &) {
++            // Intentionally swallowed to let CHECK_INIT inspect leaked GPU allocs & half-init state.
++        }
++        be.watched_tables = nullptr;
++        return;
++    }
++
++    size_t n_eligible = 0;
++    for (const mock_table & t : tables) {
++        if (is_eligible(t)) {
++            ++n_eligible;
++        }
++    }
++    if (n_eligible == 0) {
++        be.watched_tables = nullptr;
++        return;
++    }
++
++    std::vector<cpu_ids_init_pending_t> init_pending;
++    try {
++        if (be.fail_pending_reserve) {
++            throw std::bad_alloc();
++        }
++        init_pending.reserve(n_eligible);
++    } catch (const std::bad_alloc &) {
++        be.watched_tables = nullptr;
++        return;
++    }
++
++    struct cpu_ids_pending_guard_t {
++        mock_cuda_backend &                   be;
++        std::vector<cpu_ids_init_pending_t> & items;
++        void rollback_all() noexcept {
++            for (cpu_ids_init_pending_t & p : items) {
++                if (p.dev != nullptr) {
++                    be.cuda_free(p.dev);
++                    p.dev = nullptr;
++                }
++                if (p.table != nullptr) {
++                    p.table->cpu_ids_dev   = nullptr;
++                    p.table->cpu_ids_cap   = 0;
++                    p.table->cpu_ids_host.clear();
++                    p.table->cpu_ids_dirty = false;
++                }
++                p.host_buf.clear();
++            }
++        }
++        ~cpu_ids_pending_guard_t() {
++            rollback_all();
++        }
++    } pending_guard{ be, init_pending };
++
++    for (mock_table & t : tables) {
++        if (!is_eligible(t)) {
++            continue;
++        }
++        const int64_t cap   = std::max<int64_t>(256, (int64_t) t.n_experts * 8);
++        const size_t  bytes = (size_t) cap * sizeof(int32_t);
++        std::vector<int32_t> host_buf;
++        try {
++            be.alloc_host_shadow(host_buf, cap);
++        } catch (const std::bad_alloc &) {
++            reset_cpu_ids_fields(t);
++            continue;
++        }
++        int32_t * dev = nullptr;
++        const fake_err alloc_err = be.cuda_malloc(&dev, bytes);
++        if (alloc_err != FAKE_OK || dev == nullptr) {
++            reset_cpu_ids_fields(t);
++            continue;
++        }
++        const fake_err memset_err = be.cuda_memset_ff(dev, bytes);
++        if (memset_err != FAKE_OK) {
++            be.cuda_free(dev);
++            reset_cpu_ids_fields(t);
++            continue;
++        }
++        if (flags.legacy_unord_publish) {
++            // Negative counterexample: publishes pointer before stream 0 sync completes.
++            t.cpu_ids_dev   = dev;
++            t.cpu_ids_cap   = cap;
++            t.cpu_ids_host.assign((size_t) cap, -1);
++            t.cpu_ids_dirty = false;
++        }
++        try {
++            if (be.push_calls++ == be.fail_push_call) {
++                throw std::bad_alloc();
++            }
++            init_pending.push_back({ &t, dev, cap, std::move(host_buf) });
++        } catch (const std::bad_alloc &) {
++            be.cuda_free(dev);
++            reset_cpu_ids_fields(t);
++            continue;
++        }
++    }
++
++    if (!init_pending.empty()) {
++        const fake_err sync_err = be.cuda_stream0_sync();
++        if (sync_err == FAKE_OK) {
++            // Pure noexcept commit: host_buf already allocated and swapped in.
++            for (cpu_ids_init_pending_t & p : init_pending) {
++                mock_table & t = *p.table;
++                t.cpu_ids_dev   = p.dev;
++                t.cpu_ids_cap   = p.cap;
++                t.cpu_ids_host.swap(p.host_buf);
++                t.cpu_ids_dirty = false;
++                p.dev           = nullptr;
++                p.table         = nullptr;
++            }
++        } else if (!flags.legacy_no_rollback) {
++            pending_guard.rollback_all();
++        } else {
++            // Negative counterexample: intentionally clear dev pointer without freeing.
++            for (cpu_ids_init_pending_t & p : init_pending) {
++                p.dev   = nullptr;
++                p.table = nullptr;
++            }
++        }
++    }
++    be.watched_tables = nullptr;
++}
++
++static std::vector<mock_table> make_tables() {
++    std::vector<mock_table> ts(4);
++    ts[0].layer = 0; ts[0].n_experts = 16;  // cap = max(256, 128) = 256
++    ts[1].layer = 1; ts[1].n_experts = 64;  // cap = 512
++    ts[2].layer = 2; ts[2].n_experts = 128; // cap = 1024
++    ts[3].layer = 3; ts[3].qt_supported = false; // ineligible
++    return ts;
++}
++
++} // namespace
++
++int main(int argc, char ** argv) {
++    init_flags flags{};
++    for (int i = 1; i < argc; ++i) {
++        if (std::strcmp(argv[i], "--legacy-unord-publish") == 0) {
++            flags.legacy_unord_publish = true;
++        } else if (std::strcmp(argv[i], "--legacy-no-rollback") == 0) {
++            flags.legacy_no_rollback = true;
++        } else if (std::strcmp(argv[i], "--legacy-host-alloc-fail") == 0) {
++            flags.legacy_host_alloc_fail = true;
++        }
++    }
++
++    // 1. Normal path: zero pre-sync publish, single stream-0 sync, all eligible tables published & all -1.
++    {
++        mock_cuda_backend be;
++        auto ts = make_tables();
++        run_cpu_ids_init(be, ts, 0, flags);
++        CHECK_INIT(!be.observed_pre_sync_publish, "no cpu_ids_dev published before stream-0 sync");
++        CHECK_INIT(be.sync_calls == 1, "exactly one stream-0 sync per device");
++        CHECK_INIT(be.live_allocs == 3, "three eligible tables allocated");
++        CHECK_INIT(be.free_calls == 0, "no frees on happy path");
++        const int64_t want_caps[3] = { 256, 512, 1024 };
++        for (size_t i = 0; i < 3; ++i) {
++            CHECK_INIT(ts[i].cpu_ids_dev != nullptr, "eligible table published");
++            CHECK_INIT(ts[i].cpu_ids_cap == want_caps[i], "cap matches max(256, 8*n_experts)");
++            CHECK_INIT((int64_t) ts[i].cpu_ids_host.size() == want_caps[i], "host shadow sized");
++            CHECK_INIT(!ts[i].cpu_ids_dirty, "dirty cleared");
++            CHECK_INIT(be.all_live_filled_and_synced(ts[i].cpu_ids_dev, want_caps[i]), "dev filled -1 and synced");
++        }
++        CHECK_INIT(ts[3].cpu_ids_dev == nullptr && ts[3].cpu_ids_cap == 0, "ineligible table untouched");
++    }
++
++    // 2. Mid-loop cudaMalloc failure (table 1): table 1 cleanly unmasked; tables 0 & 2 published.
++    {
++        mock_cuda_backend be;
++        be.fail_malloc_call = 1;
++        auto ts = make_tables();
++        run_cpu_ids_init(be, ts, 0, flags);
++        CHECK_INIT(!be.observed_pre_sync_publish, "no pre-sync publish on malloc fail");
++        CHECK_INIT(be.sync_calls == 1, "single sync for remaining pending tables");
++        CHECK_INIT(be.live_allocs == 2, "only healthy tables live");
++        CHECK_INIT(ts[0].cpu_ids_dev != nullptr && ts[2].cpu_ids_dev != nullptr, "healthy tables published");
++        CHECK_INIT(ts[1].cpu_ids_dev == nullptr && ts[1].cpu_ids_cap == 0 && ts[1].cpu_ids_host.empty(),
++                   "failed malloc table rolled back");
++        CHECK_INIT(!ts[1].cpu_ids_dirty, "failed malloc table dirty cleared");
++    }
++
++    // 3. Mid-loop cudaMemset failure (table 1): immediate free of table 1; tables 0 & 2 published.
++    {
++        mock_cuda_backend be;
++        be.fail_memset_call = 1;
++        auto ts = make_tables();
++        run_cpu_ids_init(be, ts, 0, flags);
++        CHECK_INIT(!be.observed_pre_sync_publish, "no pre-sync publish on memset fail");
++        CHECK_INIT(be.sync_calls == 1, "single sync for remaining pending tables");
++        CHECK_INIT(be.free_calls == 1, "failed memset buffer freed immediately");
++        CHECK_INIT(be.live_allocs == 2, "no leak on memset fail");
++        CHECK_INIT(ts[0].cpu_ids_dev != nullptr && ts[2].cpu_ids_dev != nullptr, "healthy tables published");
++        CHECK_INIT(ts[1].cpu_ids_dev == nullptr && ts[1].cpu_ids_cap == 0 && ts[1].cpu_ids_host.empty(),
++                   "failed memset table rolled back");
++        CHECK_INIT(!ts[1].cpu_ids_dirty, "failed memset table dirty cleared");
++    }
++
++    // 4. stream-0 sync failure: ALL pending tables rolled back and freed (live_allocs == 0).
++    {
++        mock_cuda_backend be;
++        be.fail_sync_call = 0;
++        auto ts = make_tables();
++        run_cpu_ids_init(be, ts, 0, flags);
++        CHECK_INIT(!be.observed_pre_sync_publish, "no pre-sync publish on sync fail");
++        CHECK_INIT(be.sync_calls == 1, "attempted one stream-0 sync");
++        CHECK_INIT(be.free_calls == 3, "all pending buffers freed on sync fail");
++        CHECK_INIT(be.live_allocs == 0, "zero live allocs after sync-fail rollback");
++        for (size_t i = 0; i < 3; ++i) {
++            CHECK_INIT(ts[i].cpu_ids_dev == nullptr, "table cpu_ids_dev null after sync fail");
++            CHECK_INIT(ts[i].cpu_ids_cap == 0, "table cpu_ids_cap 0 after sync fail");
++            CHECK_INIT(ts[i].cpu_ids_host.empty(), "table cpu_ids_host empty after sync fail");
++            CHECK_INIT(!ts[i].cpu_ids_dirty, "table cpu_ids_dirty false after sync fail");
++        }
++    }
++
++    // 5. init_pending.reserve() host OOM: zero GPU allocs, zero leaks.
++    if (!flags.legacy_host_alloc_fail) {
++        mock_cuda_backend be;
++        be.fail_pending_reserve = true;
++        auto ts = make_tables();
++        run_cpu_ids_init(be, ts, 0, flags);
++        CHECK_INIT(be.malloc_calls == 0, "zero cudaMalloc when init_pending.reserve fails");
++        CHECK_INIT(be.live_allocs == 0, "zero live allocs when init_pending.reserve fails");
++        CHECK_INIT(be.sync_calls == 0, "zero syncs when init_pending.reserve fails");
++        for (size_t i = 0; i < 3; ++i) {
++            CHECK_INIT(ts[i].cpu_ids_dev == nullptr && ts[i].cpu_ids_cap == 0 && ts[i].cpu_ids_host.empty(),
++                       "tables untouched on pending reserve fail");
++        }
++    }
++
++    // 6. Mid-loop cpu_ids_host pre-alloc failure (table 1): zero GPU alloc for table 1; tables 0 & 2 published.
++    {
++        mock_cuda_backend be;
++        be.fail_host_alloc_call = 1;
++        auto ts = make_tables();
++        run_cpu_ids_init(be, ts, 0, flags);
++        CHECK_INIT(be.malloc_calls == (flags.legacy_host_alloc_fail ? 3 : 2),
++                   "host shadow alloc failure prevents cudaMalloc on table 1");
++        CHECK_INIT(be.live_allocs == 2, "zero leaked GPU buffers on host shadow fail");
++        CHECK_INIT(ts[0].cpu_ids_dev != nullptr && (int64_t) ts[0].cpu_ids_host.size() == 256,
++                   "table 0 fully initialized");
++        CHECK_INIT(ts[2].cpu_ids_dev != nullptr && (int64_t) ts[2].cpu_ids_host.size() == 1024,
++                   "table 2 fully initialized");
++        CHECK_INIT(ts[1].cpu_ids_dev == nullptr && ts[1].cpu_ids_cap == 0 &&
++                   ts[1].cpu_ids_host.empty() && !ts[1].cpu_ids_dirty,
++                   "failed host shadow table has all 4 fields cleared (no half-init)");
++    }
++
++    // 7. Defensive pending push_back failure (table 1): table 1 freed immediately; tables 0 & 2 published.
++    {
++        mock_cuda_backend be;
++        be.fail_push_call = 1;
++        auto ts = make_tables();
++        run_cpu_ids_init(be, ts, 0, flags);
++        CHECK_INIT(be.free_calls == 1, "push_back failure frees current GPU buffer");
++        CHECK_INIT(be.live_allocs == 2, "zero leaked GPU buffers on push_back failure");
++        CHECK_INIT(ts[0].cpu_ids_dev != nullptr && ts[2].cpu_ids_dev != nullptr,
++                   "prior and subsequent healthy tables remain published");
++        CHECK_INIT(ts[1].cpu_ids_dev == nullptr && ts[1].cpu_ids_cap == 0 &&
++                   ts[1].cpu_ids_host.empty() && !ts[1].cpu_ids_dirty,
++                   "failed push_back table has all 4 fields cleared");
++    }
++
++    std::printf("MOE_CPU_IDS_INIT checks=%d fails=%d unord=%d norollback=%d hostfail=%d\n",
++                g_checks, g_fails,
++                flags.legacy_unord_publish ? 1 : 0,
++                flags.legacy_no_rollback ? 1 : 0,
++                flags.legacy_host_alloc_fail ? 1 : 0);
++    return g_fails == 0 ? 0 : 1;
 +}
 diff --git a/tests/test-moe-event-lifetime.cpp b/tests/test-moe-event-lifetime.cpp
 new file mode 100644
@@ -4032,6 +4643,126 @@ index 000000000..315013c07
 +    std::printf("ALL MOE EVENT LIFETIME TESTS PASSED\n");
 +    return 0;
 +}
+diff --git a/tests/test-q4k-strips.cpp b/tests/test-q4k-strips.cpp
+new file mode 100644
+index 000000000..971b4044d
+--- /dev/null
++++ b/tests/test-q4k-strips.cpp
+@@ -0,0 +1,114 @@
++// Op-level check of GGML_TYPE_Q4_K_STRIPS: MUL_MAT on the GPU with the weights as Q4_K and after the repack, both against
++// the exact product (dequantized weights, F32, CPU backend).  test-backend-ops cannot create this type.
++#include "ggml.h"
++#include "ggml-alloc.h"
++#include "ggml-backend.h"
++#include "ggml-cpu.h"
++#include <cstdio>
++#include <cstdlib>
++
++#include <cstring>
++#include <random>
++#include <vector>
++
++struct q4k { ggml_fp16_t d, dmin; uint8_t scales[12], qs[128]; };
++static_assert(sizeof(q4k) == 144, "block_q4_K");
++
++static std::vector<float> run(ggml_backend_t be, ggml_tensor * w, const std::vector<float> & x, int64_t T) {
++    ggml_init_params ip = { ggml_tensor_overhead()*8 + ggml_graph_overhead(), nullptr, true };
++    ggml_context * ctx = ggml_init(ip);
++    ggml_tensor * b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, w->ne[0], T);
++    ggml_tensor * y = ggml_mul_mat(ctx, w, b);
++    ggml_cgraph * gf = ggml_new_graph(ctx);
++    ggml_build_forward_expand(gf, y);
++    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, be);
++    ggml_backend_tensor_set(b, x.data(), 0, ggml_nbytes(b));
++    GGML_ASSERT(ggml_backend_graph_compute(be, gf) == GGML_STATUS_SUCCESS);
++    std::vector<float> r(ggml_nelements(y));
++    ggml_backend_tensor_get(y, r.data(), 0, ggml_nbytes(y));
++    ggml_backend_buffer_free(buf);
++    ggml_free(ctx);
++    return r;
++}
++static double nmse(const std::vector<float> & a, const std::vector<float> & ref) {
++    double e = 0, s = 0;
++    for (size_t i = 0; i < a.size(); i++) { const double d = (double) a[i] - ref[i]; e += d*d; s += (double) ref[i]*ref[i]; }
++    return e/s;
++}
++int main(int argc, char ** argv) {
++    if (argc != 3) { printf("usage: %s K ROWS   (one shape per process)\n", argv[0]); return 1; }
++    ggml_backend_load_all();
++    ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
++    if (dev == nullptr) {
++        printf("SKIP: no GPU backend (Q4K strips is CUDA/HIP RDNA3_0 only)\n");
++        return 0;
++    }
++    ggml_backend_dev_props props = {};
++    ggml_backend_dev_get_props(dev, &props);
++    const char * desc = props.description != nullptr ? props.description : "";
++    if (strstr(desc, "gfx1100") == nullptr && strstr(desc, "gfx1101") == nullptr && strstr(desc, "gfx1102") == nullptr) {
++        printf("SKIP: Q4K strips is RDNA3_0 only (%s)\n", desc);
++        return 0;
++    }
++    ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
++    GGML_ASSERT(cpu);
++    auto * convert = (bool (*)(ggml_tensor *)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_cuda_q4k_strips_convert");
++    if (convert == nullptr) {
++        printf("FAIL: no q4k strips convert proc address on %s\n", desc);
++        return 1;
++    }
++    std::mt19937 rng(1);
++    int fail = 0, n = 0;
++    {
++        const int64_t K = atoll(argv[1]), M = atoll(argv[2]);
++        std::vector<q4k> q(K/256*M);
++        for (auto & b : q) {
++            const int ls = 1 + rng()%63, lm = rng()%64;
++            for (int i = 0; i < 4; i++) {
++                b.scales[i] = ls | (ls >> 4) << 6; b.scales[4+i] = lm | (lm >> 4) << 6; b.scales[8+i] = (ls & 15) | (lm & 15) << 4;
++            }
++            for (auto & c : b.qs) c = rng();
++            b.d = ggml_fp32_to_fp16((1 + rng()%100)*1e-5f); b.dmin = ggml_fp32_to_fp16((1 + rng()%100)*1e-4f);
++        }
++        ggml_init_params ip = { ggml_tensor_overhead()*4, nullptr, true };
++        ggml_context * cg = ggml_init(ip), * cc = ggml_init(ip);
++        ggml_tensor * w = ggml_new_tensor_2d(cg, GGML_TYPE_Q4_K, K, M), * ws = ggml_new_tensor_2d(cg, GGML_TYPE_Q4_K, K, M), * f = ggml_new_tensor_2d(cc, GGML_TYPE_F32, K, M);
++        ggml_backend_buffer_t bg = ggml_backend_alloc_ctx_tensors_from_buft(cg, ggml_backend_dev_buffer_type(dev)), bc = ggml_backend_alloc_ctx_tensors(cc, cpu);
++        ggml_backend_buffer_set_usage(bg, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++        ggml_get_type_traits(GGML_TYPE_Q4_K)->to_float(q.data(), (float *) f->data, K*M);
++        // one block with two different scales: must be refused and left as it was
++        q4k odd = q.back(); odd.scales[0] ^= 1;
++        std::vector<q4k> q2 = q; q2.back() = odd;
++        ggml_backend_tensor_set(w, q2.data(), 0, ggml_nbytes(w));
++        const bool took = convert(w);
++        std::vector<q4k> back(took ? 0 : q.size());
++        if (!took) ggml_backend_tensor_get(w, back.data(), 0, ggml_nbytes(w));
++        const bool refused = !took && w->type == GGML_TYPE_Q4_K && memcmp(back.data(), q2.data(), ggml_nbytes(w)) == 0;
++        printf("%5lld x %5lld  non-uniform refused, data unchanged: %s\n", (long long) K, (long long) M, refused ? "OK" : "FAIL");
++        n++; fail += !refused;
++        if (took) return 1;
++        ggml_backend_tensor_set(w, q.data(), 0, ggml_nbytes(w));
++        ggml_backend_tensor_set(ws, q.data(), 0, ggml_nbytes(ws));
++        // repacked before the backend exists, as in the model loader
++        if (!convert(ws)) { printf("convert FAIL\n"); return 1; }
++        ggml_backend_t gpu = ggml_backend_dev_init(dev, nullptr);
++        const int64_t Ts[] = {1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 32, 33, 64, 100, 127, 128, 129, 256, 512};
++        std::vector<std::vector<float>> xs, rs, ys;
++        std::normal_distribution<float> nd(0.1f, 1.0f);
++        for (int64_t T : Ts) {
++            std::vector<float> x(K*T); for (auto & v : x) v = nd(rng);
++            rs.push_back(run(cpu, f, x, T)); ys.push_back(run(gpu, w, x, T)); xs.push_back(std::move(x));
++        }
++        for (size_t i = 0; i < xs.size(); i++) {
++            const auto y = run(gpu, ws, xs[i], Ts[i]);
++            const double e0 = nmse(ys[i], rs[i]), e1 = nmse(y, rs[i]);
++            const bool ok = e1 < 5e-4; // the MUL_MAT limit of test-backend-ops
++            printf("%5lld x %5lld  T %3lld  nmse vs exact: Q4_K %.2e  strips %.2e  %s%s\n", (long long) K, (long long) M, (long long) Ts[i], e0, e1,
++                ok ? "OK" : "FAIL", y == ys[i] ? "  (same bits)" : "");
++            n++; fail += !ok;
++        }
++        ggml_backend_buffer_free(bg); ggml_backend_buffer_free(bc); ggml_free(cg); ggml_free(cc);
++    }
++    printf("%d/%d passed\n", n - fail, n);
++    return fail != 0;
++}
 diff --git a/tests/test-qsa-multistream-strip.cpp b/tests/test-qsa-multistream-strip.cpp
 new file mode 100644
 index 000000000..45a8fb7ac
@@ -5255,6 +5986,710 @@ index 000000000..2b27f99af
 +        printf("ALL STEP3 SCHEDULER GUARD TESTS PASSED\n");
 +    }
 +    return g_failures == 0 ? 0 : 1;
++}
+diff --git a/tests/test-server-utf8-token-obs.cpp b/tests/test-server-utf8-token-obs.cpp
+new file mode 100644
+index 000000000..e6b254ff9
+--- /dev/null
++++ b/tests/test-server-utf8-token-obs.cpp
+@@ -0,0 +1,698 @@
++// Model-free Release-active unit test for llama-server UTF-8 multi-byte token observation,
++// partial-stop interaction, multi-byte stop-word non-leakage, termination tail flushing,
++// and O(N) streaming observation cursor (tools/server/server-context.cpp + server-task.cpp).
++//
++// Zero GPU/HTTP runtime required. Uses Release-active CHECK() (never plain assert())
++// and provides negative falsification modes that must exit non-zero (RC=1) under -DNDEBUG:
++//   --legacy                  : pre-fix baseline observation drops & stop misalignment
++//   --legacy-split-utf8       : emits raw invalid UTF-8 bytes during partial-stop flush
++//   --legacy-early-emit       : emits incomplete UTF-8 token before stop-word resolves
++//   --legacy-drop-tail             : omits pending flush when hitting n_predict / EOG / ctx limit
++//   --legacy-on2                   : uses O(N^2) byte summation scan instead of prefix sums
++//   --legacy-flush-split-utf8      : flush_incomplete bypasses validate_utf8 on non-tail tokens
++//   --legacy-incomplete-mask-stop  : incomplete UTF-8 tail gates full stop-word search on valid prefix
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++
++namespace {
++
++int g_checks = 0;
++int g_fails  = 0;
++
++#define CHECK_U8(cond, msg)                                                             \
++    do {                                                                                \
++        ++g_checks;                                                                     \
++        if (!(cond)) {                                                                  \
++            std::fprintf(stderr, "FAIL line %d: %s (%s)\n", __LINE__, #cond, (msg));    \
++            ++g_fails;                                                                  \
++        }                                                                               \
++    } while (0)
++
++struct tok_obs {
++    int32_t     tok = -1;
++    std::string raw_bytes;
++    int32_t     top5_ids[5]{};
++    bool        is_eog = false;
++};
++
++// Minimal valid-UTF-8 prefix length scanner (matches llama.cpp validate_utf8 behavior).
++static size_t scan_valid_utf8_len(const std::string & s) {
++    size_t i = 0;
++    const size_t n = s.size();
++    while (i < n) {
++        const uint8_t c = (uint8_t) s[i];
++        size_t need = 0;
++        if (c < 0x80u) {
++            need = 1;
++        } else if ((c & 0xE0u) == 0xC0u) {
++            need = 2;
++        } else if ((c & 0xF0u) == 0xE0u) {
++            need = 3;
++        } else if ((c & 0xF8u) == 0xF0u) {
++            need = 4;
++        } else {
++            return i;
++        }
++        if (i + need > n) {
++            return i;
++        }
++        for (size_t k = 1; k < need; ++k) {
++            if (((uint8_t) s[i + k] & 0xC0u) != 0x80u) {
++                return i;
++            }
++        }
++        i += need;
++    }
++    return n;
++}
++
++// Simulates common_json::dump_safe() error_handler_t::replace behavior on a single SSE chunk.
++static std::string json_dump_safe_utf8(const std::string & s) {
++    std::string out;
++    out.reserve(s.size());
++    size_t i = 0;
++    const size_t n = s.size();
++    while (i < n) {
++        const size_t vlen = scan_valid_utf8_len(s.substr(i));
++        if (vlen > 0) {
++            out.append(s, i, vlen);
++            i += vlen;
++        } else {
++            out.append("\xEF\xBF\xBD", 3); // U+FFFD replacement character
++            ++i;
++        }
++    }
++    return out;
++}
++
++// Matches llama.cpp string_find_partial_stop(text, stop).
++static size_t find_partial_stop(const std::string & text, const std::string & stop) {
++    if (stop.empty() || text.empty()) {
++        return std::string::npos;
++    }
++    const size_t max_len = std::min(text.size(), stop.size() - 1);
++    for (size_t len = max_len; len > 0; --len) {
++        if (text.compare(text.size() - len, len, stop, 0, len) == 0) {
++            return text.size() - len;
++        }
++    }
++    return std::string::npos;
++}
++
++enum sim_stop_type {
++    SIM_STOP_NONE = 0,
++    SIM_STOP_WORD = 1,
++    SIM_STOP_EOS  = 2,
++    SIM_STOP_LIMIT_TOKEN = 3,
++    SIM_STOP_LIMIT_CTX   = 4,
++};
++
++struct sim_flags {
++    bool legacy                      = false;
++    bool legacy_split_utf8           = false;
++    bool legacy_early_emit           = false;
++    bool legacy_drop_tail            = false;
++    bool legacy_on2                  = false;
++    bool legacy_flush_split_utf8     = false;
++    bool legacy_incomplete_mask_stop = false;
++};
++
++struct obs_result {
++    std::string              content;
++    std::string              json_content; // concatenation after per-chunk dump_safe
++    std::vector<std::string> chunk_deltas;
++    std::vector<int32_t>     tokens;
++    std::vector<tok_obs>     probs;
++    sim_stop_type            stop_type               = SIM_STOP_NONE;
++    size_t                   stop_keep_bytes         = std::string::npos;
++    size_t                   stop_kept_tokens        = 0;
++    size_t                   empty_delta_prob_chunks = 0;
++    uint64_t                 scan_steps              = 0;
++    bool                     any_invalid_utf8_chunk  = false;
++};
++
++// Simulates tools/server/server-context.cpp process_token + send_stream_observations +
++// send_final_response for both stream=false and stream=true.
++static obs_result simulate_server_obs(
++        const std::vector<tok_obs> & sampled,
++        const std::string &          stop_word,
++        size_t                       legacy_stop_word_toks_len,
++        bool                         stream,
++        const sim_flags &            flags,
++        size_t                       n_predict = 0,
++        size_t                       ctx_limit_at = 0) {
++    obs_result out;
++    std::string          generated_text;
++    std::vector<tok_obs> gen_probs;
++    std::vector<size_t>  end_bytes;
++    size_t               n_sent_text      = 0;
++    size_t               n_sent_token_obs = 0;
++    size_t               n_gen            = 0;
++    sim_stop_type        stop_type        = SIM_STOP_NONE;
++    bool                 has_next_token   = true;
++
++    auto generated_tokens_within = [&](size_t max_bytes) -> size_t {
++        return (size_t) (std::upper_bound(end_bytes.begin(), end_bytes.end(), max_bytes) - end_bytes.begin());
++    };
++
++    auto generated_token_bytes = [&](size_t token_count) -> size_t {
++        if (flags.legacy_on2) {
++            size_t bytes = 0;
++            const size_t n = std::min(token_count, gen_probs.size());
++            for (size_t i = 0; i < n; ++i) {
++                bytes += gen_probs[i].raw_bytes.size();
++                ++out.scan_steps;
++            }
++            return bytes;
++        }
++        ++out.scan_steps;
++        if (token_count == 0 || end_bytes.empty()) {
++            return 0;
++        }
++        const size_t idx = std::min(token_count, end_bytes.size()) - 1;
++        return end_bytes[idx];
++    };
++
++    auto emit_chunk = [&](const std::string & delta, const tok_obs * tkn) {
++        if (scan_valid_utf8_len(delta) < delta.size()) {
++            out.any_invalid_utf8_chunk = true;
++        }
++        out.chunk_deltas.push_back(delta);
++        out.content      += delta;
++        out.json_content += json_dump_safe_utf8(delta);
++        if (tkn != nullptr) {
++            if (delta.empty()) {
++                ++out.empty_delta_prob_chunks;
++            }
++            out.tokens.push_back(tkn->tok);
++            out.probs.push_back(*tkn);
++        }
++    };
++
++    auto send_stream_observations = [&](size_t n_tokens, size_t send_bytes, bool flush_incomplete) {
++        const size_t n_obs = std::min(n_tokens, gen_probs.size());
++        const size_t safe_send_bytes = std::min(send_bytes, generated_text.size());
++        for (size_t i = n_sent_token_obs; i < n_obs; ++i) {
++            const size_t token_end = generated_token_bytes(i + 1);
++            const size_t target    = std::min(token_end, safe_send_bytes);
++            std::string delta;
++            if (target > n_sent_text) {
++                const size_t avail      = target - n_sent_text;
++                const bool   flush_tail = flush_incomplete &&
++                    (flags.legacy_flush_split_utf8 || (i + 1 == n_obs && target == safe_send_bytes));
++                const size_t emit_len   = (flush_tail || flags.legacy_split_utf8)
++                    ? avail
++                    : scan_valid_utf8_len(generated_text.substr(n_sent_text, avail));
++                if (emit_len > 0) {
++                    delta = generated_text.substr(n_sent_text, emit_len);
++                    n_sent_text += emit_len;
++                }
++            }
++            emit_chunk(delta, &gen_probs[i]);
++        }
++        n_sent_token_obs = std::max(n_sent_token_obs, n_obs);
++        if (safe_send_bytes > n_sent_text) {
++            const size_t avail = safe_send_bytes - n_sent_text;
++            const size_t emit_len = (flush_incomplete || flags.legacy_split_utf8)
++                ? avail
++                : scan_valid_utf8_len(generated_text.substr(n_sent_text, avail));
++            if (emit_len > 0) {
++                std::string delta = generated_text.substr(n_sent_text, emit_len);
++                n_sent_text += emit_len;
++                emit_chunk(delta, nullptr);
++            }
++        }
++    };
++
++    for (const tok_obs & tok : sampled) {
++        ++n_gen;
++        generated_text += tok.raw_bytes;
++        const size_t valid_len = scan_valid_utf8_len(generated_text);
++        const bool incomplete  = valid_len < generated_text.size();
++
++        if (flags.legacy) {
++            if (!incomplete) {
++                const size_t pos = std::min(n_sent_text, generated_text.size());
++                const size_t sp  = stop_word.empty() ? std::string::npos : generated_text.find(stop_word, pos);
++                bool clipped = false;
++                if (sp != std::string::npos) {
++                    generated_text.resize(sp);
++                    stop_type = SIM_STOP_WORD;
++                    clipped = true;
++                }
++                const size_t new_pos = std::min(n_sent_text, generated_text.size());
++                const std::string delta = generated_text.substr(new_pos);
++                n_sent_text += delta.size();
++                gen_probs.push_back(tok);
++                if (stream) {
++                    emit_chunk(delta, &tok);
++                }
++                if (clipped) {
++                    break;
++                }
++            }
++            continue;
++        }
++
++        // Fixed path (PR-5): always retain full raw token observation + cumulative end byte.
++        gen_probs.push_back(tok);
++        const size_t prev_end = end_bytes.empty() ? 0 : end_bytes.back();
++        end_bytes.push_back(prev_end + tok.raw_bytes.size());
++
++        bool stop_word_clipped = false;
++        const bool search_stop = flags.legacy_incomplete_mask_stop
++            ? !incomplete
++            : (!incomplete || valid_len > n_sent_text);
++        if (search_stop) {
++            const size_t pos = std::min(n_sent_text, valid_len);
++            const std::string str_valid = generated_text.substr(pos, valid_len - pos);
++            bool send_text = !incomplete;
++
++            if (!str_valid.empty()) {
++                const size_t sp = stop_word.empty() ? std::string::npos : str_valid.find(stop_word);
++                if (sp != std::string::npos) {
++                    const size_t keep_bytes = pos + sp;
++                    generated_text.resize(keep_bytes);
++                    out.stop_keep_bytes  = keep_bytes;
++                    out.stop_kept_tokens = generated_tokens_within(keep_bytes);
++                    stop_type            = SIM_STOP_WORD;
++                    has_next_token       = false;
++                    stop_word_clipped    = true;
++                } else if (!incomplete && has_next_token && !tok.is_eog && !stop_word.empty()) {
++                    send_text = (find_partial_stop(str_valid, stop_word) == std::string::npos);
++                }
++            }
++
++            if (stop_word_clipped) {
++                if (stream) {
++                    send_stream_observations(out.stop_kept_tokens, out.stop_keep_bytes, false);
++                } else {
++                    n_sent_text = generated_text.size();
++                }
++            } else if (send_text) {
++                if (stream) {
++                    send_stream_observations(gen_probs.size(), generated_text.size(), false);
++                } else {
++                    n_sent_text = generated_text.size();
++                }
++            }
++        }
++        if (incomplete && !stop_word_clipped && flags.legacy_early_emit && stream && n_sent_token_obs + 1 == gen_probs.size()) {
++            // Stage 1 defect: prematurely emitting truncated token before stop word confirms.
++            emit_chunk("", &tok);
++            n_sent_token_obs = gen_probs.size();
++        }
++
++        if (stop_type != SIM_STOP_WORD && ctx_limit_at > 0 && n_gen >= ctx_limit_at) {
++            stop_type      = SIM_STOP_LIMIT_CTX;
++            has_next_token = false;
++        }
++        if (n_gen > 0 && has_next_token && n_predict > 0 && n_gen >= n_predict) {
++            stop_type      = SIM_STOP_LIMIT_TOKEN;
++            has_next_token = false;
++        }
++        if (stop_type != SIM_STOP_WORD && tok.is_eog) {
++            stop_type      = SIM_STOP_EOS;
++            has_next_token = false;
++        }
++        if (!has_next_token) {
++            break;
++        }
++    }
++
++    // send_final_response()
++    if (stream && !flags.legacy && !flags.legacy_drop_tail && stop_type != SIM_STOP_WORD &&
++            (n_sent_token_obs < gen_probs.size() || n_sent_text < generated_text.size())) {
++        send_stream_observations(gen_probs.size(), generated_text.size(), /*flush_incomplete=*/true);
++    }
++
++    out.stop_type = stop_type;
++    if (!stream) {
++        out.content      = generated_text;
++        out.json_content = json_dump_safe_utf8(generated_text);
++        for (const tok_obs & t : gen_probs) {
++            out.tokens.push_back(t.tok);
++            out.probs.push_back(t);
++        }
++        if (flags.legacy && stop_type == SIM_STOP_WORD) {
++            const size_t pop = std::min(out.probs.size(), legacy_stop_word_toks_len);
++            out.probs.resize(out.probs.size() - pop);
++        } else if (!flags.legacy && stop_type == SIM_STOP_WORD) {
++            out.tokens.resize(std::min(out.tokens.size(), out.stop_kept_tokens));
++            out.probs.resize(std::min(out.probs.size(), out.stop_kept_tokens));
++        }
++    }
++    return out;
++}
++
++static tok_obs make_tok(int32_t id, const char * bytes, size_t len, bool is_eog = false) {
++    tok_obs t;
++    t.tok = id;
++    t.raw_bytes.assign(bytes, len);
++    t.is_eog = is_eog;
++    for (int i = 0; i < 5; ++i) {
++        t.top5_ids[i] = id + i;
++    }
++    return t;
++}
++
++static void verify_pair_aligned(const char * label, const obs_result & ns, const obs_result & st) {
++    CHECK_U8(ns.content == st.content, label);
++    CHECK_U8(ns.json_content == st.json_content, label);
++    CHECK_U8(ns.tokens == st.tokens, label);
++    CHECK_U8(ns.probs.size() == st.probs.size(), label);
++    CHECK_U8(ns.tokens.size() == ns.probs.size(), label);
++    const size_t n = std::min(ns.probs.size(), st.probs.size());
++    for (size_t i = 0; i < n; ++i) {
++        CHECK_U8(ns.probs[i].tok == st.probs[i].tok, "prob token id parity");
++        CHECK_U8(ns.probs[i].raw_bytes == st.probs[i].raw_bytes, "prob raw bytes parity");
++        CHECK_U8(std::memcmp(ns.probs[i].top5_ids, st.probs[i].top5_ids, sizeof(ns.probs[i].top5_ids)) == 0,
++                 "top5 parity");
++    }
++}
++
++} // namespace
++
++int main(int argc, char ** argv) {
++    sim_flags flags{};
++    for (int i = 1; i < argc; ++i) {
++        if (std::strcmp(argv[i], "--legacy") == 0) {
++            flags.legacy = true;
++        } else if (std::strcmp(argv[i], "--legacy-split-utf8") == 0) {
++            flags.legacy_split_utf8 = true;
++        } else if (std::strcmp(argv[i], "--legacy-early-emit") == 0) {
++            flags.legacy_early_emit = true;
++        } else if (std::strcmp(argv[i], "--legacy-drop-tail") == 0) {
++            flags.legacy_drop_tail = true;
++        } else if (std::strcmp(argv[i], "--legacy-on2") == 0) {
++            flags.legacy_on2 = true;
++        } else if (std::strcmp(argv[i], "--legacy-flush-split-utf8") == 0) {
++            flags.legacy_flush_split_utf8 = true;
++        } else if (std::strcmp(argv[i], "--legacy-incomplete-mask-stop") == 0) {
++            flags.legacy_incomplete_mask_stop = true;
++        }
++    }
++
++    // Case 1: Split multi-byte UTF-8 (Chinese 3-byte, emoji 4-byte, and #657 529/544 33267/118 pattern).
++    {
++        const uint8_t zh_a[] = { 0xE4u, 0xBDu };
++        const uint8_t zh_b[] = { 0xA0u };
++        const uint8_t em_a[] = { 0xF0u, 0x9Fu };
++        const uint8_t em_b[] = { 0x9Au, 0x80u };
++        const uint8_t s529[] = { 0x20u, 0xE2u, 0x9Fu };
++        const uint8_t s530[] = { 0xBAu };
++
++        std::vector<tok_obs> seq = {
++            make_tok(10, "ok ", 3),
++            make_tok(11, reinterpret_cast<const char *>(zh_a), sizeof(zh_a)),
++            make_tok(12, reinterpret_cast<const char *>(zh_b), sizeof(zh_b)),
++            make_tok(13, reinterpret_cast<const char *>(em_a), sizeof(em_a)),
++            make_tok(14, reinterpret_cast<const char *>(em_b), sizeof(em_b)),
++            make_tok(33267, reinterpret_cast<const char *>(s529), sizeof(s529)),
++            make_tok(118, reinterpret_cast<const char *>(s530), sizeof(s530)),
++        };
++
++        const obs_result ns = simulate_server_obs(seq, "", 0, false, flags);
++        const obs_result st = simulate_server_obs(seq, "", 0, true,  flags);
++        verify_pair_aligned("utf8_split_pair", ns, st);
++        CHECK_U8(!st.any_invalid_utf8_chunk, "case1: zero invalid UTF-8 bytes in SSE chunks");
++        CHECK_U8(ns.tokens.size() == seq.size(), "all 7 UTF-8 tokens retained in non-stream");
++        CHECK_U8(st.empty_delta_prob_chunks == 2u,
++                 "2 pure-incomplete UTF-8 lead chunks emit empty delta with logprobs (s529 emits valid prefix space)");
++        if (st.chunk_deltas.size() == seq.size()) {
++            CHECK_U8(st.chunk_deltas[5] == " ", "token 33267 emits only its valid UTF-8 space prefix");
++            CHECK_U8(st.chunk_deltas[6] == std::string("\xE2\x9F\xBA", 3),
++                     "token 118 emits the completed U+27FA code point");
++        }
++        if (ns.probs.size() == seq.size()) {
++            CHECK_U8(ns.probs[5].tok == 33267 && ns.probs[5].raw_bytes.size() == 3u,
++                     "token 33267 keeps its exact 3 bytes");
++            CHECK_U8(ns.probs[6].tok == 118 && ns.probs[6].raw_bytes.size() == 1u,
++                     "token 118 keeps its exact 1 byte");
++        }
++    }
++
++    // Case 2: Stop word landing strictly on a token boundary ("hello world" stop="world").
++    {
++        std::vector<tok_obs> seq = {
++            make_tok(1, "hello", 5),
++            make_tok(2, " ", 1),
++            make_tok(3, "world", 5),
++            make_tok(4, "!", 1),
++        };
++        const obs_result ns = simulate_server_obs(seq, "world", 1, false, flags);
++        const obs_result st = simulate_server_obs(seq, "world", 1, true,  flags);
++        verify_pair_aligned("stop_boundary_pair", ns, st);
++        CHECK_U8(ns.content == "hello ", "retained text ends at stop boundary");
++        CHECK_U8(ns.tokens.size() == 2u && ns.probs.size() == 2u, "only complete tokens before stop retained");
++    }
++
++    // Case 3: Stop word landing INSIDE a token.
++    {
++        std::vector<tok_obs> seq = {
++            make_tok(100, "O(n) ", 5),
++            make_tok(101, "time complexity", 15),
++            make_tok(102, " is fast", 8),
++        };
++        const obs_result ns = simulate_server_obs(seq, "complexity", 2, false, flags);
++        const obs_result st = simulate_server_obs(seq, "complexity", 2, true,  flags);
++        verify_pair_aligned("stop_interior_pair", ns, st);
++        CHECK_U8(ns.content == "O(n) time ", "retained prefix bytes match exact stop position");
++        CHECK_U8(ns.tokens.size() == 1u && ns.tokens[0] == 100, "crossing token not fabricated");
++        CHECK_U8(st.tokens.size() == 1u && st.probs.size() == 1u, "stream excludes crossing token");
++    }
++
++    // Case 4: Multi-token stop word preceded by incomplete UTF-8 char.
++    {
++        const uint8_t zh_a[] = { 0xE4u, 0xB8u };
++        const uint8_t zh_b[] = { 0xADu };
++        std::vector<tok_obs> seq = {
++            make_tok(20, reinterpret_cast<const char *>(zh_a), sizeof(zh_a)),
++            make_tok(21, reinterpret_cast<const char *>(zh_b), sizeof(zh_b)),
++            make_tok(22, " END!", 5),
++        };
++        const obs_result ns = simulate_server_obs(seq, "END", 1, false, flags);
++        const obs_result st = simulate_server_obs(seq, "END", 1, true,  flags);
++        verify_pair_aligned("utf8_plus_stop_pair", ns, st);
++        CHECK_U8(!st.any_invalid_utf8_chunk, "case4: zero invalid UTF-8 bytes in SSE chunks");
++        CHECK_U8(ns.content == std::string("\xE4\xB8\xAD ", 4), "complete UTF-8 char + prefix retained");
++        CHECK_U8(ns.tokens.size() == 2u && ns.tokens[0] == 20 && ns.tokens[1] == 21,
++                 "both UTF-8 tokens retained, crossing stop token excluded");
++    }
++
++    // Case 5 (Stage 2 P1): partial stop "STOP" adjacent to split UTF-8 [53], [E2 9F], [BA].
++    {
++        const uint8_t iff_a[] = { 0xE2u, 0x9Fu };
++        const uint8_t iff_b[] = { 0xBAu };
++        std::vector<tok_obs> seq = {
++            make_tok(50, "S", 1),
++            make_tok(51, reinterpret_cast<const char *>(iff_a), sizeof(iff_a)),
++            make_tok(52, reinterpret_cast<const char *>(iff_b), sizeof(iff_b)),
++        };
++        const obs_result ns = simulate_server_obs(seq, "STOP", 1, false, flags);
++        const obs_result st = simulate_server_obs(seq, "STOP", 1, true,  flags);
++        verify_pair_aligned("partial_stop_split_utf8", ns, st);
++        CHECK_U8(!st.any_invalid_utf8_chunk, "partial stop + split UTF-8 emits zero invalid UTF-8 chunks");
++        CHECK_U8(st.json_content == std::string("S\xE2\x9F\xBA", 4),
++                 "partial stop + split UTF-8 produces exact text with zero U+FFFD");
++        CHECK_U8(st.empty_delta_prob_chunks == 1u, "split lead token emits empty delta with token/prob");
++    }
++
++    // Case 6 (Stage 2 P2 #1): multi-byte stop word U+27FA at byte 0 and after visible prefix.
++    {
++        const uint8_t iff_a[] = { 0xE2u, 0x9Fu };
++        const uint8_t iff_b[] = { 0xBAu };
++        const std::string stop_iff("\xE2\x9F\xBA", 3);
++        std::vector<tok_obs> seq_b0 = {
++            make_tok(60, reinterpret_cast<const char *>(iff_a), sizeof(iff_a)),
++            make_tok(61, reinterpret_cast<const char *>(iff_b), sizeof(iff_b)),
++        };
++        const obs_result ns0 = simulate_server_obs(seq_b0, stop_iff, 1, false, flags);
++        const obs_result st0 = simulate_server_obs(seq_b0, stop_iff, 1, true,  flags);
++        verify_pair_aligned("mb_stop_byte0", ns0, st0);
++        CHECK_U8(ns0.tokens.empty() && st0.tokens.empty() && st0.probs.empty(),
++                 "multi-byte stop at byte 0 leaks zero tokens or probs");
++
++        std::vector<tok_obs> seq_pref = {
++            make_tok(62, "hi", 2),
++            make_tok(63, reinterpret_cast<const char *>(iff_a), sizeof(iff_a)),
++            make_tok(64, reinterpret_cast<const char *>(iff_b), sizeof(iff_b)),
++        };
++        const obs_result nsp = simulate_server_obs(seq_pref, stop_iff, 1, false, flags);
++        const obs_result stp = simulate_server_obs(seq_pref, stop_iff, 1, true,  flags);
++        verify_pair_aligned("mb_stop_with_prefix", nsp, stp);
++        CHECK_U8(nsp.content == "hi" && stp.tokens.size() == 1u && stp.tokens[0] == 62,
++                 "multi-byte stop with prefix retains only prefix token");
++    }
++
++    // Case 7 (Stage 2 P2 #2): partial stop held back at n_predict / EOG / ctx limit, plus
++    // STOP_TYPE_WORD preservation when EOG or ctx limit occurs on the exact same token.
++    {
++        std::vector<tok_obs> seq_s = { make_tok(70, "S", 1) };
++        const obs_result ns_bud = simulate_server_obs(seq_s, "STOP", 1, false, flags, /*n_predict=*/1);
++        const obs_result st_bud = simulate_server_obs(seq_s, "STOP", 1, true,  flags, /*n_predict=*/1);
++        verify_pair_aligned("partial_stop_budget_flush", ns_bud, st_bud);
++        CHECK_U8(st_bud.content == "S" && st_bud.tokens.size() == 1u, "partial stop flushed at n_predict");
++
++        std::vector<tok_obs> seq_eog = { make_tok(71, "S", 1, /*is_eog=*/true) };
++        const obs_result ns_eog = simulate_server_obs(seq_eog, "STOP", 1, false, flags);
++        const obs_result st_eog = simulate_server_obs(seq_eog, "STOP", 1, true,  flags);
++        verify_pair_aligned("partial_stop_eog_flush", ns_eog, st_eog);
++        CHECK_U8(st_eog.content == "S" && st_eog.tokens.size() == 1u, "partial stop flushed at EOG");
++
++        const obs_result ns_ctx = simulate_server_obs(seq_s, "STOP", 1, false, flags, 0, /*ctx_limit_at=*/1);
++        const obs_result st_ctx = simulate_server_obs(seq_s, "STOP", 1, true,  flags, 0, /*ctx_limit_at=*/1);
++        verify_pair_aligned("partial_stop_ctx_flush", ns_ctx, st_ctx);
++        CHECK_U8(st_ctx.content == "S" && st_ctx.tokens.size() == 1u, "partial stop flushed at ctx limit");
++
++        // Full stop word on same token as EOG / ctx limit must preserve STOP_TYPE_WORD.
++        std::vector<tok_obs> seq_word_eog = {
++            make_tok(72, "ok ", 3),
++            make_tok(73, "STOP", 4, /*is_eog=*/true),
++        };
++        const obs_result ns_we = simulate_server_obs(seq_word_eog, "STOP", 1, false, flags);
++        const obs_result st_we = simulate_server_obs(seq_word_eog, "STOP", 1, true,  flags);
++        verify_pair_aligned("stop_word_plus_eog", ns_we, st_we);
++        CHECK_U8(ns_we.stop_type == SIM_STOP_WORD && st_we.stop_type == SIM_STOP_WORD,
++                 "STOP_TYPE_WORD preserved against EOG overwrite");
++        CHECK_U8(ns_we.tokens.size() == 1u && st_we.tokens.size() == 1u, "crossing STOP+EOG excluded");
++
++        const obs_result ns_wc = simulate_server_obs(seq_word_eog, "STOP", 1, false, flags, 0, /*ctx_limit_at=*/2);
++        const obs_result st_wc = simulate_server_obs(seq_word_eog, "STOP", 1, true,  flags, 0, /*ctx_limit_at=*/2);
++        verify_pair_aligned("stop_word_plus_ctx", ns_wc, st_wc);
++        CHECK_U8(ns_wc.stop_type == SIM_STOP_WORD && st_wc.stop_type == SIM_STOP_WORD,
++                 "STOP_TYPE_WORD preserved against ctx limit overwrite");
++    }
++
++    // Case 8: Incomplete UTF-8 bytes at n_predict budget limit flush identically in stream vs non-stream.
++    {
++        const uint8_t iff_a[] = { 0xE2u, 0x9Fu };
++        std::vector<tok_obs> seq_inc = {
++            make_tok(80, "A", 1),
++            make_tok(81, reinterpret_cast<const char *>(iff_a), sizeof(iff_a)),
++        };
++        const obs_result ns_inc = simulate_server_obs(seq_inc, "", 0, false, flags, /*n_predict=*/2);
++        const obs_result st_inc = simulate_server_obs(seq_inc, "", 0, true,  flags, /*n_predict=*/2);
++        verify_pair_aligned("incomplete_utf8_budget_eof", ns_inc, st_inc);
++        CHECK_U8(st_inc.tokens.size() == 2u && st_inc.probs.size() == 2u,
++                 "incomplete trailing UTF-8 token flushed on budget EOF");
++    }
++
++    // Case 9 (Stage 2 P2 #3): 100,000-token stream linear step-count guard (O(N), not O(N^2)).
++    {
++        const size_t n_long = flags.legacy_on2 ? 1000u : 100000u;
++        std::vector<tok_obs> long_seq;
++        long_seq.reserve(n_long);
++        for (size_t i = 0; i < n_long; ++i) {
++            long_seq.push_back(make_tok((int32_t) (i & 0x7FFF), "a", 1));
++        }
++        const obs_result st_long = simulate_server_obs(long_seq, "", 0, true, flags);
++        CHECK_U8(st_long.tokens.size() == n_long, "long stream emits all tokens");
++        CHECK_U8(st_long.scan_steps <= 2ull * (uint64_t) n_long,
++                 "streaming observation cursor must be O(N) total scan steps");
++    }
++
++    // Case 10 (Stage 4 P1): flush_incomplete must not split already-complete UTF-8 code
++    // points across non-tail tokens (stop=["U+27FA X"], [E2 9F], [BA], [E2], n_predict=3).
++    {
++        const uint8_t t0[] = { 0xE2u, 0x9Fu };
++        const uint8_t t1[] = { 0xBAu };
++        const uint8_t t2[] = { 0xE2u };
++        const std::string stop_iff_x("\xE2\x9F\xBAX", 4);
++        std::vector<tok_obs> seq = {
++            make_tok(1001, reinterpret_cast<const char *>(t0), sizeof(t0)),
++            make_tok(1002, reinterpret_cast<const char *>(t1), sizeof(t1)),
++            make_tok(1003, reinterpret_cast<const char *>(t2), sizeof(t2)),
++        };
++        const obs_result ns = simulate_server_obs(seq, stop_iff_x, 1, false, flags, /*n_predict=*/3);
++        const obs_result st = simulate_server_obs(seq, stop_iff_x, 1, true,  flags, /*n_predict=*/3);
++        verify_pair_aligned("flush_incomplete_preserves_complete_utf8", ns, st);
++        CHECK_U8(st.stop_type == SIM_STOP_LIMIT_TOKEN && ns.stop_type == SIM_STOP_LIMIT_TOKEN,
++                 "case10: stops by token budget limit");
++        CHECK_U8(st.json_content == std::string("\xE2\x9F\xBA\xEF\xBF\xBD", 6),
++                 "case10: preserves completed U+27FA and replaces only trailing incomplete byte");
++        CHECK_U8(ns.json_content == std::string("\xE2\x9F\xBA\xEF\xBF\xBD", 6),
++                 "case10: non-stream matches U+27FA + U+FFFD");
++        CHECK_U8(st.tokens.size() == 3u && st.probs.size() == 3u,
++                 "case10: all 3 token observations retained");
++        if (st.chunk_deltas.size() == 3u) {
++            CHECK_U8(st.chunk_deltas[0].empty(), "case10: token 0 defers incomplete lead bytes");
++            CHECK_U8(st.chunk_deltas[1] == std::string("\xE2\x9F\xBA", 3),
++                     "case10: token 1 emits completed U+27FA intact");
++            CHECK_U8(st.chunk_deltas[2] == std::string("\xE2", 1),
++                     "case10: tail token flushes only remaining incomplete byte");
++        }
++    }
++
++    // Case 11 (Stage 4 P2): incomplete UTF-8 tail bytes must not mask a complete stop word
++    // in the preceding valid UTF-8 prefix.
++    {
++        // 11a: s529 shape [20 E2 9F] with stop=[" "], n_predict=1.
++        const uint8_t s529[] = { 0x20u, 0xE2u, 0x9Fu };
++        std::vector<tok_obs> seq_sp = {
++            make_tok(33267, reinterpret_cast<const char *>(s529), sizeof(s529)),
++        };
++        const obs_result ns_sp = simulate_server_obs(seq_sp, " ", 1, false, flags, /*n_predict=*/1);
++        const obs_result st_sp = simulate_server_obs(seq_sp, " ", 1, true,  flags, /*n_predict=*/1);
++        verify_pair_aligned("incomplete_tail_masks_space_stop", ns_sp, st_sp);
++        CHECK_U8(ns_sp.stop_type == SIM_STOP_WORD && st_sp.stop_type == SIM_STOP_WORD,
++                 "case11a: space stop detected despite incomplete tail");
++        CHECK_U8(ns_sp.content.empty() && st_sp.content.empty(),
++                 "case11a: zero text leaked before space stop");
++        CHECK_U8(ns_sp.tokens.empty() && st_sp.tokens.empty() &&
++                 ns_sp.probs.empty() && st_sp.probs.empty(),
++                 "case11a: zero tokens or probs leaked on masked space stop");
++
++        // 11b: cross-token multi-byte stop [E2 9F] + [BA E2] with stop=["U+27FA"], n_predict=2.
++        const uint8_t mb_a[] = { 0xE2u, 0x9Fu };
++        const uint8_t mb_b[] = { 0xBAu, 0xE2u };
++        const std::string stop_iff("\xE2\x9F\xBA", 3);
++        std::vector<tok_obs> seq_mb = {
++            make_tok(1101, reinterpret_cast<const char *>(mb_a), sizeof(mb_a)),
++            make_tok(1102, reinterpret_cast<const char *>(mb_b), sizeof(mb_b)),
++        };
++        const obs_result ns_mb = simulate_server_obs(seq_mb, stop_iff, 1, false, flags, /*n_predict=*/2);
++        const obs_result st_mb = simulate_server_obs(seq_mb, stop_iff, 1, true,  flags, /*n_predict=*/2);
++        verify_pair_aligned("incomplete_tail_masks_mb_stop", ns_mb, st_mb);
++        CHECK_U8(ns_mb.stop_type == SIM_STOP_WORD && st_mb.stop_type == SIM_STOP_WORD,
++                 "case11b: multi-byte stop detected despite incomplete tail");
++        CHECK_U8(ns_mb.content.empty() && st_mb.content.empty(),
++                 "case11b: zero text leaked before multi-byte stop");
++        CHECK_U8(ns_mb.tokens.empty() && st_mb.tokens.empty() &&
++                 ns_mb.probs.empty() && st_mb.probs.empty(),
++                 "case11b: zero tokens or probs leaked on masked multi-byte stop");
++
++        // 11c: visible prefix followed by [20 E2 9F] with stop=[" "], n_predict=2.
++        std::vector<tok_obs> seq_pref = {
++            make_tok(1103, "ok", 2),
++            make_tok(33267, reinterpret_cast<const char *>(s529), sizeof(s529)),
++        };
++        const obs_result ns_pf = simulate_server_obs(seq_pref, " ", 1, false, flags, /*n_predict=*/2);
++        const obs_result st_pf = simulate_server_obs(seq_pref, " ", 1, true,  flags, /*n_predict=*/2);
++        verify_pair_aligned("incomplete_tail_masks_stop_with_prefix", ns_pf, st_pf);
++        CHECK_U8(ns_pf.stop_type == SIM_STOP_WORD && st_pf.stop_type == SIM_STOP_WORD,
++                 "case11c: space stop with prefix preserved as STOP_TYPE_WORD");
++        CHECK_U8(ns_pf.content == "ok" && st_pf.content == "ok",
++                 "case11c: only visible prefix retained");
++        CHECK_U8(ns_pf.tokens.size() == 1u && ns_pf.tokens[0] == 1103 &&
++                 st_pf.tokens.size() == 1u && st_pf.probs.size() == 1u,
++                 "case11c: only prefix token/prob retained");
++    }
++
++    std::printf("SERVER_UTF8_TOKEN_OBS checks=%d fails=%d legacy=%d split=%d early=%d drop=%d on2=%d flush_split=%d mask_stop=%d\n",
++                g_checks, g_fails,
++                flags.legacy ? 1 : 0,
++                flags.legacy_split_utf8 ? 1 : 0,
++                flags.legacy_early_emit ? 1 : 0,
++                flags.legacy_drop_tail ? 1 : 0,
++                flags.legacy_on2 ? 1 : 0,
++                flags.legacy_flush_split_utf8 ? 1 : 0,
++                flags.legacy_incomplete_mask_stop ? 1 : 0);
++    return g_fails == 0 ? 0 : 1;
 +}
 diff --git a/tools/cli/README.md b/tools/cli/README.md
 index 9c3c8c863..97eb47c0e 100644
