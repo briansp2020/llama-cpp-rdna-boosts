@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 05:52:08 +0000
-Subject: [PATCH 09/18] ggml-cuda: MMQ prefill on RDNA3 / RDNA4 -- routed
+Subject: [PATCH 09/19] ggml-cuda: MMQ prefill on RDNA3 / RDNA4 -- routed
  compact path (Q5_0 tables, no unwritten work), biased i32 WMMA accumulator,
  pipelined loaders and half-K x tiles (routed MoE, dense Q6_K, Q8_0, routed
  NVFP4 on RDNA3_0)
@@ -93,8 +93,8 @@ Found by a Hyperloom KernelForge campaign.
  ggml/src/ggml-cuda/mmq-load-tiles.cuh   |  363 +++++++
  ggml/src/ggml-cuda/mmq-vec-dot.cuh      |  417 +++++++-
  ggml/src/ggml-cuda/mmq.cu               |   24 +
- ggml/src/ggml-cuda/mmq.cuh              | 1198 ++++++++++++++++++++++-
- 6 files changed, 1954 insertions(+), 80 deletions(-)
+ ggml/src/ggml-cuda/mmq.cuh              | 1202 ++++++++++++++++++++++-
+ 6 files changed, 1956 insertions(+), 82 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/mmq-config-rdna4.cuh b/ggml/src/ggml-cuda/mmq-config-rdna4.cuh
 index b8dd321cd4..dd0729fe98 100644
@@ -164,10 +164,10 @@ index b8dd321cd4..dd0729fe98 100644
  // ---------------------------------------------------------------------------------------------
  
 diff --git a/ggml/src/ggml-cuda/mmq-config.cuh b/ggml/src/ggml-cuda/mmq-config.cuh
-index 697db47ff5..b4da75c3ed 100644
+index fb969e3766..ec09bb8467 100644
 --- a/ggml/src/ggml-cuda/mmq-config.cuh
 +++ b/ggml/src/ggml-cuda/mmq-config.cuh
-@@ -34,6 +34,8 @@ enum ggml_cuda_mmq_sram_layout {
+@@ -36,6 +36,8 @@ enum ggml_cuda_mmq_sram_layout {
      GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K,
      GGML_CUDA_MMQ_SRAM_LAYOUT_FP4,   // MXFP4 and NVFP4 on Blackwell.
      GGML_CUDA_MMQ_SRAM_LAYOUT_NVFP4, // Generic NVFP4
@@ -176,7 +176,7 @@ index 697db47ff5..b4da75c3ed 100644
  };
  
  static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml_cuda_mmq_sram_layout sram_layout) {
-@@ -74,7 +76,23 @@ static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_m
+@@ -76,7 +78,23 @@ static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_m
  #endif // (!defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ < GGML_CUDA_CC_VOLTA) || defined(RDNA1) || defined(RDNA2)
  }
  
@@ -1167,7 +1167,7 @@ index 001cf47a44..39cb63b973 100644
      typedef tile<16, 8, int>   tile_A;
      typedef tile<8,  8, int>   tile_B;
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index c2627ee5c8..0701d244d9 100644
+index 020267514a..a25d90390e 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
 @@ -238,6 +238,9 @@ static void ggml_cuda_mmq_select_J(const ggml_type type, const bool fallback, co
@@ -1209,10 +1209,10 @@ index c2627ee5c8..0701d244d9 100644
          J_cap = std::min(J_cap, mmq_j_max);
      }
 diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
-index 1435316b95..eb6c92052a 100644
+index 9677d10311..525ccf442a 100644
 --- a/ggml/src/ggml-cuda/mmq.cuh
 +++ b/ggml/src/ggml-cuda/mmq.cuh
-@@ -17,7 +17,10 @@
+@@ -18,7 +18,10 @@
  
  typedef void (*ggml_cuda_mmq_load_tiles_t)(const char * __restrict__ x, const char * __restrict__ x_gate, int * x_tile,
      const int kbx0, const int i_max, const int stride);
@@ -1224,7 +1224,7 @@ index 1435316b95..eb6c92052a 100644
  typedef void (*ggml_cuda_mmq_write_back_t)(const float * __restrict__ sum, const int32_t * __restrict__ ids_dst,
      float * __restrict__ dst, const float * __restrict__ y_scale, const int stride, const int i_max, const int j_sup,
      const ggml_glu_op glu_op, const float glu_limit, const float * __restrict__ x_scale, const float * __restrict__ gate_scale);
-@@ -92,13 +95,56 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
+@@ -93,13 +96,56 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
      constexpr int I             = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
      constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1);
      constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
@@ -1282,7 +1282,7 @@ index 1435316b95..eb6c92052a 100644
      const bool y_scale_used = type == GGML_TYPE_NVFP4 && y_scale != nullptr;
  
      // NVFP4: load the weight scales once, 1 without scales. Without fusion x_scale is the weight scale attached to the MUL_MAT.
-@@ -106,6 +152,34 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
+@@ -107,6 +153,34 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
      const float scale_up   = type == GGML_TYPE_NVFP4 && x_scale ? *x_scale : 1.0f;
      const float scale_gate = fused_nvfp4 && gate_scale ? *gate_scale : 1.0f;
  
@@ -1317,7 +1317,7 @@ index 1435316b95..eb6c92052a 100644
  #pragma unroll
      for (int j0 = 0; j0 < j_group; j0 += ntx*tile_C::J) {
  #pragma unroll
-@@ -207,13 +281,13 @@ static constexpr __device__ ggml_cuda_mmq_vec_dot_t ggml_cuda_mmq_get_vec_dot()
+@@ -208,13 +282,13 @@ static constexpr __device__ ggml_cuda_mmq_vec_dot_t ggml_cuda_mmq_get_vec_dot()
          return ggml_cuda_mmq_vec_dot_q4_0_q8_1<type, J, fallback>;
      } else if constexpr (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_1) {
          return ggml_cuda_mmq_vec_dot_q4_1_q8_1<type, J, fallback>;
@@ -1333,9 +1333,20 @@ index 1435316b95..eb6c92052a 100644
          return ggml_cuda_mmq_vec_dot_q6_K_q8_1<type, J, fallback>;
      } else if constexpr (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_FP4) {
          return ggml_cuda_mmq_vec_dot_fp4_fp4<type, J, fallback>;
-@@ -248,6 +322,388 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_typed(
+@@ -474,8 +548,8 @@ static __global__ void mul_mat_q_kq_pipe_moe(
+         __syncthreads(); // tile_x is complete
  
- // ---------------------------------------------------------------------------------------------
+         const int * ys = stage + I*ROW_B/4;
+-        vec_dot(tile_x, ys,                   sum, 0);
+-        vec_dot(tile_x, ys + J*MMQ_TILE_Y_K,  sum, MMQ_TILE_NE_K);
++        vec_dot(tile_x, ys,                   sum, 0,             I - 1, J, MMQ_TILE_NE_K);
++        vec_dot(tile_x, ys + J*MMQ_TILE_Y_K,  sum, MMQ_TILE_NE_K, I - 1, J, MMQ_TILE_NE_K);
+ 
+         if (++c_k == nst_tile) {
+             const int it = c_info.x, col_low = c_info.z, col_high = c_info.w;
+@@ -501,6 +575,388 @@ static __global__ void mul_mat_q_kq_pipe_moe(
+ #endif // GGML_CUDA_MMQ_KQ_PIPE_AVAILABLE
+ }
  
 +
 +#if defined(RDNA4)
@@ -1722,7 +1733,7 @@ index 1435316b95..eb6c92052a 100644
  // has_fusion: x and x_gate are the up and gate weights (upstream #29948: one interleaved pass, MMA layouts).
  // has_gate:   the delivery's two-pass fused arm (RDNA), same accumulators, GLU applied in registers.
  template <ggml_type type, int J, bool fallback, bool fixup, ggml_prec prec_src1, bool has_fusion, bool has_gate = false>
-@@ -258,7 +714,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+@@ -511,7 +967,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
          const float * __restrict__ x_scale, const float * __restrict__ gate_scale,
          const int stride_row_x, const int ncols_y, const int stride_col_dst,
          const int tile_x_i_max, const int tile_y_j_sup, const int kb0_start, const int kb0_stop,
@@ -1731,7 +1742,7 @@ index 1435316b95..eb6c92052a 100644
      static_assert(!(fixup && has_fusion), "the fused gate/up path does not split K");
      static_assert(!(fallback && has_fusion), "the fused gate/up path needs nrows_x % 128 == 0");
      static_assert(!(has_fusion && has_gate), "one fused gate/up path at a time");
-@@ -291,7 +747,621 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+@@ -544,7 +1000,621 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
  
      constexpr int sz = sizeof(block_q8_1_mmq) / sizeof(int);
  
@@ -2353,7 +2364,7 @@ index 1435316b95..eb6c92052a 100644
          load_tiles(x, x_gate, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
          {
              const int * by0 = y + ncols_y * (kb0 * qk / ne_block) * sz;
-@@ -305,10 +1375,14 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+@@ -558,10 +1628,14 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
  
          __syncthreads();
  
@@ -2369,7 +2380,7 @@ index 1435316b95..eb6c92052a 100644
          {
              const int * by0 = y + ncols_y * ((kb0 * qk / ne_block) * sz + sz);
  #pragma unroll
-@@ -321,16 +1395,23 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+@@ -574,16 +1648,23 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
  
          __syncthreads();
  
@@ -2394,7 +2405,7 @@ index 1435316b95..eb6c92052a 100644
              load_tiles(x_gate, nullptr, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
              {
                  const int * by0 = y + ncols_y * (kb0 * qk / ne_block) * sz;
-@@ -344,10 +1425,14 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+@@ -597,10 +1678,14 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
  
              __syncthreads();
  
@@ -2410,7 +2421,7 @@ index 1435316b95..eb6c92052a 100644
              {
                  const int * by0 = y + ncols_y * ((kb0 * qk / ne_block) * sz + sz);
  #pragma unroll
-@@ -360,10 +1445,11 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
+@@ -613,10 +1698,11 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
  
              __syncthreads();
  
@@ -2423,7 +2434,7 @@ index 1435316b95..eb6c92052a 100644
  
          // GLU epilogue: out = glu(gate, up), elementwise per thread-owned slot.
          // A BF16 result stream rounds the gate and up matmul results to BF16 before the GLU reads
-@@ -451,8 +1537,15 @@ static __device__ __forceinline__ void mmq_get_tile_indices(
+@@ -704,8 +1790,15 @@ static __device__ __forceinline__ void mmq_get_tile_indices(
  // upstream's "use the native tiled launch instead of Stream-K" case.  They compose (a gated launch never
  // takes Stream-K, so has_gate implies the tiling path).  iter_order selects the stream-k tile walk order
  // (upstream 7ec7912a9: column tiles outermost on GB10).
@@ -2440,7 +2451,7 @@ index 1435316b95..eb6c92052a 100644
  static __global__ void mul_mat_q(
          const char * __restrict__ x, const char * __restrict__ x_gate, const int * __restrict__ y, const int32_t * __restrict__ ids_dst,
          const ggml_cuda_mm_id_tile_spec * __restrict__ tile_spec, void * __restrict__ dst, float * __restrict__ tmp_fixup,
-@@ -522,8 +1615,28 @@ static __global__ void mul_mat_q(
+@@ -775,8 +1868,28 @@ static __global__ void mul_mat_q(
          int       zt = tmp2.y;
  #if defined(GGML_USE_HIP)
          // Row tiles innermost for MoE, see launch_mul_mat_q.
@@ -2469,7 +2480,7 @@ index 1435316b95..eb6c92052a 100644
  #else
          const int jt = blockIdx.x;
          const int it = blockIdx.y;
-@@ -602,10 +1715,17 @@ static __global__ void mul_mat_q(
+@@ -855,10 +1968,17 @@ static __global__ void mul_mat_q(
          const float * gate_scale_tile = gate_scale && ids_dst ? gate_scale + zt : gate_scale;
  
          constexpr bool fixup = false;
@@ -2488,7 +2499,7 @@ index 1435316b95..eb6c92052a 100644
          return;
      }
  
-@@ -960,6 +2080,14 @@ static constexpr bool mmq_rdna3_5_id_n_experts_ok(const int64_t n_experts) {
+@@ -1230,6 +2350,14 @@ static constexpr bool mmq_rdna3_5_id_n_experts_ok(const int64_t n_experts) {
      return n_experts >= 8 && n_experts <= MMQ_ROUTED_MAX_EXPERTS;
  }
  
@@ -2503,7 +2514,7 @@ index 1435316b95..eb6c92052a 100644
  // Routed-compact arch set: RDNA3 (RDNA3_5 source-of-record B + RDNA3_0 port, 2026-12-30) + RDNA4
  // (2026-09-06 gfx1201 validation, see the section comment above for numbers/coherence).  Arch-gated
  // per-kernel; other archs keep the plain path.
-@@ -991,6 +2119,11 @@ static constexpr int mmq_rdna3_5_id_get_J(const ggml_type type, const int64_t ro
+@@ -1261,6 +2389,11 @@ static constexpr int mmq_rdna3_5_id_get_J(const ggml_type type, const int64_t ro
                  return 0;
              }
              [[fallthrough]];
@@ -2515,7 +2526,7 @@ index 1435316b95..eb6c92052a 100644
          case GGML_TYPE_IQ3_S:
          case GGML_TYPE_IQ4_NL:
          case GGML_TYPE_IQ4_XS:
-@@ -1019,6 +2152,11 @@ static constexpr bool mmq_rdna3_5_id_use_compact(const ggml_type type, const int
+@@ -1289,6 +2422,11 @@ static constexpr bool mmq_rdna3_5_id_use_compact(const ggml_type type, const int
                  return false;
              }
              [[fallthrough]];
@@ -2527,7 +2538,7 @@ index 1435316b95..eb6c92052a 100644
          case GGML_TYPE_IQ3_S:
          case GGML_TYPE_IQ4_NL:
          case GGML_TYPE_IQ4_XS:
-@@ -1098,6 +2236,7 @@ struct mmq_routed_src {
+@@ -1368,6 +2506,7 @@ struct mmq_routed_src {
      const int32_t * l1_prs;      // prefill zero-copy L1 slot map (>= 0 arena slot, < 0 staged x)
      const int32_t * map;         // expert -> arena slot (>= slots: read the staged table x); nullptr: identity/cold
      const char *    stage;       // prefetched prefill: map >= slots reads stage + (map - slots) * arena_bytes
@@ -2535,7 +2546,7 @@ index 1435316b95..eb6c92052a 100644
  };
  
  template <ggml_type type, int J, bool fallback, ggml_prec prec_src1>
-@@ -1108,7 +2247,8 @@ static __global__ void mul_mat_q_routed_compact(
+@@ -1378,7 +2517,8 @@ static __global__ void mul_mat_q_routed_compact(
          const int max_descriptors, void * __restrict__ dst, const float * __restrict__ y_scale,
          const uint3 blocks_per_ne00, const int nrows_x, const int stride_row_x, const int ncols_y, const int stride_col_dst,
          const uint3 channel_ratio, const int stride_channel_x,
@@ -2545,7 +2556,7 @@ index 1435316b95..eb6c92052a 100644
      // Skip unused template specializations for faster compilation:
      if (ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).type == GGML_TYPE_COUNT) {
          NO_DEVICE_CODE;
-@@ -1188,10 +2328,12 @@ static __global__ void mul_mat_q_routed_compact(
+@@ -1458,10 +2598,12 @@ static __global__ void mul_mat_q_routed_compact(
          const float * y_scale_tile = y_scale ? y_scale + col_low + jt * J : nullptr;
  
          constexpr bool fixup = false;
@@ -2560,7 +2571,7 @@ index 1435316b95..eb6c92052a 100644
      }
  }
  
-@@ -1252,11 +2394,18 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
+@@ -1532,11 +2674,18 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
      // it unreachable; expert_bounds is the other thing the compact kernel needs and only the delivery's
      // helper emits it.
      const int64_t n_experts_ids = args.nchannels_x;
@@ -2582,7 +2593,7 @@ index 1435316b95..eb6c92052a 100644
      // Prefill in place: resolve the expert-cache fill the hook prepared for this op's expert table.
      if (ctx.mmq_src0_cur != nullptr && args.ids_dst != nullptr) {
          const char *    ip_arena = nullptr;
-@@ -1299,7 +2448,9 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
+@@ -1579,7 +2728,9 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
              routed_src.l1_prs      = l1_live.prs;
          }
  
@@ -2593,7 +2604,7 @@ index 1435316b95..eb6c92052a 100644
          const dim3 block_nums_compact(nti, descriptor_blocks, args.nsamples_y);
          // routed-expert GEMM in int8 (mmq-moe-kq.cuh): Q4_K / Q5_K experts on RDNA4, same output; GGML_CUDA_MOE_KQ_GEMM_CHECK=1 checks it
          // against this kernel.  Q6_K is NOT offered: this kernel's Q6_K variant measured 2.3x slower than this one (mmq-moe-kq.cu),
-@@ -1327,10 +2478,17 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
+@@ -1607,10 +2758,17 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
          if constexpr (type == GGML_TYPE_Q6_K && J == 32 && prec_src1 == GGML_PREC_Q8) {
              ctx.moe_kq_census[4]++;   // Q6_K at J = 32: left to this kernel on purpose (measured loss in the int8 one)
          }

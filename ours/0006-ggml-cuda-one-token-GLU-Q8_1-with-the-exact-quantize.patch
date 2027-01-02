@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 27 Nov 2026 08:58:12 -0800
-Subject: [PATCH 06/18] ggml-cuda: one-token GLU -> Q8_1 with the exact
+Subject: [PATCH 06/19] ggml-cuda: one-token GLU -> Q8_1 with the exact
  quantize_q8_1 bytes on RDNA3_0 / RDNA4
 
 * ggml-cuda: one-token GLU -> Q8_1 with the exact quantize_q8_1 bytes on RDNA3_0 / RDNA4: expert down input, merged expert gate_up + GLU
@@ -45,10 +45,10 @@ since r701.
  6 files changed, 117 insertions(+), 10 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-index d3a4bc90a3..01cddc6c83 100644
+index 7ac694fbd6..62112fdfff 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda-try-fuse.cu
-@@ -7024,6 +7024,66 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -7147,6 +7147,66 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return scale;
      };
  
@@ -193,7 +193,7 @@ index 5a4caaed1f..efff16b3ca 100644
              static const int pfiq_u = getenv("GGML_CUDA_MOE_PFIQ_U") ? atoi(getenv("GGML_CUDA_MOE_PFIQ_U")) : 2;
              if (pfiq_u == 2) { kern = dd ? mul_mat_vec_q_moe<type, RPB, CFUSE, false, 2, true> : mul_mat_vec_q_moe<type, RPB, CFUSE, false, 2>; }
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 640dba8bb8..48e17c92da 100644
+index 94efaf3dd0..750183d439 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -3034,6 +3034,7 @@ void ggml_cuda_mul_mat_vec_q(
@@ -214,10 +214,10 @@ index 640dba8bb8..48e17c92da 100644
 +    static const bool rdna3 = [] { const char * e = getenv("GGML_CUDA_GLU_Q8_1_MOE_RDNA3"); return e == nullptr || atoi(e) != 0; }();
      const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
 -    return (GGML_CUDA_CC_IS_RDNA3(cc) || GGML_CUDA_CC_IS_RDNA4(cc)) && mm->src[1]->type == GGML_TYPE_F32 &&
--           mm->type == GGML_TYPE_F32 && mm->ne[2] <= get_mmvq_mmid_max_batch(mm->src[0]->type, cc);
+-           mm->type == GGML_TYPE_F32 && mm->ne[2] <= ggml_cuda_mmvq_get_mmid_max_batch(mm->src[0]->type, cc);
 +    return (GGML_CUDA_CC_IS_RDNA4(cc) || (rdna3 && GGML_CUDA_CC_IS_RDNA3(cc))) &&
 +           mm->src[1]->type == GGML_TYPE_F32 && mm->type == GGML_TYPE_F32 &&
-+           mm->ne[2] <= get_mmvq_mmid_max_batch(mm->src[0]->type, cc);
++           mm->ne[2] <= ggml_cuda_mmvq_get_mmid_max_batch(mm->src[0]->type, cc);
  }
  
  // GLU -> Q8_1: mark an F32 GLU whose consumer is a verify-band mmvq matmul so the GLU launcher also

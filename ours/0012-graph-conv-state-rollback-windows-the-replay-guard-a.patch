@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Fri, 4 Dec 2026 04:44:58 +0000
-Subject: [PATCH 12/18] graph: conv-state rollback windows -- the replay guard
+Subject: [PATCH 12/19] graph: conv-state rollback windows -- the replay guard
  and one slot order per (graph, device)
 
 The release's rollback windows (K = n_rs_seq + 1, build_conv_state_store) let the SSM-form archs that roll back
@@ -21,10 +21,10 @@ Depth 0 is unchanged.
  2 files changed, 51 insertions(+), 6 deletions(-)
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 2c505e7169..cd5f8bfba7 100644
+index 93eebaf0bb..eaa45f9647 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -5159,6 +5159,18 @@ void llm_graph_context::build_conv_state_store(
+@@ -5168,6 +5168,18 @@ void llm_graph_context::build_conv_state_store(
          return;
      }
  
@@ -43,7 +43,7 @@ index 2c505e7169..cd5f8bfba7 100644
      // [TAG_RECURRENT_ROLLBACK_SPLITS]
      // this logic assumes that the last (n_rs_seq + 1) tokens of a sequence in a batch are inside
      //   the same ubatch, which `split_equal()` guarantees via its n_keep_tail argument
-@@ -5166,12 +5178,33 @@ void llm_graph_context::build_conv_state_store(
+@@ -5175,12 +5187,33 @@ void llm_graph_context::build_conv_state_store(
      const int64_t K  = (int64_t) cparams.n_rs_seq + 1;
      const int64_t Kw = std::min(n, K);
  
@@ -84,10 +84,10 @@ index 2c505e7169..cd5f8bfba7 100644
      ggml_tensor * slot_order = ggml_view_1d(ctx0, s_slot_rev, Kw, ggml_row_size(GGML_TYPE_I32, K - Kw));
  
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 37ae2f6813..290c2d3f4d 100644
+index 64744aa8ba..72b87d69cd 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -1292,6 +1292,18 @@ struct llm_graph_context {
+@@ -1312,6 +1312,18 @@ struct llm_graph_context {
  
      ggml_backend_t backend_cpu; // TODO: needed by build_attn_mha, figure out a way to remove?
  

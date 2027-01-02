@@ -53,6 +53,101 @@ tree equals `release.json.tree` on the strict path.  `beta/` is empty at r420 (t
 `archive/work/prefill-decode-arms/artifact-r382/` and is never applied — its campaign is
 `wip/prefill-decode-arms-v2/`; the Qwen4 candidate was promoted to `0301`).
 
+### 270101.010 amendment (r726, GitHub issue #714, register @zbldr): DEVICE host allocations fall back to the driver pinned pool when mlock exceeds RLIMIT_MEMLOCK (`0001`)
+
+**What it carries.**  `ggml/src/ggml-host-alloc.cpp` (block `0001`, plus the header comment in `ggml-host-alloc.h`) no longer treats a failed `mlock()` on a DEVICE/DEVICE_RO allocation as a warning-and-continue: `mmap + HostRegister` without `mlock` is not a pin on ROCm (rocm-systems #14771), and a normal Linux `RLIMIT_MEMLOCK` is below the host token-embedding buffer and host-expert pool tables.  `posix_mlock_limit_insufficient()` checks finite `RLIMIT_MEMLOCK` against current `VmLck` plus the aligned request; `ggml_host_alloc_new()` preflights non-growable DEVICE/DEVICE_RO allocations and chooses the backend driver pinned pool up front (`using the driver pinned pool` at `-lv 4`), `lock_extent()` reports failure, a fixed device mapping that fails to lock retries through the driver pool, and `ggml_host_alloc_pin()` returns false on a device-accessible lock failure so the caller falls back (the MoE host pool uses its bounce ring).  CPU-only LOCKED allocations and growable reservations keep the previous best-effort unlocked arm.  No new env var, CLI option, `#define`, block or numeric row.
+
+**Placement and validation (tree `8ac8d684755bd1f192c350e31b86b8ed9e7dd20c`, derived tip `d4d3a0e23`, release `v20-2836c22f3-r726`).**  Folded by last-touch into `0001`; new gate 98 `scripts/gate-host-alloc-mlock.sh` (finite 1 MiB arm: 0 warnings + driver-pool selections including `cuda-host`; slack 1 GiB arm: 0 warnings + 0 fallbacks; same-seed text identical; PASS gfx1201/gfx1100/gfx1151).  Reproduced pre-fix on r725 with `ulimit -l 8192`: 29 `could not mlock` warnings (`cuda-host` + 24 host-pool tables), 0 warnings + 29 driver selections after.  `validate-set.sh` PASS (strict 21/21, tree match, closure 22/32, syntax 73/76, rung 0 unexplained, hub churn 0, credit 0 debt, numeric 118 rows); `check-shlib-symbols.sh` 16/16; `check-gen-docs.sh` OK; `check-offline-tests.sh` PASS (4 env-exempt); canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %** against r725 base; `gate-host-read-transport.sh` 33/33; `gate-host-pool.sh` 64/64; `gate-state-pipe.sh` PASS; `gate-spec-purity.sh` PASS; `llama-batched-bench -npl 1,4,8` rc 0; whole-set builds gfx1201/gfx1100/gfx1151; coherence 4B `1c5d32ac537d`, `fingon` 9B `aa6691ba9089`, `halo` 4B `1c5d32ac537d`; GPU journals clean.  Campaign archived at `archive/work/issue-714/`; record `WORKLOG.md` 270101.010, `INVARIANTS.md` r726, `CONTRIBUTORS.md` (`@zbldr`, issue #714, `register`).
+
+### 270101.007 amendment (r725, `upstream-rebase-261231` final re-cut, blocks `0016` + `0019`): graph-arena `sched_owner` is the active top-level scheduler; `MUL_MAT_ID` AMD MMVF dispatch call and `needs_sync` mirror restored
+
+**What it carries.**  Two merge-resolution defects from the 139-commit upstream re-base (`2836c22f3`), both caught by the release ladder and fixed before tagging: (1) block `0019` `src/llama-context.cpp`: the graph-arena reuse check compared `arena_ptr->sched_owner` with `sched_ub` (the per-arena child scheduler when `on_main` is false) while `get_gf_res_prev` matches `params.sched` (the active top-level scheduler), so a non-main arena never matched and its graph was rebuilt every ubatch; `sched_owner` now records/checks the active top-level scheduler (`sched.get()`), restoring upstream arena reuse and fixing `test-llama-context` `comp_padding` (deepseek4/deepseek41) on `check-offline-tests.sh`; (2) block `0016` `ggml/src/ggml-cuda/mm.cu`: the union with upstream `09c141064`'s BF16-src1 MMVF arm had dropped the `ggml_cuda_mul_mat_vec_f(...); return false;` from the AMD even-K MMVF branch, so AMD F32/BF16 routed experts at `ne2 <= 8` fell through toward the sort/scatter fallback (assert under graph capture); the call+return is restored, the non-AMD `ggml_cuda_should_use_mmvf` arm materialises when needed, and `ggml_cuda_mul_mat_id_needs_sync` mirrors both arms (`test-backend-ops -o MUL_MAT_ID` 1847/1847 x3 PASS).  No block added/renumbered/retired, `0300` unchanged, no new env/option/`#define`/TODO/numeric row; closure 22 within ratchet 32, block syntax 73 within 76.  Release `v20-2836c22f3-r725` (tree `4c27995e`, derived tip `2331f310a`), base `2836c22f3`.
+
+### 261231.034 amendment (r722, contributor PR #709, register @briansp2020): ggml-cuda device-memory fail-soft -- QSA3 scratch fallback, graph instantiation retry, legacy cross-context cached-block release (`0014` + `0019`)
+
+**What it carries.**  `ggml/src/ggml-cuda/fattn-qsa3.cu` now allocates its seven QSA3 prefill workspace
+blocks through `ggml_cuda_pool::try_alloc()` and, when the device cannot fit them, returns without launching so
+`fattn-qsa.cu` runs the existing VEC kernel with no scratch; `common-context.cuh` adds the per-context
+`qsa3_nk_oom` latch and 1024-launch retry counter (`qsa3_retry`), with one WARN per fallback episode and a
+reset when the packed kernel fits again.  `ggml-cuda.cu` adds `ggml_cuda_graph_instantiate()`: on
+`cudaErrorMemoryAllocation` it refuses to synchronize while another thread captures, drops the context's other
+captured graphs and legacy pool blocks cached by captures other than the current one (`release_idle`), and
+retries once.  The legacy pool registers live instances per device and, when its own flush + retry still OOMs,
+`ggml_cuda_pool_leg_release_others()` releases cached blocks held by other legacy pools on the device whose
+contexts last computed on this thread and retries once; it holds `ggml_cuda_lock` across the capture check,
+synchronize and release, `GGML_CUDA_GRAPH_MEM_GEN=0` or an active capture disables it, and VMM pools
+(no cached blocks) are unchanged.  `ggml_cuda_pool_debug` honours `try_alloc` as well.  No block
+added/renumbered/retired, `0300` unchanged, no new env var / option / `#define` / numeric row.  The QSA files
+were explicitly owned by `0014` together with `common-context.cuh` so the new fields are not used by an earlier
+block (closure stays 17 within ratchet 32).  `ENVIRONMENT.md` §12 records the contributor's
+`HSA_NO_SCRATCH_RECLAIM=1` observation with its caveat; `DIAGNOSTIC.md` §7.4 and §8 document the no-switch OOM
+fallbacks.
+
+**Placement and validation (tree `dde18b77f21fffd1aec52ec9963cb477419cd3c7`, derived tip `42ffd8504`, release
+`v20-96585a55b-r722`).**  PR #709 merged into `main` (`db64fab3`), submission moved whole to
+`archive/work/pr-709-low-memory-r722/`; folded by `scripts/fold-into-blocks.py --fix-whitespace` onto r721
+(`base` `96585a55b`, old tip `463dca830`): `0014` `common-context.cuh`, `fattn-qsa.cu`, `fattn-qsa.cuh`,
+`fattn-qsa3.cu`; `0019` `ggml-cuda.cu`.  `validate-set.sh` PASS (strict 21/21, tree match, whitespace OK,
+closure 17/32, syntax 73/76, rung 0 unexplained / 0 moved / 1 new, hub churn code-only, credit 67 handles / 284
+rows / 0 debt, numeric register 118 rows); whole-set `all` builds rc 0 on gfx1201 (`soar`), gfx1100 (`fingon`),
+gfx1151 (`halo`); `check-shlib-symbols.sh` 16/16 all three; `check-gen-docs.sh` OK; `check-offline-tests.sh`
+PASS; canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; `test-backend-ops -o FLASH_ATTN_QSA` 59/59 on
+all three; `test-thread-safety` PASS; `gate-graph-replay-width.sh` PASS; `gate-spec-purity.sh --no-probe
+--no-four-axis` PASS (q8_0 `94d1f9071ec4`, bf16 `9fde951db8b9`); `gate-host-pool.sh` 64/64 (`156 chars
+sha=83d058e8af9c`); MTP four-axis Protocol A `none == draft-mtp` all axes (R `8910 2410a21f3f75`, P
+`5910 4ee8cc6513e5`, C `12666 cc067c8ccfd9`, K `2167 5ebd156073f6`); `llama-batched-bench -npp 16 -ntg 32 -npl
+1,4,8` rc 0 (TG 32.81 / 144.01 / 237.03 t/s); coherence 4B `7e6229b260f6` (1-GPU layer + 3-GPU tensor), fingon
+9B `0fcee4c7c9cb`, halo 4B `7e6229b260f6`; low-memory fallback verified on gfx1201 VMM default and legacy
+`GGML_HIP_NO_VMM=ON` builds (QSA3 WARN at 4096 K/V cells + 40k-token completion; legacy MTP cross-context
+releases 18.32 / 266.87 / 17.97 MiB; residual later `ggml_cuda_try_fuse` OOM at 0.10 GiB free and the
+`HSA_NO_SCRATCH_RECLAIM=1` ROCm 10.2 caveat recorded); `gate-optional-build.sh` SKIP (0 optional);
+`build-containers.sh --check-module --force` 11/11 arches; GPU journals clean all three.  The contributor's
+ROCm 10.1 `HSA_NO_SCRATCH_RECLAIM=1` no-shortfall arms, full `FLASH_ATTN_EXT` 8165/8165 and 7900 XTX timing table
+are recorded as theirs (`benchmarks/2026-12-31-pr709-low-memory-fallback.md`).  Records: `WORKLOG.md`
+261231.034, `INVARIANTS.md` r722, `benchmarks/2026-12-31-pr709-low-memory-fallback.md`,
+`archive/work/pr-709-low-memory-r722/RESOLUTION.md`.
+
+### 261231.032 amendment (r721, `TODO` #512 resolved): `-sm layer` alloc-sync deferral fixed for 3+ devices and flipped default ON (`0019`)
+
+**What it carries.**  `ggml/src/ggml-backend.cpp` (block `0019` by last-touch): the two blocking split-input copy
+fallbacks in `ggml_backend_sched_copy_input()` now wait for **every recorded copy-slot event** of their destination
+backend (`sched_defer_sync_copy_slots()`, each event recorded after its graph's last split on that backend) instead
+of calling `ggml_backend_synchronize(split_backend)` while the `GGML_SCHED_DEFER_ALLOC_SYNC` skip is active.  The
+full-backend drain also waited the cross-device event the CURRENT graph had already queued on that stream, which
+serialized the pipeline stages on 3+ devices and caused the r705 3-GPU Flash-Next decode regression (`TODO` #512).
+Waiting every copy-slot event covers every in-flight graph (the r705 race guard) without draining that stream;
+stream-ordered copies keep their own ordering.  `GGML_SCHED_DEFER_ALLOC_SYNC` is now **default ON** (unset/empty/`1`
+= on, `=0` restores the pre-r705 full sync); one device and `-sm tensor` (Meta) remain inert; the one-time `-lv 4`
+census is `ggml_backend_sched_alloc_splits: GGML_SCHED_DEFER_ALLOC_SYNC: skipped the multi-device sync on a
+non-growing re-point (N async device(s))`.  No block added/renumbered/retired, `0300` unchanged, no new env var /
+option / `#define`; `TODO` #512 retired; numeric register row `r721-sched-defer-alloc-sync` (`exact`).
+
+**Measurements (gfx1201 `soar`, ROCm 10.2, pins `ROCBLAS_USE_HIPBLASLT=0 MOE_EXPERT_HEATMAP=load`, interleaved;
+`=0` -> default ON).**  3x R9700 Flash-Next IQ3_XXS `-sm layer -b/-ub 2048`, `llama-bench -p 8192 -n 128`:
+pp8192 2362.63/2419.95 -> **2904.72/2946.88 t/s (+23..+24 %)**, tg128 46.45/48.18 -> **48.18/48.12 t/s
+(parity)** (r705's regression was -17..-20 %, 48.27 -> 38.43/40.07); 2x R9700 dense Qwen3.8-27B Q8_0 pp8192
+1909.38/1884.12 -> **2569.53/2550.83 t/s (+35 %)**, tg16 parity; gate 95 3x R9700 Qwen3.5-4B `-sm layer` tg128
+91.97 -> 91.97 t/s and 2-device layer text `56c8c4e51a4c`.  Greedy text identical and GPU journals clean.
+
+**Placement and validation.**  Folded by `scripts/fold-into-blocks.py --fix-whitespace` onto r720 (`base`
+`96585a55b`, old tip `31760a518`, temp fork commit `c5a747966`): `0019` `ggml/src/ggml-backend.cpp`; release
+`v20-96585a55b-r721` (tree `b8594d8cfde5a3914ed617cd6c5157b776e0bc46`, derived tip `463dca830`).
+Gate 95 `scripts/gate-sched-defer-alloc.sh` extended: default and `=1` print one census on 2/3-device `-sm layer`,
+`=0` is silent, text identical across default/`=0`/`=1` on 2-device layer and tensor arms, 1-device/`-sm tensor`
+inert, and the 3-device arm now requires tg128 default >= 90 % of `=0` (`RATE_MIN_PCT`) -- PASS on 3x R9700
+(91.97 vs 91.97 t/s).  `validate-set.sh` PASS (strict 21/21, tree match, whitespace OK, closure 17/32, syntax
+73/76, rung 0 unexplained / 0 moved / 1 new, hub churn 0, credit 67 handles / 284 rows / 0 debt, numeric register
+118 rows); whole-set `all` builds rc 0 on gfx1201 (`soar`), gfx1100 (`fingon`), gfx1151 (`halo`);
+`check-shlib-symbols.sh` 16/16 all three; `check-gen-docs.sh` OK; `check-offline-tests.sh` PASS (4
+environment-exempt); canonical `gate-prefill-logits.sh` **0.000000 / 100.000 %**; 3-device `-sm layer`
+`gate-prefill-logits.sh --ab "GGML_SCHED_DEFER_ALLOC_SYNC=0"` on Qwen3.8-27B Q8_0 (`--ctx 512 --chunks 4
+--device 0,1,2 --sm layer --pin ROCBLAS_USE_HIPBLASLT=0`, base PPL 5.7876) **0.000000 / 100.000 %**;
+`gate-sched-prefetch.sh` PASS (3118 after-compute inputs, 0 with `=0`); `gate-two-lane-prefill.sh` PASS 15/15
+(`86b7f9b5aa80`); coherence 4B `7e6229b260f6` (soar 1/3-GPU tensor), halo 4B `634 chars sha=56c8c4e51a4c`,
+fingon 9B `638 chars sha=67df5ccfa819` (gate prompt); GPU journals clean.  Records: `WORKLOG.md` 261231.032,
+`INVARIANTS.md` r721, `benchmarks/2026-12-31-r721-defer-alloc-sync-3gpu.md`,
+`archive/work/pr-696-defer-alloc-sync-r701/RESOLUTION-R721.md`.
+
 ### 261231.030 amendment (r720, contributor PR #707, register @briansp2020): context-checkpoint short-tail opt-in (`LLAMA_SERVER_CKPT_SHORT_TAIL`, opt-in default OFF) (`0019`)
 
 **What it carries.**  Contributor PR #707 (`@briansp2020`, base r713, merged `1e6f8fdb`): on a hybrid/recurrent (or SWA) server with context checkpoints enabled, the server stops 4 tokens before the end of every prompt to create a checkpoint, so the last 4 tokens run as a forward pass of their own (plus the state copy); for a short prompt that is about half of the prompt time.  With the new opt-in `LLAMA_SERVER_CKPT_SHORT_TAIL=K` (maintainer-approved rename from the submission's `LLAMA_CKPT_SHORT_TAIL`; unset/`0` = off, the pre-change behaviour) the break is skipped when the prompt fill starts with at most `K` prompt tokens left: the tokens run in one pass, a fresh short prompt gets no checkpoint, a cached prefix + short tail creates the checkpoint at the start of the tail, and a batch after an `mtmd` chunk in the same fill keeps the break.  An over-threshold prompt (fill starts with >K tokens left) keeps the split, the `n - 4` checkpoint and the text.  The short prompt's chunking then equals `--ctx-checkpoints 0`, so greedy text can move on near-ties (the same class as a different `-ub`); **opt-in default OFF** by maintainer decision 2026-12-31, documented in `ENVIRONMENT.md` §88 (pointer `DIAGNOSTIC.md` §88).  No block added/renumbered/retired, `0300` unchanged, no TODO/option/`#define`; new gate **97** `scripts/gate-ckpt-short-tail.sh` and numeric row `r720-ckpt-short-tail` (`opt-in`, server-side top-vocab probe 0.000503 mean KLD / 100.000 % same-top-p over 12 short prompts on Qwen3.5-4B; `llama-perplexity` does not use server context checkpoints so no `gate-prefill-logits.sh` point reaches this code).
@@ -7858,6 +7953,8 @@ block both adds and removes the same four `add_alloc_dep` lines; `DIAGNOSTIC.md`
 
 ### `0014` — F6 · the streamed KV
 
+**r722 amendment (contributor PR #709).**  `ggml/src/ggml-cuda/common-context.cuh` adds `qsa3_nk_oom` / `qsa3_retry`, `n_captures`, `try_alloc()` / `release_idle()` on the pool interface, and `compute_thread`; `fattn-qsa.cu`, `fattn-qsa.cuh` and `fattn-qsa3.cu` add the QSA3 scratch-failure fallback to the VEC kernel with a retry latch (explained in the 261231.034 amendment above and `INVARIANTS.md` r722).  No new env/option/define.
+
 **r718 amendment (contributor PR #708).**  `ggml/src/ggml-cuda/common-context.cuh` adds `moe_stage_order_ev`, `moe_stage_order_seq` and `moe_stage_order_valid` to `ggml_backend_cuda_context` so the MoE staging order guard and its event belong to one context (block `0016` consumes them); no behaviour change outside the cross-context lifetime fix.  Details/evidence: 261231.026 amendment above.
 
 **r702 amendment (`archive/work/rdna4-to-rdna3/` promotion).**  `ggml/src/ggml-cuda/mmvq.cu` gains the host-only `ggml_mmvq_rdna35_verify_rpb_enabled` / `calc_rows_per_block_weight_host` policy (`GGML_CUDA_MMVQ_RDNA35_VERIFY_RPB=0` forces one row per block on RDNA3_5), admits `MMVQ_PARAMETERS_RDNA3_5` to the verify-band `rpb_w` guard, passes template `rows_per_block=1` in `launch_ksplit` when the switch is off so the grid and the device kernel agree, and routes the row-concat matcher through the same helper.  Bit-identical; `DIAGNOSTIC.md`/`ENVIRONMENT.md` §83.  Details/evidence: 261230.012 amendment above.
@@ -8051,6 +8148,8 @@ since r436 the `devpool*` pair on a faked ceiling), `gate-host-pool.sh` (discret
 arithmetic and the kill switch's ordering, issue #435), @dolmario (the Windows/WDDM pool accounting, issue #439).
 
 ### `0016` — F6 · the server
+
+**r725 amendment (`upstream-rebase-261231` re-base union fix).**  `ggml/src/ggml-cuda/mm.cu`: `ggml_cuda_mul_mat_id()`'s AMD even-K MMVF branch keeps the `ggml_cuda_mul_mat_vec_f(ctx, src0, src1, ids, dst); return false;` call the re-base union with upstream `09c141064` dropped (the branch had only the L1 materialize and fell through to the sort/scatter fallback), the non-AMD `ggml_cuda_should_use_mmvf` arm materialises when a prefill L1 is staged, and `ggml_cuda_mul_mat_id_needs_sync` mirrors the combined `(AMD && even K) || should_use_mmvf` predicate so graph capture agrees with the dispatch.  `test-backend-ops -o MUL_MAT_ID` 1847/1847 x3 PASS.
 
 **r718 amendment (contributor PR #708).**  New `moe-event-lifetime.h` (`moe_stream_event`) and `moe_cache_stream_destroyed()` in `moe-expert-cache.cu` retire long-lived MoE cache events for a dying stream before `cudaStreamDestroy` (dr_map/dr_lag, gather, shared/per-table bounce, shared-row-0 span, pool slot_ev, per-stream double-buffered cold fences + bounded dirty set + `slot_need_cold_drain`, split-sink post-compute ring, split_cold; orphan unrecorded handles cleaned); `ggml-cuda-moe-cache-hooks.cu` uses the per-context order event/seq/valid (`0014`) and the 6-argument `moe_cache_stage_table()` (deferred from the submission's `0012` target for closure); `GGML_MOE_STAGE_DEBUG` gates the retirement summary.  Arithmetic-neutral.  Details/evidence: 261231.026 amendment above.
 
@@ -8519,6 +8618,10 @@ the retired block carried their `From:` line with the PR's three `Co-authored-by
 
 ### `0019` — F5/F6 · the two-lane prefill
 
+**r725 amendment (`upstream-rebase-261231` re-base union fix).**  `src/llama-context.cpp` / `src/llama-context.h`: the graph-arena `sched_owner` field records/checks the active top-level scheduler (`sched.get()`) instead of `sched_ub` (the per-arena child scheduler when `on_main` is false), so `get_gf_res_prev`'s `params.sched` match succeeds for non-main arenas and upstream's graph-arena reuse is restored; `test-llama-context` `comp_padding` (deepseek4/deepseek41) PASS on `check-offline-tests.sh`.
+
+**r722 amendment (contributor PR #709).**  `ggml/src/ggml-cuda/ggml-cuda.cu`: `ggml_cuda_graph_instantiate()` retries graph instantiation after dropping the context's other captured graphs and legacy cached pool blocks not used by the current capture, and `ggml_cuda_pool_leg_release_others()` releases other same-thread-computed legacy pools' cached blocks after a failed flush + retry; `ggml_cuda_pool_debug::try_alloc` added.  Details/evidence: 261231.034 amendment above and `INVARIANTS.md` r722.
+
 **r719 amendment (contributor PR #706).**  `ggml/src/ggml-cuda/ggml-cuda.cu` extends the `graph_optimize` QK rotate reorder to a VIEW Q (up to 8 tokens) and the Hadamard deferral to 2..8 tokens under `GGML_CUDA_QK_ROTATE_VERIFY` (default on), with a `QK_ROTATE_VERIFY ARM` census under `GGML_CUDA_QK_PAIR_CENSUS`; the feature layer is `0016`, this block is the file's last-touch owner.  Details/evidence: 261231.028 amendment above, numeric row `r719-qk-rotate-verify`.
 
 **r718 amendment (contributor PR #708).**  `ggml/src/ggml-cuda/ggml-cuda.cu` `~ggml_backend_cuda_context()` synchronizes/destroys `moe_stage_order_ev` before the context's streams and calls `moe_cache_stream_destroyed(i, (void *) streams[i][j])` for every live stream before `cudaStreamDestroy` (last-touch owner).  Details/evidence: 261231.026 amendment above.
@@ -8560,6 +8663,8 @@ that option and keeps the C-API `moe_cache = 1` branch documented.
 **Gate** `scripts/gate-two-lane-prefill.sh` (gate 67, 15/15 on gfx1201; `--self-test` on the pre-r502 build).
 
 **r572 amendment (contributor PR #569, @zhq445078388).**  `ggml_backend_sched_pipe_begin()` resets `sched->pipe_n_host = 0` at split-scan entry so stale split ids from a refused `stage_buffer()` / a previous graph cannot be matched by the next graph; OS-independent.
+
+**r721 amendment (`TODO` #512 resolved, default ON).**  The two blocking `copy_input` fallbacks wait for every recorded copy-slot event on their destination backend instead of the whole backend while the skip is active (fixes the 3-GPU Flash-Next decode regression); `GGML_SCHED_DEFER_ALLOC_SYNC` is default ON with `=0` the kill switch; 3x R9700 Flash-Next pp8192 2362.63/2419.95 -> 2904.72/2946.88 t/s (+23..+24 %), tg128 46.45/48.18 -> 48.18/48.12 (parity), 2x 27B Q8_0 pp8192 +35 %; gate 95 extended with the 3-device rate check; details in 261231.032 above and `INVARIANTS.md` r721.
 
 **r705 amendment (contributor PR #696, @briansp2020).**  `GGML_SCHED_DEFER_ALLOC_SYNC=1` (opt-in, default OFF) skips the full multi-device sync in `ggml_backend_sched_alloc_splits()` on a non-growing re-point for `-sm layer` (>1 async device, non-Meta), with the two blocking `ggml_backend_sched_copy_input()` fallbacks synchronizing their whole destination backend only while the skip is active and a one-time `-lv 4` activation census; 2x R9700 prefill +21..+32 % with bit-identical text, 3x R9700 Flash-Next decode -17..-20 % (`TODO` #512).  Details/evidence: 261230.018 amendment above; `INVARIANTS.md` r705.
 

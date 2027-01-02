@@ -33,3 +33,4 @@ services:
       - GGML_CUDA_AR_SPIN_TIMEOUT_MS=20000       # GPU queue stops can exceed the default 2 s: partial sums = wrong output
       - LLAMA_SERVER_PREFILL_DUTY=32             # keeps running replies fast during another request's long prompt
       - LLAMA_SERVER_KV_ADMIT_RESERVE=16384      # reply room per request, so two long prompts fit side by side
+      - LLAMA_NC_DRAFT_HEAD=q4_K                 # the draft file's output head in 4 bits, converted while loading (0017)

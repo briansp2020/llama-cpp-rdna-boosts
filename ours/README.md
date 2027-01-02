@@ -1,4 +1,4 @@
-# ours: our production stack on top of the current rdna-boosts release (r720)
+# ours: our production stack on top of the current rdna-boosts release (r726)
 
 This branch holds the patch series we run on top of the latest rdna-boosts release: 2x Radeon AI PRO R9700,
 ROCm 10.2, Mistral NemoChonk-Nano-95B-A7B UD-Q4_K_XL with `-sm tensor`, all in VRAM. Until 2026-12-28 we ran
@@ -6,18 +6,18 @@ Qwen3.8-Flash-Next UD-IQ4_XS with `--host-experts mmap`; most of the series is w
 release, and patches the release has taken are dropped. It is not a PR. Everything else on this branch is the
 release as published; only `ours/` is added.
 
-**Base:** `v20-96585a55b-r720`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `96585a55b` + the
+**Base:** `v20-2836c22f3-r726`, a tag in stew675/llama-cpp-rdna-boosts (upstream llama.cpp `2836c22f3` + the
 release). The patches apply to that release, not to the files beside `ours/` on this branch: a GitHub sync can move
 those to a newer release, and the release tags are not copied to forks.
 
 ```
 git clone -b ours https://github.com/briansp2020/llama-cpp-rdna-boosts ours-branch
-git clone -b v20-96585a55b-r720 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
+git clone -b v20-2836c22f3-r726 https://github.com/stew675/llama-cpp-rdna-boosts rdna-boosts
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
-git checkout 96585a55b
-bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r720 release
-git am ../ours-branch/ours/*.patch                               # 18 patches (0001-0018)
-git rev-parse HEAD^{tree}                                        # eef657ef297e...
+git checkout 2836c22f3
+bash ../rdna-boosts/scripts/apply-all.sh . ../rdna-boosts       # the r726 release
+git am ../ours-branch/ours/*.patch                               # 19 patches (0001-0019)
+git rev-parse HEAD^{tree}                                        # 71897419b818...
 ```
 
 Also in `ours/`: `bench/llbench.py` (the benchmark below), `deploy/Dockerfile` (builds our production image, see
@@ -83,7 +83,7 @@ docker build -t llama.cpp-rdna-ours -f ours/deploy/Dockerfile ours
 ```
 
 It does the steps under *Base* in a `rocm/dev-ubuntu-24.04:10.2.0-full` container (the release by its tag, the
-patches from the `ours/` it is given), stops if the patched source is not tree `eef657ef297e`, builds for gfx1201 with our
+patches from the `ours/` it is given), stops if the patched source is not tree `71897419b818`, builds for gfx1201 with our
 cmake options, and copies the install into a fresh `rocm/dev-ubuntu-24.04:10.2.0-full` with `curl` and `python3`. The
 compose file runs that image. `GGML_NATIVE=ON` tunes the CPU code for the machine that builds it; `--build-arg
 JOBS=8` limits the parallel compile jobs (the default is one per core).
@@ -96,7 +96,7 @@ JOBS=8` limits the parallel compile jobs (the default is one per core).
 | NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf | `c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4` |
 | mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf (draft head) | `634a6f417421b99bc16e02e1844e55b352406de3adbbd84e4df6fbb536ba69ce` |
 
-`deploy/docker-compose.yaml` has the whole command line and its five environment settings. The rest of this section is the
+`deploy/docker-compose.yaml` has the whole command line and its six environment settings. The rest of this section is the
 Qwen3.8-Flash-Next setup.
 
 **Model.** Unsloth `unsloth/Qwen3.8-Flash-Next-GGUF`, folder `UD-IQ4_XS` (4 shards, UD 3.1), unmodified:
@@ -157,7 +157,7 @@ results for several engines on R9700 cards with its own runner.
 - **0001** is everything outside `moe-expert-cache.cu` that predates the 2026-12-01 cleanup; **0005** is our
   `--host-experts mmap` expert-cache tier. The release's `moe-expert-cache.cu` stays as released: our code lives in
   `moe-expert-tier.inc` and `moe-expert-tier-state.inc` and runs only for sparse (mmap) tables.
-- **0002-0018** each cover one area; a patch lists its changes in the order they were added.
+- **0002-0019** each cover one area; a patch lists its changes in the order they were added.
 - A fix to one of our patches goes into that patch, not into a new one.
 - Every behaviour change has an environment switch. The table gives the value that turns it off (or the opt-in).
   Changes marked bit-identical give the same output on or off.
@@ -182,8 +182,9 @@ results for several engines on R9700 cards with its own runner.
 | 0014 | **concat_non_cont: the few-rows row split steps off the gfx1201 dispatch-stall grid sizes**<br>The release's few-rows concat split (from PR #444) can land a split grid on a gfx1201 dispatch-stall size; it now takes one block less per row instead (the kernel's row index is blockIdx.x / nsplit, so it cannot take a padding block). A copy, so bit-identical | `GGML_CUDA_GRID_STALL_PAD=0` |
 | 0015 | **moe cache: a layer that runs twice per graph shares its remap launch**<br>A layer visited twice per graph (a looped model) alternates between two routing buffers, so its tables never shared one device remap launch; the last two buffers are now remembered (124 -> 64 launches per graph there). A layer that runs once is unaffected | (none) |
 | 0016 | **expert ids kept alive for the down + weighted reduction fold**<br>The fold's down launch also writes the reduction, so it declined whenever the allocator had placed that output over the expert ids. The ids are now an allocation dependency of the output, and the fold no longer declines for this. Output unchanged on the models here | (none) |
-| 0017 | **keep going when device memory is nearly full**<br>The packed sparse-attention prefill kernel needs scratch for the whole K/V prefix; when that does not fit it now runs without scratch instead of aborting, and tries the packed form again after 1024 launches. When instantiating a captured graph runs out of memory, the context's other captured graphs and the pool blocks it did not use are dropped and it tries once more. No change while memory is free (our PR #709, with 0018) | (none) |
-| 0018 | **legacy pool: release what other contexts keep cached before giving up**<br>A pool still out of memory after flushing its own cache also releases the blocks the other pools on the device keep cached (a draft context after a long prefill) and tries once more. Only pools of contexts that last computed on the same thread are touched (our PR #709) | (none) |
+| 0017 | **NemoChonk: the draft file's output head in a smaller type**<br>The separate MTP draft file brings its own Q8_0 output head, and every draft pass reads all of it. `LLAMA_NC_DRAFT_HEAD=q4_K` (or `q3_K`, `q5_K`, `q6_K`) requantizes it in memory while the file is loaded. The model verifies every draft with its own head, so greedy text does not change. About +4 % decode and 192 MiB less VRAM per GPU on 2x R9700. Off by default; our compose file sets it | `LLAMA_NC_DRAFT_HEAD` unset |
+| 0018 | **faster dense Q8_0 prefill GEMM on RDNA4**<br>Two LDS buffers by step parity (one barrier per step), integer-biased WMMA chains that need no int -> float convert, and the rows one lane multiplies next to each other. Same output bytes; about +4 % NemoChonk-Nano prefill on 2x R9700 | (none) |
+| 0019 | **vectorized hyper-connection kernels: same rounding as the scalar ones**<br>The release's kernels for batches of 32 tokens and more let the compiler fuse a multiply and an add, which the scalar kernels do not, so results depended on the batch width. They now round alike. The pre kernel also leaves inputs and outputs with BF16 copies to the scalar kernel | (none) |
 
 ## Settings that matter for this series
 
@@ -286,7 +287,28 @@ History, measured on our builds while these patches were ours: Unsloth `NemoChon
 
 `-sm layer` without MTP decodes 70 t/s at depth 0. The table was measured on r578 + 36; the folds added in r586 + 41 (the former 0034-0041) gave about 8 % more decode and 14 % more MTP decode at depth 0 (`-sm tensor` 95 -> 103 t/s, `-sm tensor` + MTP n-max 3 131-134 -> 151-152 t/s), not re-measured with `bench/llbench.py`. With MTP (and MTP + `ngram-mod`) the greedy text equals the text without it in each split mode. `-sm tensor` against `-sm layer`: full-logit KLD 0.0015, same top token 98.2 % (wikitext, 4 x 2048), the size of the release-vs-upstream difference on this model; `-ts 5,6` gives the same. A slot saved under one split mode restores under the other (byte-identical re-save). With `ngram-mod` and no model drafter (rollback window 0) every draft takes the server's checkpoint path, which is not exact for NemoChonk in either split mode.
 
-## Validation (r720 + 18, 2027-01-01)
+## Validation (r726 + 19, 2027-01-01)
+
+- Rebased from r720 (upstream `96585a55b`) onto r726 (`2836c22f3`), 18 -> 19 patches. In the release now: the two near-full memory
+  patches (our PR #709). New: 0017, 0018, 0019. Tree `71897419b818`.
+- NemoChonk-Nano at 384K, the production compose settings: greedy text at 89K still `acae5de9afcf`; `LLAMA_NC_DRAFT_HEAD` off -> `q4_K`:
+  192.1 -> 199.9 t/s there, one 52K chat 117.1 -> 121.8, 52K + 70K chats together 172.9 -> 177.1 t/s, 31,833 -> 31,642 MiB per GPU;
+  15 of 15 tool-call runs both ways, 0 faults. Prefill at 31K / 130K / 253K at 256K context, before 0019 was added:
+  5,685 / 5,436 / 5,152 t/s (r720 + 18: 5,526 / 5,258 / 4,984).
+- Full-logit KLD against r720 + 18 on NemoChonk-Nano: 0 at batch widths 1 and 4 (32K context), 4 and 64 (4K) and 4096 (8K). Greedy texts of
+  long chats can differ: the r726 server ends a pass after the first 13 tokens, so the later pieces start elsewhere (the stock release moves the same way).
+- The validation suites ran on the series without 0019 and did not pass: 8 mismatches. Causes:
+  - the release's vectorized hyper-connection kernels round differently from the scalar ones (Qwen3.8-Flash-Next family; the stock release gives the same
+    numbers). Fixed by 0019; the two KLD comparisons that failed (0.27 / 0.29) are 0 on the final tree.
+  - upstream's attention change (llama.cpp #36325, an F16 sum per batch of values) moves Inkling 2 and Qwen3.8-Flash-Next texts. Kept.
+    Qwen3.8-Flash-Next, one token at a time at 8K context: KLD 0.0138, same top token 97.1 %, PPL 2.030 -> 2.037 (+0.34 +- 0.32 %), the same
+    numbers on the stock releases r720 -> r726; prompt reading is unchanged. Inkling 2: KLD 0.0026, PPL unchanged.
+  - one run with injected fill faults (Qwen3.6, pool mode) gave another coherent text; 17 repeats gave the usual one. Not explained.
+- After 0019 only the affected checks were repeated, not the whole suites. Backend op tests for DSV4_HC_PRE / DSV4_HC_POST pass. Compiles for gfx1100.
+- No stress run. `deploy/Dockerfile` was not rebuilt from scratch; the source it builds (release tag + `apply-all.sh` + `git am`, from a
+  fresh clone) is tree `71897419b818`.
+
+### r720 + 18 (2027-01-01)
 
 - Rebased from r707 onto r720 (same upstream `96585a55b`), 23 -> 18 patches. In the release now: the KV index (r709, our PR #699), the 8-token
   verify folds (r712 / r713, #700 / #702), the sparse-attention lists up to 393,216 cells (r717, #705) and the QK rotate reorder (r719, #706).

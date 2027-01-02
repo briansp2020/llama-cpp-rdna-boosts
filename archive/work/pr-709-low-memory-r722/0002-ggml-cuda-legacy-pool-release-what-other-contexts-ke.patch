@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From eb773ce725c1a42a31838a0239cb3ff0f370539b Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 31 Dec 2026 12:41:44 -0800
-Subject: [PATCH 18/18] ggml-cuda: legacy pool, release what other contexts
- keep cached before giving up
+Subject: [PATCH 2/2] ggml-cuda: legacy pool, release what other contexts keep
+ cached before giving up
 
 A pool that is still out of memory after flushing its own cache now also releases the blocks cached by the
 other pools on the device (e.g. a draft context after a long prefill) and tries once more.  Only pools of
@@ -13,7 +13,7 @@ contexts that last computed on the same thread are touched.
  2 files changed, 54 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
-index ebccb2d7e9..6c6661cedc 100644
+index 04778918d4..32b88bfb39 100644
 --- a/ggml/src/ggml-cuda/common-context.cuh
 +++ b/ggml/src/ggml-cuda/common-context.cuh
 @@ -5,6 +5,8 @@
@@ -25,7 +25,7 @@ index ebccb2d7e9..6c6661cedc 100644
  #include <memory>
  #include <string>
  #include <unordered_map>
-@@ -1076,6 +1078,7 @@ struct ggml_backend_cuda_context {
+@@ -1045,6 +1047,7 @@ struct ggml_backend_cuda_context {
      // reads the K/V cache natively for that call instead -- the same arithmetic and the same tokens,
      // just without the once-per-ubatch F16 copy.
      bool capturing = false;
@@ -34,7 +34,7 @@ index ebccb2d7e9..6c6661cedc 100644
      // tell "9..16-row staged prefill ran inside a capture" from "it never did" instead of inferring it.
      size_t fattn_stage_capture_calls = 0;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 51bd49539f..fb45679d62 100644
+index 3c21879999..613f34c5f5 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -1357,6 +1357,13 @@ static size_t ggml_cuda_pool_wide_min_bytes() {
@@ -115,7 +115,7 @@ index 51bd49539f..fb45679d62 100644
  // pool with virtual memory
  #if defined(GGML_USE_VMM)
  // TRIAGE switch for the VMM pool's free-order invariant (`GGML_CUDA_POOL_TRACE=1`).  Off by default: it costs
-@@ -2323,6 +2366,10 @@ static bool ggml_cuda_graph_capture_active() {
+@@ -2320,6 +2363,10 @@ static bool ggml_cuda_graph_capture_active() {
  static void ggml_cuda_async_input_flush_done(int device, cudaStream_t stream);   // GGML_CUDA_ASYNC_INPUT_LAZY_DONE, below
  
  ggml_backend_cuda_context::~ggml_backend_cuda_context() {
@@ -126,7 +126,7 @@ index 51bd49539f..fb45679d62 100644
      ggml_cuda_mmb_fp8_log_census(device);
      ggml_cuda_mmb_release_all();
      std::unique_lock<std::mutex> lock(ggml_cuda_lock);
-@@ -14113,6 +14160,10 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -13773,6 +13820,10 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
      const cuda_gc_timer cuda_gc_timer_inst(cgraph);
      int64_t t_gc = g_cgc_on ? ggml_time_us() : 0;
      ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
@@ -136,7 +136,7 @@ index 51bd49539f..fb45679d62 100644
 +    }
  
      ggml_cuda_set_device(cuda_ctx->device);
-     moe_cache_graph_begin(cuda_ctx->device);
+     ggml_cuda_async_input_wait(cuda_ctx->device, cuda_ctx->stream());
 -- 
 2.53.0
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 7 Nov 2026 03:54:06 +0000
-Subject: [PATCH 05/18] moe cache: our mmap tier on the release expert cache --
+Subject: [PATCH 05/19] moe cache: our mmap tier on the release expert cache --
  heat map, KV segment, remap and in-place prefill guards, prefill staging
 
 * moe cache: our mmap tier (moe-expert-tier*.inc), hooked into Stew's moe-expert-cache.cu
@@ -397,10 +397,10 @@ index ef6e61e879..a4f5261a80 100644
              if (pipe_off != (size_t) -1 && sched_stage_batch_tokens(split) > SCHED_STAGE_CAPTURE_SAFE_TOKENS) {
                  const int b = sched->pipe_cur;
 diff --git a/ggml/src/ggml-cuda/mm.cu b/ggml/src/ggml-cuda/mm.cu
-index b0f52ace7a..d10e19fe83 100644
+index e3e238dd3f..2b5b6e1d3b 100644
 --- a/ggml/src/ggml-cuda/mm.cu
 +++ b/ggml/src/ggml-cuda/mm.cu
-@@ -1564,8 +1564,21 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -1577,8 +1577,21 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
      // If a take-over hook had told the scheduler to skip `input_cpy` for it, that buffer holds stale or
      // uninitialised bytes; re-fill it from the host master.  Fast-path atomic check: zero work when no
      // promise is outstanding.
@@ -442,10 +442,10 @@ index 4ebd247104..99b9f0c17b 100644
      {
          bool any_i8 = false, all_i8 = true;
 diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
-index 16bdb4e082..1435316b95 100644
+index 4e830f5812..9677d10311 100644
 --- a/ggml/src/ggml-cuda/mmq.cuh
 +++ b/ggml/src/ggml-cuda/mmq.cuh
-@@ -1336,6 +1336,9 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
+@@ -1616,6 +1616,9 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
                  ggml_cuda_moe_kq_check(ctx, mkq_args, stream);
              }
          }
@@ -456,7 +456,7 @@ index 16bdb4e082..1435316b95 100644
      }
  
 diff --git a/ggml/src/ggml-cuda/moe-expert-cache.cu b/ggml/src/ggml-cuda/moe-expert-cache.cu
-index d495243472..1a8eaaf828 100644
+index c2454ba037..ad942d51e4 100644
 --- a/ggml/src/ggml-cuda/moe-expert-cache.cu
 +++ b/ggml/src/ggml-cuda/moe-expert-cache.cu
 @@ -240,7 +240,8 @@ struct bounce_ring_t {
@@ -1221,7 +1221,7 @@ index d495243472..1a8eaaf828 100644
 +
 +#include "moe-expert-tier.inc"
 diff --git a/ggml/src/ggml-cuda/moe-expert-cache.h b/ggml/src/ggml-cuda/moe-expert-cache.h
-index 4174fb01ec..2e4b417951 100644
+index 496cc07756..7041f8a69f 100644
 --- a/ggml/src/ggml-cuda/moe-expert-cache.h
 +++ b/ggml/src/ggml-cuda/moe-expert-cache.h
 @@ -483,6 +483,9 @@ bool moe_cache_remap_dev(const struct ggml_tensor * weight, const struct ggml_te
@@ -5724,7 +5724,7 @@ index 0000000000..9848e5fd75
 +}
 +} // namespace
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 73b13c118a..7091686c5a 100644
+index f86074d807..c1ad524a12 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -25,6 +25,7 @@
@@ -5735,7 +5735,7 @@ index 73b13c118a..7091686c5a 100644
  
  #include <algorithm>
  #include <cstddef>
-@@ -4928,6 +4929,8 @@ private:
+@@ -4937,6 +4938,8 @@ private:
  
                  metrics_flush_idle();
  
@@ -5744,7 +5744,7 @@ index 73b13c118a..7091686c5a 100644
                  // KV admission refuses a task that does not fit BESIDE the slots that run, and a released slot wakes
                  // exactly one deferred task: so a task that is re-offered and refused again (it still does not fit,
                  // or the released slot went to a newer request) waits for an unrelated request to finish.  With no
-@@ -5007,6 +5010,22 @@ private:
+@@ -5016,6 +5019,22 @@ private:
              llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
          }
  

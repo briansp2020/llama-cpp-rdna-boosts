@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Sat, 21 Nov 2026 20:41:03 +0000
-Subject: [PATCH 04/18] server / llama: checkpoint and state copies --
+Subject: [PATCH 04/19] server / llama: checkpoint and state copies --
  verify-shape checkpoint tail, ubatch data block reuse, state copies in rounds
 
 * server: checkpoint tail with the verify shape (LLAMA_CKPT_TAIL_OUTPUTS)
@@ -161,10 +161,10 @@ index 6bcb8e179b..2a19b6ecac 100644
      using seq_cpl_t = std::vector<bool>;
  
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index c383c0e127..680a8c8b39 100644
+index 660e62296f..5c774f84ca 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -7052,6 +7052,57 @@ static bool llama_state_async_enabled(size_t total) {
+@@ -7524,6 +7524,57 @@ static bool llama_state_async_enabled(size_t total) {
      return total <= max_bytes || llama_state_banded_enabled();
  }
  
@@ -222,7 +222,7 @@ index c383c0e127..680a8c8b39 100644
  // Pipelined batched state copies (fold r151, PR #233).  The batched copy ran the host memcpy into/out of the
  // pinned regions and the device copies back to back, so a 112.6 MiB recurrent checkpoint paid ~5.3 ms of
  // memcpy plus ~6.4 ms of device copies per restore (and 5.7 + 6.3 per save) serially.  The pieces are cut into
-@@ -7842,6 +7893,25 @@ public:
+@@ -8314,6 +8365,25 @@ public:
          if (winfos.empty()) {
              return;
          }
@@ -248,7 +248,7 @@ index c383c0e127..680a8c8b39 100644
  
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
-@@ -8157,6 +8227,25 @@ public:
+@@ -8629,6 +8699,25 @@ public:
          if (rinfos.empty()) {
              return;
          }
@@ -275,7 +275,7 @@ index c383c0e127..680a8c8b39 100644
          std::vector<ggml_tensor *> tensors;
          std::vector<size_t> offsets;
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 110aa492bf..2e7a0d318d 100644
+index cf67ef3d06..5506868699 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -13,6 +13,7 @@
@@ -287,10 +287,10 @@ index 110aa492bf..2e7a0d318d 100644
  #include <vector>
  
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 1f51466adc..73b13c118a 100644
+index 27b0ee654e..f86074d807 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -6250,6 +6250,23 @@ private:
+@@ -6259,6 +6259,23 @@ private:
                          // extract the logits only for the last token
                          batch.set_output(batch.size() - 1, true);
  
@@ -315,10 +315,10 @@ index 1f51466adc..73b13c118a 100644
                          for (const int32_t pos : slot.task->decision.label_pos) {
                              batch.set_output(batch.size() - slot.task->n_tokens() + pos, true);
 diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
-index 6b746229aa..c91e0a9161 100644
+index 04e1a3eba2..082662f6c1 100644
 --- a/tools/server/server-slot-sched.cpp
 +++ b/tools/server/server-slot-sched.cpp
-@@ -965,6 +965,19 @@ static bool prompt_cache_hugepage() {
+@@ -998,6 +998,19 @@ static bool prompt_cache_hugepage() {
  }
  #endif
  
@@ -338,7 +338,7 @@ index 6b746229aa..c91e0a9161 100644
  common_state_data server_prompt_cache::take(size_t n) {
      // a spare is handed out only when it is a REASONABLE fit for the state it will hold, never because it is merely big
      // enough: resizing a vector down keeps its capacity, so a spare picked for a short prompt pinned the multi-GiB buffer
-@@ -988,35 +1001,48 @@ common_state_data server_prompt_cache::take(size_t n) {
+@@ -1021,35 +1034,48 @@ common_state_data server_prompt_cache::take(size_t n) {
              best = i;
          }
      }

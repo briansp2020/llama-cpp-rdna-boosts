@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From a6ed3a4a41814fbe91258a715584bb39e00e0795 Mon Sep 17 00:00:00 2001
 From: bsp2020 <bsp2020@gmail.com>
 Date: Thu, 31 Dec 2026 12:41:44 -0800
-Subject: [PATCH 17/18] ggml-cuda: keep going when device memory is nearly full
+Subject: [PATCH 1/2] ggml-cuda: keep going when device memory is nearly full
  (attention scratch, graph instantiation)
 
 - The packed QSA prefill kernel needs scratch for the whole K/V prefix.  When that does not fit, run the
@@ -17,7 +17,7 @@ Subject: [PATCH 17/18] ggml-cuda: keep going when device memory is nearly full
  5 files changed, 136 insertions(+), 22 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/common-context.cuh b/ggml/src/ggml-cuda/common-context.cuh
-index 5fdf7b1b6d..ebccb2d7e9 100644
+index 089ce3e277..04778918d4 100644
 --- a/ggml/src/ggml-cuda/common-context.cuh
 +++ b/ggml/src/ggml-cuda/common-context.cuh
 @@ -3,6 +3,7 @@
@@ -56,7 +56,7 @@ index 5fdf7b1b6d..ebccb2d7e9 100644
      T * alloc(ggml_cuda_pool & pool, size_t size) {
          this->pool = &pool;
          return alloc(size);
-@@ -1812,6 +1827,9 @@ struct ggml_backend_cuda_context {
+@@ -1781,6 +1796,9 @@ struct ggml_backend_cuda_context {
  
      // pool
      std::unique_ptr<ggml_cuda_pool> pools[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS];
@@ -185,7 +185,7 @@ index c54760cff8..59e79d1a02 100644
 +    return true;
  }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 132df32cf6..51bd49539f 100644
+index d3df4594db..3c21879999 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -1369,6 +1369,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
@@ -273,11 +273,11 @@ index 132df32cf6..51bd49539f 100644
                  size_t free_b = 0, total_b = 0;
                  CUDA_CHECK(cudaMemGetInfo(&free_b, &total_b));
                  GGML_ABORT("HipVMM Failure: out of memory\n"
-@@ -13288,20 +13331,49 @@ static std::vector<ggml_cuda_graph_cluster> ggml_cuda_graph_get_clusters(cudaGra
+@@ -13070,20 +13113,49 @@ static std::vector<ggml_cuda_graph_cluster> ggml_cuda_graph_get_clusters(cudaGra
  }
  #endif // USE_CUDA_GRAPH_CLUSTER_CHECK
  
--static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instance, cudaGraph_t cuda_graph, int device, int & n_updates) {
+-static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instance, cudaGraph_t cuda_graph, int device) {
 +// Instantiating takes device memory outside the pools.  When there is none left, release what this capture does not use, the
 +// cached pool blocks it did not touch and the context's other captured graphs (they are captured again), and try once more.
 +static void ggml_cuda_graph_instantiate(ggml_backend_cuda_context * cuda_ctx, ggml_cuda_graph * graph, cudaGraphExec_t * handle, cudaGraph_t cuda_graph) {
@@ -309,7 +309,7 @@ index 132df32cf6..51bd49539f 100644
 +    CUDA_CHECK(err);
 +}
 +
-+static void ggml_cuda_graph_update_executable(ggml_backend_cuda_context * cuda_ctx, ggml_cuda_graph * graph, ggml_cuda_graph_instance & instance, cudaGraph_t cuda_graph, int & n_updates) {
++static void ggml_cuda_graph_update_executable(ggml_backend_cuda_context * cuda_ctx, ggml_cuda_graph * graph, ggml_cuda_graph_instance & instance, cudaGraph_t cuda_graph) {
  #ifdef USE_CUDA_GRAPH_CLUSTER_CHECK
 -    std::vector<ggml_cuda_graph_cluster> clusters = ggml_cuda_graph_get_clusters(cuda_graph, device);
 +    std::vector<ggml_cuda_graph_cluster> clusters = ggml_cuda_graph_get_clusters(cuda_graph, cuda_ctx->device);
@@ -328,47 +328,46 @@ index 132df32cf6..51bd49539f 100644
  #endif // USE_CUDA_GRAPH_CLUSTER_CHECK
  
  #ifdef GGML_USE_HIP
-@@ -13326,7 +13398,7 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
+@@ -13103,7 +13175,7 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
              CUDA_CHECK(cudaGraphExecDestroy(instance.handle));
              instance.handle = nullptr;
          }
 -        CUDA_CHECK(cudaGraphInstantiate(&instance.handle, cuda_graph, nullptr, nullptr, 0));
 +        ggml_cuda_graph_instantiate(cuda_ctx, graph, &instance.handle, cuda_graph);
-         n_updates = 0;
          return;
      }
-@@ -13354,7 +13426,7 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
+ #endif // GGML_USE_HIP
+@@ -13127,7 +13199,7 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
          (void)cudaGetLastError();
          CUDA_CHECK(cudaGraphExecDestroy(instance));
          instance.handle = nullptr;
 -        CUDA_CHECK(cudaGraphInstantiate(&instance.handle, cuda_graph, nullptr, nullptr, 0));
 +        ggml_cuda_graph_instantiate(cuda_ctx, graph, &instance.handle, cuda_graph);
- #ifdef GGML_USE_HIP
-         n_updates = 0;
- #endif // GGML_USE_HIP
-@@ -13385,12 +13457,12 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
+     } else {
+         GGML_ASSERT(stat == cudaSuccess);
+     }
+@@ -13152,11 +13224,11 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
      CUDA_CHECK(cudaStreamEndCapture(cuda_ctx->stream(), &cuda_graph));
  
      if (idx < graph->instances.size()) {
--        ggml_cuda_graph_update_executable(graph->instances[idx], cuda_graph, cuda_ctx->device, graph->n_updates[idx]);
-+        ggml_cuda_graph_update_executable(cuda_ctx, graph, graph->instances[idx], cuda_graph, graph->n_updates[idx]);
+-        ggml_cuda_graph_update_executable(graph->instances[idx], cuda_graph, cuda_ctx->device);
++        ggml_cuda_graph_update_executable(cuda_ctx, graph, graph->instances[idx], cuda_graph);
      } else {
          GGML_ASSERT(idx == graph->instances.size());
          graph->instances.emplace_back();
-         graph->n_updates.emplace_back(0);
 -        CUDA_CHECK(cudaGraphInstantiate(&graph->instances[idx].handle, cuda_graph, nullptr, nullptr, 0));
 +        ggml_cuda_graph_instantiate(cuda_ctx, graph, &graph->instances[idx].handle, cuda_graph);
  #ifdef USE_CUDA_GRAPH_CLUSTER_CHECK
          graph->instances[idx].clusters = ggml_cuda_graph_get_clusters(cuda_graph, cuda_ctx->device);
  #endif // USE_CUDA_GRAPH_CLUSTER_CHECK
-@@ -14266,6 +14338,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -13909,6 +13981,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
          }
  
          graph->mem_gen = ggml_cuda_graph_mem_gen(cuda_ctx->device);
 +        cuda_ctx->n_captures++;
          cuda_ctx->capturing = true;   // no arena growth / synchronising allocation may happen from here
          ggml_cuda_kv_stage_capture_begin(cuda_ctx);   // drain the stage's copy stream OUTSIDE the capture
-         graph->moe_sig = moe_cache_redirect_sig(cgraph, cuda_ctx->device);
+         CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
 -- 
 2.53.0
 

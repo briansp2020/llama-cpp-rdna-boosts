@@ -1,3 +1,42 @@
+> **ARCHIVED (2027-01-01, r726): issue #714 host-allocation mlock fallback landed in block `0001`** --
+> contributor report `@zbldr` (issue #714, `register`) was reproduced on r725 under a finite `RLIMIT_MEMLOCK`
+> (29 `could not mlock` warnings: `cuda-host` 24.58 MiB + host-pool tables under `ulimit -l 8192`).  The unified
+> allocator (`ggml/src/ggml-host-alloc.{cpp,h}`, block `0001`) now preflights a finite `RLIMIT_MEMLOCK` for
+> non-growable DEVICE/DEVICE_RO allocations and selects the driver pinned pool up front, retries a failed fixed
+> mapping lock through the driver pool, and makes the deferred-pin path decline instead of serving an unlocked
+> device range (LOCKED/growable keep best-effort).  New gate 98 `scripts/gate-host-alloc-mlock.sh` PASS on
+> gfx1201/gfx1100/gfx1151; canonical prefill-logits **0.000000 / 100.000 %**; release
+> `v20-2836c22f3-r726` (tree `8ac8d684755bd1f192c350e31b86b8ed9e7dd20c`, derived tip `d4d3a0e23`).  Campaign
+> record archived at
+> [`archive/work/issue-714/`](../archive/work/issue-714/README.md); release actions in `WORKLOG.md`
+> 270101.010-270101.011.
+
+> **ARCHIVED (2027-01-01, r725): upstream re-base campaign `upstream-rebase-261231` released** -- the delivery
+> moved from `v20-96585a55b-r722` (base `96585a55b`) to the 2027-01-01 upstream snapshot `2836c22f3` (139 commits,
+> 87 shared files, 8 hops, 139/139 carried) as release `v20-2836c22f3-r725` (tree
+> `4c27995eb666de006e3956bfe732075322ccb84c`, derived tip `2331f310a`, 20 official + `0300` = 21 default, 0
+> optional); two re-base union defects (graph-arena `sched_owner`, `MUL_MAT_ID` AMD MMVF dispatch) were found by
+> the release ladder and fixed before tagging.  Tracked by issue #710 (closed); `TODO` #513 holds three
+> Q2-deferred upstream capabilities.  Campaign record archived at
+> [`archive/work/upstream-rebase-261231/`](../archive/work/upstream-rebase-261231/); release actions in
+> `WORKLOG.md` 270101.006-270101.009.
+
+> **ARCHIVED (2026-12-31, r722): PR #709 `low-memory-r720` landed in blocks `0014` + `0019`** --
+> contributor PR #709 (`@briansp2020` `register`) merged into `main` (`db64fab3`) and folded by last-touch with
+> explicit QSA owners: `0014` (`common-context.cuh`, `fattn-qsa.{cu,cuh}`, `fattn-qsa3.cu`) adds the QSA3
+> scratch-failure fallback to the VEC kernel with a 1024-launch retry and the context fields; `0019`
+> (`ggml-cuda.cu`) adds graph-instantiation OOM retry (drop other captured graphs + legacy cached blocks not used
+> by the current capture) and the legacy pool's cross-context cached-block release (`GGML_CUDA_GRAPH_MEM_GEN=0`
+> or capture disables; VMM unchanged).  No new switch/env/option/`#define`; `validate-set.sh` PASS (strict 21/21,
+> tree `dde18b77f21fffd1aec52ec9963cb477419cd3c7`, derived tip `42ffd8504`), whole-set builds on
+> gfx1201/gfx1100/gfx1151, canonical prefill-logits **0.000000 / 100.000 %**, `FLASH_ATTN_QSA` 59/59 all three,
+> `test-thread-safety`, `gate-graph-replay-width`, `gate-spec-purity`, `gate-host-pool` 64/64, MTP four-axis,
+> `llama-batched-bench`, coherence PASS; low-memory fallback reproduced on gfx1201 VMM and legacy builds with the
+> residual runtime/`try_fuse` OOM and `HSA_NO_SCRATCH_RECLAIM=1` caveat recorded; release `v20-96585a55b-r722`
+> prepared; submission archived at `archive/work/pr-709-low-memory-r722/RESOLUTION.md`; record `WORKLOG.md`
+> 261231.034, `INVARIANTS.md` r722, `patches/README.md` 261231.034,
+> `benchmarks/2026-12-31-pr709-low-memory-fallback.md`.
+
 > **ARCHIVED (2026-12-31, r720): PR #707 `ckpt-short-tail-r713` landed in block `0019`** --
 > contributor PR #707 (`@briansp2020` `register`) merged into `main` (`1e6f8fdb`) and folded by last-touch:
 > `tools/server/server-context.cpp` (`0019`, feature layer `0016`) adds the opt-in `LLAMA_SERVER_CKPT_SHORT_TAIL=K`
